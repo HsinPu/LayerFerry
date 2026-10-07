@@ -22,7 +22,7 @@ from layerferry import __version__
 from layerferry.backends.torch_quant import dequantize
 from layerferry.config import EngineConfig
 from layerferry.memory.expert_cache import ExpertCache
-from layerferry.memory.planner import check_host_ram, plan_memory
+from layerferry.memory.planner import check_host_ram, plan_cpu_memory, plan_memory
 from layerferry.runtime.expert_dispatcher import GPUOnlyDispatcher, HybridExpertDispatcher
 from layerferry.models.olmoe import KVState, OlmoeModel
 from layerferry.runtime.cpu_topology import cpu_topology
@@ -47,6 +47,7 @@ class Engine:
         self._context_used, self._kv_bytes = 0, 0
         self._latest_request = None
         self.memory_plan: dict = {}
+        self.runtime_cpu_plan: dict = {}
         self._effective_execution = None
         self.cpu_topology = cpu_topology()
 
@@ -164,6 +165,28 @@ class Engine:
         fields = ("expert_execution", "cpu_backend", "hybrid_buffers")
         try:
             self.config.validate()
+            old_execution = None
+            if self.ready and self._effective_execution is not None:
+                old_execution, old_cpu, old_buffers = self._effective_execution
+                budgets = (self.config.cpu_backend.scratch_mib,
+                           self.config.hybrid_buffers.pinned_mib,
+                           self.config.hybrid_buffers.gpu_workspace_mib)
+                old_budgets = (old_cpu.scratch_mib, old_buffers.pinned_mib,
+                               old_buffers.gpu_workspace_mib)
+                if budgets != old_budgets:
+                    raise ValueError("Runtime memory budgets cannot change while loaded; unload and reload the model")
+            candidate_cpu_plan = plan_cpu_memory(self.store.manifest, self.config)
+            if (old_execution is not None and old_execution.mode == "gpu_only"
+                    and self.config.expert_execution.mode == "hybrid"):
+                # Check added pools only; model and cache already occupy memory.
+                host_extra = candidate_cpu_plan["hybrid_host_extra_budget_bytes"]
+                host_available = psutil.virtual_memory().available
+                if host_extra > host_available:
+                    raise RuntimeError(f"Insufficient RAM for enabling hybrid experts: additional budget {host_extra}, available {host_available}")
+                gpu_extra = candidate_cpu_plan["hybrid_gpu_workspace_bytes"]
+                gpu_available, _ = torch.cuda.mem_get_info(self.device)
+                if gpu_extra > gpu_available:
+                    raise RuntimeError(f"Insufficient VRAM for enabling hybrid experts: additional budget {gpu_extra}, free {gpu_available}")
             if self.config.expert_execution.mode == "gpu_only":
                 candidate_dispatcher = GPUOnlyDispatcher(self._execute_expert)
             else:
@@ -194,6 +217,7 @@ class Engine:
             self.ready, self._state, self._error = False, "Error", str(retire_errors[0])
             raise retire_errors[0]
         self.dispatcher, self.cpu_backend = candidate_dispatcher, candidate_backend
+        self.runtime_cpu_plan = candidate_cpu_plan
         self._effective_execution = tuple(deepcopy(getattr(self.config, field)) for field in fields)
         if self.model is not None:
             self.model.expert_layer_execute = self.dispatcher
@@ -396,6 +420,7 @@ class Engine:
                 "context": {"used_tokens": self._context_used, "max_context": self.config.runtime.max_context,
                             "kv_allocated_bytes": self._kv_bytes},
                 "latest_request": self._latest_request, "memory_plan": self.memory_plan,
+                "runtime_cpu_plan": self.runtime_cpu_plan,
                 "hybrid": self.dispatcher.snapshot() if hasattr(self.dispatcher, "snapshot") else None}
 
     def about(self) -> dict:
@@ -409,6 +434,7 @@ class Engine:
             "runtime": asdict(self.config.runtime), "expert_cache": asdict(self.config.expert_cache),
             "transfer": asdict(self.config.transfer), "sampling": asdict(self.config.sampling),
             "memory_plan": self.memory_plan,
+            "runtime_cpu_plan": self.runtime_cpu_plan,
             "expert_execution": asdict(self.config.expert_execution),
             "cpu_backend": {**asdict(self.config.cpu_backend), "enabled": self.cpu_backend is not None,
                             **(self.cpu_backend.about() if self.cpu_backend else {})},
@@ -430,6 +456,7 @@ class Engine:
         self.model = self.cache = self.store = self.tokenizer = None
         self.workspace.clear()
         self._effective_execution = None
+        self.runtime_cpu_plan = {}
         gc.collect()
         try:
             if torch.cuda.is_available():

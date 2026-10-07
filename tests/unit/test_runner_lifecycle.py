@@ -25,8 +25,13 @@ def engine(monkeypatch):
     result = runner.Engine(EngineConfig())
     result._state, result.ready = 'Idle', True
     result.model = SimpleNamespace(expert_layer_execute=None)
-    result.store = SimpleNamespace(manifest=SimpleNamespace(n_experts_used=8))
-    result.cache = object()
+    result.store = SimpleNamespace(manifest=SimpleNamespace(n_experts_used=8, n_embd=2048))
+    result.cache = SimpleNamespace(snapshot=lambda: {})
+    result._effective_execution = tuple(deepcopy(getattr(result.config, key)) for key in
+        ('expert_execution', 'cpu_backend', 'hybrid_buffers'))
+    result.runtime_cpu_plan = runner.plan_cpu_memory(result.store.manifest, result.config)
+    monkeypatch.setattr(runner.psutil, 'virtual_memory', lambda: SimpleNamespace(available=1 << 30))
+    monkeypatch.setattr(runner.torch.cuda, 'mem_get_info', lambda *_: (1 << 30, 2 << 30))
     return result
 
 
@@ -129,3 +134,82 @@ def test_unload_success_clears_previous_error(engine, monkeypatch):
     engine.unload()
     assert engine.status()['state'] == 'Unloaded'
     assert engine.status()['error'] is None and not engine.ready
+
+
+@pytest.mark.parametrize("section,field", [("cpu_backend", "scratch_mib"),
+    ("hybrid_buffers", "pinned_mib"), ("hybrid_buffers", "gpu_workspace_mib")])
+def test_loaded_budget_changes_rejected_without_retiring_or_changing_plans(engine, monkeypatch, section, field):
+    old = Owner()
+    engine.dispatcher = engine.model.expert_layer_execute = old
+    engine.memory_plan = {"requested_budget_bytes": 123, "cpu_expert_enabled": False}
+    before_startup, before_runtime = deepcopy(engine.memory_plan), deepcopy(engine.runtime_cpu_plan)
+    original = getattr(getattr(engine.config, section), field)
+    setattr(getattr(engine.config, section), field, original + 1)
+
+    def unexpected_construction(*_):
+        pytest.fail("Budget rejection must happen before constructing a replacement")
+    monkeypatch.setattr(runner, 'GPUOnlyDispatcher', unexpected_construction)
+    with pytest.raises(ValueError, match='unload and reload'):
+        engine.configure_expert_execution()
+    assert getattr(getattr(engine.config, section), field) == original
+    assert engine.ready and engine.status()['state'] == 'Idle'
+    assert engine.dispatcher is engine.model.expert_layer_execute is old and old.closed == 0
+    assert engine.memory_plan == before_startup and engine.runtime_cpu_plan == before_runtime
+
+
+@pytest.mark.parametrize("resource", ["RAM", "VRAM"])
+def test_hybrid_enable_capacity_failure_rolls_back_before_backend_allocation(engine, monkeypatch, resource):
+    old = Owner()
+    engine.dispatcher = engine.model.expert_layer_execute = old
+    before_runtime = deepcopy(engine.runtime_cpu_plan)
+    engine.config.expert_execution.mode = 'hybrid'
+    plan = runner.plan_cpu_memory(engine.store.manifest, engine.config)
+    host_available = plan['hybrid_host_extra_budget_bytes'] - (resource == 'RAM')
+    gpu_available = plan['hybrid_gpu_workspace_bytes'] - (resource == 'VRAM')
+    monkeypatch.setattr(runner.psutil, 'virtual_memory', lambda: SimpleNamespace(available=host_available))
+    monkeypatch.setattr(runner.torch.cuda, 'mem_get_info', lambda *_: (gpu_available, gpu_available))
+
+    def unexpected_backend(*_):
+        pytest.fail("Insufficient capacity must be rejected before constructing a backend")
+    monkeypatch.setattr('layerferry.backends.cpu_reference.CPUReferenceBackend', unexpected_backend)
+    with pytest.raises(RuntimeError, match=f'Insufficient {resource}'):
+        engine.configure_expert_execution()
+    assert engine.config.expert_execution.mode == 'gpu_only'
+    assert engine.ready and engine.status()['state'] == 'Idle'
+    assert engine.dispatcher is engine.model.expert_layer_execute is old and old.closed == 0
+    assert engine.cpu_backend is None and engine.runtime_cpu_plan == before_runtime
+
+
+def test_same_budget_hybrid_enable_checks_only_extra_capacity_and_preserves_load_plan(engine, monkeypatch):
+    old, backend, hybrid, gpu = Owner(), Owner(), Owner(), Owner()
+    engine.dispatcher = engine.model.expert_layer_execute = old
+    engine.memory_plan = {"requested_budget_bytes": 2 << 30, "cpu_expert_enabled": False}
+    startup_plan = deepcopy(engine.memory_plan)
+    engine.config.expert_execution.mode = 'hybrid'
+    expected = runner.plan_cpu_memory(engine.store.manifest, engine.config)
+    monkeypatch.setattr(runner.psutil, 'virtual_memory', lambda: SimpleNamespace(
+        available=expected['hybrid_host_extra_budget_bytes']))
+    monkeypatch.setattr(runner.torch.cuda, 'mem_get_info', lambda *_: (
+        expected['hybrid_gpu_workspace_bytes'], expected['hybrid_gpu_workspace_bytes']))
+    monkeypatch.setattr('layerferry.backends.cpu_reference.CPUReferenceBackend', lambda *_: backend)
+    monkeypatch.setattr(runner, 'HybridExpertDispatcher', lambda *a, **k: hybrid)
+    monkeypatch.setattr(runner, 'GPUOnlyDispatcher', lambda *_: gpu)
+    monkeypatch.setattr(runner, 'plan_memory', lambda *_: pytest.fail('Resident model must not be budgeted twice'))
+    engine.configure_expert_execution()
+    assert old.closed == 1 and engine.ready
+    assert engine.dispatcher is engine.model.expert_layer_execute is hybrid
+    assert engine.cpu_backend is backend and engine.runtime_cpu_plan == expected
+    assert engine.metrics()['runtime_cpu_plan'] == expected
+    assert engine.memory_plan == startup_plan
+    engine.config.expert_execution.mode = 'gpu_only'
+    engine.configure_expert_execution()
+    assert hybrid.closed == backend.closed == 1
+    assert engine.dispatcher is gpu and engine.runtime_cpu_plan['cpu_expert_enabled'] is False
+    assert engine.memory_plan == startup_plan
+
+
+def test_unload_clears_runtime_cpu_plan(engine, monkeypatch):
+    monkeypatch.setattr(runner.torch.cuda, 'synchronize', lambda *_: None)
+    engine.runtime_cpu_plan = {'cpu_expert_enabled': True}
+    engine.unload()
+    assert engine.runtime_cpu_plan == {} and engine.metrics()['runtime_cpu_plan'] == {}
