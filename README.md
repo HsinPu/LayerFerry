@@ -56,3 +56,5 @@ print(reply.choices[0].message.content)
 | `docs` | 架構、模型目錄與 API 規格 |
 
 完整規格：[架構](docs/ARCHITECTURE.md)、[模型儲存](docs/MODEL-STORAGE.md)、[網頁與 API](docs/WEB-API.md)。規格中的後續功能以實作報告的狀態為準。
+
+下一階段：[CPU／GPU 混合規劃](docs/CPU-HYBRID.md)。先加入 CPU 專家計算的正確性基準，再測原生量化核心、decode 分工與 NUMA；目前尚未實作或啟用 CPU expert backend。

@@ -1,6 +1,6 @@
 ---
 title: "LayerFerry：MoE 專家快取推理引擎架構規格"
-version: "V0.5"
+version: "V0.6"
 createdDate: "2026-10-07"
 lastUpdated: "2026-10-07"
 status: "已實作第一版；後續範圍見實作報告"
@@ -43,6 +43,14 @@ LayerFerry 的第一版只支援 MoE。目標是把全部專家權重保留在 R
 GGUF 是容器和量化 tensor 格式。`gguf` 讀檔套件可取得 metadata、shape、type、offset 與 packed bytes，也提供 NumPy 反量化參考；它本身不是 GPU 推理引擎。不能把讀檔成功、一般 PyTorch `linear` 或 `device_map="auto"` 當作完成量化專家快取。[官方 gguf 套件](https://github.com/ggml-org/llama.cpp/tree/master/gguf-py)
 
 LayerFerry 自行控制 RAM／GPU 專家快取與推理流程；llama.cpp 可作同一 GGUF 的外部驗證工具，不作為第一版的整體推理代理。初期「GPU 反量化＋FP16 運算」仍有反量化成本；融合量化矩陣核心是後續優化，不預先承諾達到 Strata 的速度。
+
+## 1.4 CPU 專家計算的下一階段規劃
+
+使用者要求加入 CPU。已建立 [CPU／GPU 混合規格](CPU-HYBRID.md)，狀態為規劃完成、尚未實作：先做有界 FP32 CPU reference，再接原生 Q4_K／Q6_K 計算核心，最後加入 decode 的 CPU／GPU 重疊與實測成本排程。GPU cache 命中優先 GPU，部分 miss 可由 CPU 從 RAM 直接計算；Prefill 初期維持 GPU。
+
+本機已確認兩顆 Xeon E5-2697 v4，共 36 核心／72 執行緒，Torch 偵測 AVX2。NUMA／processor groups 與 GPU locality 尚需探查；先比較單 node 的 8／12／16 native workers，再評估雙 socket。現有 `runtime.cpu_threads=8` 是 Torch intra-op，不是 CPU expert worker pool。
+
+現有架構圖描述已實作的 GPU expert 路徑；新增的 CPU backend、整層 dispatcher、hit reservations、pinned input/output 與取消清理見專屬規格。CPU/GPU 數值差異、activation 量化和記憶體峰值必須驗證，沒有預先承諾加速或改動現有啟動設定。
 
 # 2. 系統架構
 
@@ -463,3 +471,4 @@ Strata 官方文件描述 Flash-Next 的第一 shard 把專家放 RAM、非專�
 | V0.3 | 2026-10-07 | 納入 Chat／Monitor／About 網頁與 OpenAI 相容 API，保存 Strata 四張截圖，建立前端與契約測試目錄。 |
 | V0.4 | 2026-10-07 | 建立 OLMoE 專屬模型資料夾，明確定義 checkpoint、prepared、quantized 和 local_path。 |
 | V0.5 | 2026-10-07 | 依使用者要求改為 GGUF 優先；選 OLMoE Q4_K_M，新增 packed RAM／GPU cache、有界反量化、型別支援表與量化驗證，修訂目錄和開發順序。 |
+| V0.6 | 2026-10-07 | 新增 CPU 專家計算與混合 decode 規劃入口、雙 Xeon／AVX2 硬體資料及 reference→native→overlap／auto 開發路線；現行 runtime 設定未更動。 |
