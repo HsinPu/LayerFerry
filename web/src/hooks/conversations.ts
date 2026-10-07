@@ -33,8 +33,8 @@ function timestamp(value: unknown): value is number {
 function validId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 200;
 }
-function parseMessage(value: unknown): Message {
-  if (!record(value) || !validId(value.id) || !['user', 'assistant'].includes(String(value.role)) ||
+export function parseMessage(value: unknown): Message {
+  if (!record(value) || !validId(value.id) || typeof value.role !== 'string' || !['user', 'assistant'].includes(value.role) ||
       typeof value.content !== 'string' || !timestamp(value.created)) throw new Error('備份包含無效訊息');
   const message: Message = { id: value.id, role: value.role as Message['role'], content: value.content, created: value.created };
   if (value.phase !== undefined) {
@@ -69,22 +69,25 @@ function parseMessage(value: unknown): Message {
   return message;
 }
 
+export function conversationMetadata(value: unknown): Omit<Conversation, 'messages'> {
+  if (!record(value) || !validId(value.id) || typeof value.title !== 'string' || !value.title.trim() || value.title.length > 120 ||
+      !timestamp(value.created) || !timestamp(value.updated)) throw new Error('備份包含無效對話');
+  return { id: value.id, title: value.title, created: value.created, updated: value.updated };
+}
+
 /** Validate the entire file before changing state. Imported IDs are fresh copies. */
 export function parseBackup(text: string): Conversation[] {
   if (new TextEncoder().encode(text).byteLength > MAX_BACKUP_BYTES) throw new Error('JSON 備份上限為 10 MiB');
   let value: unknown;
   try { value = JSON.parse(text); } catch { throw new Error('無法讀取 JSON 備份'); }
   if (!record(value) || value.format !== 'layerferry.conversations' || value.version !== 1 || !Array.isArray(value.conversations)) throw new Error('不是支援的 LayerFerry v1 備份');
-  if (!value.conversations.length || value.conversations.length > 500) throw new Error('備份須包含 1 至 500 個對話');
+  if (!value.conversations.length) throw new Error('備份須包含至少一個對話');
   const ids = new Set<string>();
-  let messages = 0;
   return value.conversations.map(raw => {
-    if (!record(raw) || !validId(raw.id) || typeof raw.title !== 'string' || !raw.title.trim() || raw.title.length > 120 ||
-        !timestamp(raw.created) || !timestamp(raw.updated) || !Array.isArray(raw.messages)) throw new Error('備份包含無效對話');
-    if (ids.has(raw.id)) throw new Error('備份包含重複對話 ID');
-    ids.add(raw.id);
-    messages += raw.messages.length;
-    if (messages > 10000) throw new Error('備份的訊息總數超過 10000');
+    if (!record(raw) || !Array.isArray(raw.messages)) throw new Error('備份包含無效對話');
+    const metadata = conversationMetadata(raw);
+    if (ids.has(metadata.id)) throw new Error('備份包含重複對話 ID');
+    ids.add(metadata.id);
     const messageIds = new Set<string>();
     const parsed = raw.messages.map(item => {
       const message = parseMessage(item);
@@ -92,6 +95,6 @@ export function parseBackup(text: string): Conversation[] {
       messageIds.add(message.id);
       return { ...message, id: crypto.randomUUID() };
     });
-    return { id: crypto.randomUUID(), title: raw.title, created: raw.created, updated: raw.updated, messages: parsed };
+    return { ...metadata, id: crypto.randomUUID(), messages: parsed };
   });
 }

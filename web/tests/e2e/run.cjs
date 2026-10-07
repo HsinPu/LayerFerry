@@ -215,6 +215,53 @@ async function caseRun(name, url, check, viewport = { width: 1366, height: 1000 
     assert.equal(await page.getByRole('navigation', { name: '已保存對話' }).getByRole('button').count(), count);
     await until(async () => (await savedChats(page)).length === 3);
   });
+  await caseRun('501-conversations-own-backup-roundtrip', url, async page => {
+    const chats = Array.from({ length: 500 }, (_, index) => ({ id: 'source-' + index, title: 'Chat ' + index, created: 1, updated: 1, messages: [] }));
+    await page.getByLabel('匯入 JSON 備份', { exact: true }).setInputFiles({ name: '500-chats.json', mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({ format: 'layerferry.conversations', version: 1, conversations: chats })) });
+    await until(async () => (await savedChats(page)).length === 501);
+    const downloaded = page.waitForEvent('download'); await page.getByRole('button', { name: 'JSON 備份', exact: true }).click();
+    const file = path.join(artifacts, '501-chats.json'); await (await downloaded).saveAs(file);
+    assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).conversations.length, 501);
+    await page.getByLabel('匯入 JSON 備份', { exact: true }).setInputFiles(file);
+    await until(async () => (await savedChats(page)).length === 1002);
+    assert.equal(new Set((await savedChats(page)).map(chat => chat.id)).size, 1002);
+    assert.equal(await page.getByRole('alert').count(), 0);
+  });
+  await caseRun('large-jsonl-backup-and-atomic-restore', url, async page => {
+    await until(async () => (await savedChats(page)).length === 1);
+    await page.evaluate(() => new Promise((resolve, reject) => {
+      const request = indexedDB.open('layerferry', 1); request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result; const tx = db.transaction('conversations', 'readwrite');
+        const content = '你好🛶'.repeat(600000);
+        tx.objectStore('conversations').put({ id: 'large-fixture', title: 'Large fixture', created: 1, updated: 1,
+          messages: [{ id: 'large-u', role: 'user', content, created: 1 }, { id: 'large-a', role: 'assistant', content, created: 2, phase: 'completed' }] });
+        tx.oncomplete = () => { db.close(); resolve(); }; tx.onerror = () => { db.close(); reject(tx.error); };
+      };
+    }));
+    await page.reload(); await budgetReady(page);
+    const downloaded = page.waitForEvent('download'); await page.getByRole('button', { name: 'JSON 備份', exact: true }).click();
+    const download = await downloaded; assert.ok(download.suggestedFilename().endsWith('.jsonl'));
+    const file = path.join(artifacts, 'large-backup.jsonl'); await download.saveAs(file);
+    assert.ok((await fs.stat(file)).size > 10 * 1024 * 1024);
+    await page.getByLabel('匯入 JSON 備份', { exact: true }).setInputFiles(file);
+    await until(async () => (await savedChats(page)).length === 4);
+    const summary = await page.evaluate(() => new Promise((resolve, reject) => {
+      const request = indexedDB.open('layerferry', 1); request.onerror = () => reject(request.error);
+      request.onsuccess = () => { const db = request.result; const tx = db.transaction('conversations'); const get = tx.objectStore('conversations').getAll();
+        tx.oncomplete = () => { db.close(); resolve(get.result.filter(chat => chat.title === 'Large fixture').map(chat => ({ id: chat.id, lengths: chat.messages.map(message => message.content.length), first: chat.messages[0].content.slice(0, 4) }))); };
+        tx.onerror = () => { db.close(); reject(tx.error); };
+      };
+    }));
+    assert.equal(summary.length, 2); assert.deepEqual(summary.map(row => row.lengths), [[2400000, 2400000], [2400000, 2400000]]);
+    assert.ok(summary.every(row => row.first === '你好🛶'));
+    const payload = await fs.readFile(file); const footer = payload.lastIndexOf(Buffer.from('{"type":"end"'));
+    assert.ok(footer > 0);
+    await page.getByLabel('匯入 JSON 備份', { exact: true }).setInputFiles({ name: 'incomplete.jsonl', mimeType: 'application/x-ndjson', buffer: payload.subarray(0, footer) });
+    await until(async () => (await page.getByRole('alert').allTextContents()).some(text => text.includes('缺少結尾')));
+    assert.equal((await savedChats(page)).length, 4);
+  });
   await caseRun('attachment-budget-includes-content', url, async page => {
     const bodies = [];
     page.on('request', request => { if (request.url().endsWith('/api/token-budget')) bodies.push(request.postDataJSON()); });

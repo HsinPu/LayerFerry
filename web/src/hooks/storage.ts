@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Conversation, Message, Preferences, Sampling } from '../types';
 import { isGenerating } from './generation';
-import { backupJson, parseBackup, withoutTurn } from './conversations';
+import { parseBackup, withoutTurn } from './conversations';
+import { createBackup } from './backups';
 import { SnapshotSaver } from './persistence';
 
 export const defaultSampling: Sampling = { temperature: 0.6, top_p: 0.95, top_k: 20, max_tokens: 256, seed: null };
@@ -119,14 +120,14 @@ export function useConversations() {
     setPreferences(current => ({ ...current, selectedId: current.selectedId === id ? remaining[0].id : current.selectedId }));
   };
   const removeTurn = (id: string, userId: string) => update(id, chat => ({ ...chat, messages: withoutTurn(chat, userId) }));
-  const importJson = (text: string) => {
-    const imported = parseBackup(text);
+  const restore = (imported: Conversation[]) => {
     setConversations(current => [...imported, ...current]);
     setPreferences(current => ({ ...current, selectedId: imported[0].id }));
     return imported.length;
   };
+  const importJson = (text: string) => restore(parseBackup(text));
   return { conversations, preferences, setPreferences, selected: conversations.find(chat => chat.id === preferences.selectedId), ready, storageError,
-    add, append, patchMessage, replaceMessages, rename, remove, removeTurn, importJson };
+    add, append, patchMessage, replaceMessages, rename, remove, removeTurn, importJson, restore };
 }
 export function exportMarkdown(chat: Conversation) {
   const text = `# ${chat.title}\n\n` + chat.messages.map(message => `## ${message.role === 'user' ? '使用者' : 'LayerFerry'}\n\n${message.content}\n${message.phase === 'stopped' || message.phase === 'error' ? '\n> 回答未完成\n' : ''}`).join('\n');
@@ -136,7 +137,9 @@ export function exportMarkdown(chat: Conversation) {
 }
 
 export function exportJson(chats: Conversation[]) {
-  const url = URL.createObjectURL(new Blob([backupJson(chats)], { type: 'application/json;charset=utf-8' }));
-  const link = document.createElement('a'); link.href = url; link.download = `LayerFerry-backup-${new Date().toISOString().slice(0, 10)}.json`; link.click();
+  const backup = createBackup(chats);
+  const url = URL.createObjectURL(backup.blob);
+  const link = document.createElement('a'); link.href = url; link.download = `LayerFerry-backup-${new Date().toISOString().slice(0, 10)}.${backup.extension}`; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return backup.extension;
 }
