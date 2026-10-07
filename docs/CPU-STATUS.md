@@ -4,7 +4,7 @@ The CPU/GPU design is in [CPU-HYBRID.md](CPU-HYBRID.md). Runtime remains GPU-onl
 
 - [x] A: layer expert seam; 124 Python tests; commit `fffe656`.
 - [x] B: bounded FP32 CPU reference; 54 backend tests and 80 focused tests including pending configuration/capacity contracts. Managed OLMoE B1 workspace is 977,408 bytes; BLAS/allocator headroom is separate.
-- [ ] C: synchronous mixed decode, hit reservations, cleanup and real GGUF validation.
+- [x] C: synchronous mixed decode and hit reservations; full 244 Python tests passed. Actual GGUF loaded in 33.98s and generated 4 tokens; 160 CPU and 224 GPU expert groups completed across 48 decode layers. Proof: reports/cpu-reference-first.json. This functional sample is not a matched performance comparison.
 - [ ] D: pinned-source native Q4_K/Q6_K backend and independent numerical tests.
 - [ ] E: bounded event-controlled overlap, cancellation and timeline proof.
 - [ ] F: matched quality/performance report, thread/topology tuning and calibrated policy decision.

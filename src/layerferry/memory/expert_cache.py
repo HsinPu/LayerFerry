@@ -123,6 +123,30 @@ class ExpertCache:
         slot.leases += 1
         return ExpertLease(self, slot, expert)
 
+    def residency_snapshot(self, keys: tuple[tuple[int, int], ...]) -> frozenset[tuple[int, int]]:
+        """Nonmutating owner-thread classification; it is not a cache access."""
+        if len(set(keys)) != len(keys):
+            raise ValueError("Expert route keys must be unique")
+        for key in keys:
+            if key not in self.experts:
+                raise KeyError(key)
+        return frozenset(key for key in keys if any(slot.key == key for slot in self.slots[key[0]]))
+
+    def snapshot_and_reserve_hits(self, keys: tuple[tuple[int, int], ...],
+                                  phase: str = "decode") -> tuple[frozenset, dict]:
+        """Protect every original hit before a miss admission can change LRU."""
+        hits = self.residency_snapshot(keys)
+        reservations = {}
+        try:
+            for key in keys:
+                if key in hits:
+                    reservations[key] = self.acquire(key, phase)
+        except BaseException:
+            for lease in reservations.values():
+                lease.release()
+            raise
+        return hits, reservations
+
     def _copy(self, expert: PackedExpert, slot: Slot) -> None:
         start_cpu = time.perf_counter()
         if self.staging_done is not None:

@@ -45,6 +45,31 @@ class TransferConfig:
 
 
 @dataclass
+class ExpertExecutionConfig:
+    mode: str = "gpu_only"
+    hybrid_phases: list[str] = field(default_factory=lambda: ["decode"])
+    miss_policy: str = "fixed"
+    fixed_cpu_miss_fraction: float = 0.5
+    overlap: bool = False
+
+
+@dataclass
+class CPUBackendConfig:
+    implementation: str = "reference_fp32"
+    native_threads: int = 8
+    max_inflight_jobs: int = 1
+    scratch_mib: int = 64
+    placement: str = "system"
+
+
+@dataclass
+class HybridBufferConfig:
+    pinned_mib: int = 16
+    ring_slots: int = 2
+    gpu_workspace_mib: int = 64
+
+
+@dataclass
 class ServingConfig:
     host: str = "127.0.0.1"
     port: int = 8082
@@ -70,6 +95,9 @@ class EngineConfig:
     transfer: TransferConfig = field(default_factory=TransferConfig)
     serving: ServingConfig = field(default_factory=ServingConfig)
     sampling: SamplingConfig = field(default_factory=SamplingConfig)
+    expert_execution: ExpertExecutionConfig = field(default_factory=ExpertExecutionConfig)
+    cpu_backend: CPUBackendConfig = field(default_factory=CPUBackendConfig)
+    hybrid_buffers: HybridBufferConfig = field(default_factory=HybridBufferConfig)
     root: Path = field(default_factory=lambda: Path(__file__).resolve().parents[2])
 
     def resolve(self, path: str) -> Path:
@@ -89,6 +117,35 @@ class EngineConfig:
             for name in names:
                 if type(getattr(section, name)) is not int:
                     raise ValueError(f"{name} must be an integer")
+        for section, names in ((self.cpu_backend, ("native_threads", "max_inflight_jobs", "scratch_mib")),
+                               (self.hybrid_buffers, ("pinned_mib", "ring_slots", "gpu_workspace_mib"))):
+            for name in names:
+                if type(getattr(section, name)) is not int:
+                    raise ValueError(f"{name} must be an integer")
+        execution = self.expert_execution
+        if execution.mode not in {"gpu_only", "hybrid"}:
+            raise ValueError("expert execution mode must be gpu_only or hybrid")
+        if execution.hybrid_phases != ["decode"]:
+            raise ValueError("Hybrid experts currently support only decode")
+        if execution.miss_policy != "fixed":
+            raise ValueError("Only fixed miss policy is enabled; auto requires calibrated quality and performance evidence")
+        fraction = execution.fixed_cpu_miss_fraction
+        if type(fraction) not in (int, float) or not math.isfinite(fraction) or not 0 <= fraction <= 1:
+            raise ValueError("fixed_cpu_miss_fraction must be finite and between 0 and 1")
+        if type(execution.overlap) is not bool:
+            raise ValueError("overlap must be a boolean")
+        if self.cpu_backend.implementation not in {"reference_fp32", "ggml_quant"}:
+            raise ValueError("Unsupported CPU expert implementation")
+        if not 1 <= self.cpu_backend.native_threads <= 256:
+            raise ValueError("native_threads must be between 1 and 256")
+        if self.cpu_backend.max_inflight_jobs != 1:
+            raise ValueError("Only one in-flight CPU expert job is supported")
+        if self.cpu_backend.scratch_mib < 1 or self.hybrid_buffers.pinned_mib < 1 or self.hybrid_buffers.gpu_workspace_mib < 1:
+            raise ValueError("CPU scratch and hybrid buffer budgets must be positive")
+        if self.hybrid_buffers.ring_slots != 2:
+            raise ValueError("The first hybrid backend requires two ring slots")
+        if self.cpu_backend.placement != "system":
+            raise ValueError("Only system CPU placement is enabled until NUMA affinity is calibrated")
         if type(self.transfer.async_copy) is not bool:
             raise ValueError("async_copy must be a boolean")
         if self.sampling.seed is not None and (type(self.sampling.seed) is not int or
@@ -133,7 +190,9 @@ def load_config(path: str | Path | None = None) -> EngineConfig:
     path = Path(path).resolve()
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     classes = {"model": ModelConfig, "runtime": RuntimeConfig, "expert_cache": CacheConfig,
-               "transfer": TransferConfig, "serving": ServingConfig, "sampling": SamplingConfig}
+               "transfer": TransferConfig, "serving": ServingConfig, "sampling": SamplingConfig,
+               "expert_execution": ExpertExecutionConfig, "cpu_backend": CPUBackendConfig,
+               "hybrid_buffers": HybridBufferConfig}
     unknown = set(data) - set(classes)
     if unknown:
         raise ValueError(f"Unknown config sections: {sorted(unknown)}")

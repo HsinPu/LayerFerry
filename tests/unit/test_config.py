@@ -35,3 +35,41 @@ def test_chunk_requires_integer(value):
     config.runtime.prefill_chunk_tokens = value
     with pytest.raises(ValueError, match="integer"):
         config.validate()
+
+
+def test_hybrid_defaults_preserve_gpu_only_and_roundtrip(tmp_path):
+    import yaml
+    config = EngineConfig()
+    assert config.expert_execution.mode == "gpu_only"
+    config.expert_execution.mode = "hybrid"
+    config.expert_execution.fixed_cpu_miss_fraction = 0.25
+    config.cpu_backend.implementation = "ggml_quant"
+    config.validate()
+    values = config.to_dict()
+    values.pop("root")
+    file = tmp_path / "hybrid.yaml"
+    file.write_text(yaml.safe_dump(values), encoding="utf-8")
+    loaded = load_config(file)
+    assert loaded.expert_execution.fixed_cpu_miss_fraction == 0.25
+    assert loaded.cpu_backend.implementation == "ggml_quant"
+
+
+@pytest.mark.parametrize("field,value", [("fixed_cpu_miss_fraction", float("nan")),
+    ("fixed_cpu_miss_fraction", -0.1), ("fixed_cpu_miss_fraction", 1.1),
+    ("fixed_cpu_miss_fraction", True), ("overlap", 1), ("mode", "cpu_magic"),
+    ("hybrid_phases", ["prefill"]), ("miss_policy", "auto")])
+def test_reject_invalid_expert_execution(field, value):
+    config = EngineConfig()
+    setattr(config.expert_execution, field, value)
+    with pytest.raises(ValueError):
+        config.validate()
+
+
+@pytest.mark.parametrize("field,value", [("native_threads", True), ("native_threads", 0),
+    ("max_inflight_jobs", 2), ("scratch_mib", 0), ("implementation", "unsupported"),
+    ("placement", "numa:0")])
+def test_reject_invalid_cpu_backend(field, value):
+    config = EngineConfig()
+    setattr(config.cpu_backend, field, value)
+    with pytest.raises(ValueError):
+        config.validate()

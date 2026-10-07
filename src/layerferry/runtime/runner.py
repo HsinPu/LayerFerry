@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from contextlib import nullcontext
 import gc
 import json
 import logging
@@ -21,6 +22,7 @@ from layerferry.backends.torch_quant import dequantize
 from layerferry.config import EngineConfig
 from layerferry.memory.expert_cache import ExpertCache
 from layerferry.memory.planner import check_host_ram, plan_memory
+from layerferry.runtime.expert_dispatcher import GPUOnlyDispatcher, HybridExpertDispatcher
 from layerferry.models.olmoe import KVState, OlmoeModel
 from layerferry.runtime.sampling import TextEmitter, sample_token
 from layerferry.weights.store import GGUFModelStore
@@ -35,6 +37,7 @@ class Engine:
         self.config, self.model_id = config, config.model.id
         self.ready = False
         self.store = self.model = self.cache = self.tokenizer = None
+        self.cpu_backend = self.dispatcher = None
         self.device = torch.device(config.runtime.device)
         self.workspace: dict[str, torch.Tensor] = {}
         self._lock, self._generation_lock = Lock(), Lock()
@@ -54,7 +57,9 @@ class Engine:
             torch.cuda.set_device(self.device)
             torch.set_num_threads(self.config.runtime.cpu_threads)
             model_path = self.config.resolve(self.config.model.local_path)
-            host_plan = check_host_ram(model_path.stat().st_size, psutil.virtual_memory().available)
+            cpu_extra = ((self.config.cpu_backend.scratch_mib + self.config.hybrid_buffers.pinned_mib + 1) * 1024**2
+                         if self.config.expert_execution.mode == "hybrid" else 0)
+            host_plan = check_host_ram(model_path.stat().st_size, psutil.virtual_memory().available, cpu_extra)
             LOGGER.info("Reading and verifying GGUF")
             self.store = GGUFModelStore(model_path,
                 prepared_dir=self.config.resolve(self.config.model.prepared_dir),
@@ -90,9 +95,11 @@ class Engine:
             self.workspace = {"gate": torch.empty((manifest.n_ff, manifest.n_embd), dtype=torch.float16, device=self.device),
                               "up": torch.empty((manifest.n_ff, manifest.n_embd), dtype=torch.float16, device=self.device),
                               "down": torch.empty((manifest.n_embd, manifest.n_ff), dtype=torch.float16, device=self.device)}
+            self.configure_expert_execution()
             LOGGER.info("Loading nonexpert GPU weights")
             self.model = OlmoeModel(self.store, self.device, self._execute_expert,
-                                    clip_qkv=original_config.get("clip_qkv"))
+                                    clip_qkv=original_config.get("clip_qkv"),
+                                    expert_layer_execute=self.dispatcher)
             self.store.clear_dense_cache()
             torch.cuda.synchronize(self.device)
             self.ready, self._state = True, "Idle"
@@ -103,8 +110,45 @@ class Engine:
             self._state, self._error = "Error", str(error)
             raise
 
-    def _execute_expert(self, layer: int, expert_id: int, hidden: torch.Tensor, phase: str) -> torch.Tensor:
-        with self.cache.acquire((layer, expert_id), phase) as lease:
+    def configure_expert_execution(self) -> None:
+        """Configure an idle engine; used by startup and matched benchmark profiles."""
+        if self._state not in {"Loading", "Idle"}:
+            raise RuntimeError("Expert execution can only be configured while idle")
+        self.config.validate()
+        if self.dispatcher is not None:
+            close = getattr(self.dispatcher, "close", None)
+            if close:
+                close()
+        if self.cpu_backend is not None:
+            close = getattr(self.cpu_backend, "close", None)
+            if close:
+                close()
+        self.cpu_backend = None
+        if self.config.expert_execution.mode == "gpu_only":
+            self.dispatcher = GPUOnlyDispatcher(self._execute_expert)
+        else:
+            settings = self.config.cpu_backend
+            if settings.implementation == "reference_fp32":
+                from layerferry.backends.cpu_reference import CPUReferenceBackend
+                self.cpu_backend = CPUReferenceBackend(settings.scratch_mib * 1024**2)
+            else:
+                from layerferry.backends.cpu_quant import CPUQuantBackend
+                self.cpu_backend = CPUQuantBackend(settings.scratch_mib * 1024**2, settings.native_threads)
+            self.dispatcher = HybridExpertDispatcher(self.cache, self._execute_expert, self.cpu_backend,
+                mode="hybrid", cpu_miss_fraction=self.config.expert_execution.fixed_cpu_miss_fraction,
+                pinned_pool_bytes=self.config.hybrid_buffers.pinned_mib * 1024**2,
+                gpu_workspace_limit_bytes=self.config.hybrid_buffers.gpu_workspace_mib * 1024**2,
+                max_inflight_jobs=settings.max_inflight_jobs, ring_slots=self.config.hybrid_buffers.ring_slots,
+                max_expert_groups=self.store.manifest.n_experts_used,
+                overlap=self.config.expert_execution.overlap)
+        if self.model is not None:
+            self.model.expert_layer_execute = self.dispatcher
+
+    def _execute_expert(self, layer: int, expert_id: int, hidden: torch.Tensor, phase: str,
+                        lease=None) -> torch.Tensor:
+        # Reserved hit leases belong to the dispatcher; scalar calls retain ownership here.
+        manager = self.cache.acquire((layer, expert_id), phase) if lease is None else nullcontext(lease)
+        with manager as lease:
             begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
             begin.record()
             for name in ("gate", "up", "down"):
@@ -181,6 +225,7 @@ class Engine:
                 generator = torch.Generator(device=self.device).manual_seed(options["seed"])
             started = time.perf_counter()
             stats_before = self.cache.snapshot()
+            hybrid_before = self.dispatcher.snapshot() if hasattr(self.dispatcher, "snapshot") else None
             first_text_at = None
             prefill_seconds, decode_seconds = 0.0, 0.0
             decode_steps = 0
@@ -240,23 +285,64 @@ class Engine:
                 summary = {"request_id": request_id, "source": source, "status": "completed",
                     "prompt_tokens": len(prompt), "completion_tokens": len(generated), "prefix_reused_tokens": 0,
                     "finish_reason": reason, "timings": timings, "cache": cache_delta}
+                if hybrid_before is not None:
+                    hybrid_after = self.dispatcher.snapshot()
+                    summary["hybrid"] = self._hybrid_delta(hybrid_before, hybrid_after)
                 self._latest_request = summary
                 yield {"type": "end", **summary}
+            except RuntimeError as error:
+                if self._fatal_device_error(error):
+                    self.ready, self._state, self._error = False, "Error", str(error)
+                raise
             finally:
-                torch.cuda.synchronize(self.device)
-                self.cache.collect_timings()
-                kv.keys.clear()
-                kv.values.clear()
-                self._state, self._request_id, self._context_used, self._kv_bytes = "Idle", None, 0, 0
+                try:
+                    drain = getattr(self.dispatcher, "drain", None)
+                    if drain:
+                        drain()
+                    torch.cuda.synchronize(self.device)
+                    self.cache.collect_timings()
+                except Exception as cleanup_error:
+                    self.ready, self._state, self._error = False, "Error", str(cleanup_error)
+                    raise
+                finally:
+                    kv.keys.clear()
+                    kv.values.clear()
+                    self._request_id, self._context_used, self._kv_bytes = None, 0, 0
+                    if self.ready:
+                        self._state = "Idle"
+
+    @staticmethod
+    def _fatal_device_error(error: Exception) -> bool:
+        message = str(error).lower()
+        return any(marker in message for marker in ("cuda error", "device-side assert", "illegal memory access",
+                                                     "cuda driver", "device lost", "native backend corrupted"))
+
+    @staticmethod
+    def _hybrid_delta(before: dict, after: dict) -> dict:
+        keys = ("hybrid_layers", "gpu_only_layers", "bypass_layers", "route_hits", "route_misses",
+                "cpu_assigned_groups", "gpu_assigned_groups", "cpu_finished_groups", "gpu_finished_groups",
+                "cpu_kernel_seconds", "layer_wall_seconds", "cancelled_layers", "failed_layers")
+        delta = {key: after.get(key, 0) - before.get(key, 0) for key in keys}
+        old_buffers, new_buffers = before.get("buffers") or {}, after.get("buffers") or {}
+        delta["buffers"] = {key: new_buffers.get(key, 0) - old_buffers.get(key, 0) for key in
+            ("activation_d2h_bytes", "result_h2d_bytes", "activation_d2h_seconds", "result_h2d_seconds",
+             "input_wait_seconds", "buffer_wait_seconds")}
+        delta.update(mode=after.get("mode"), cpu_miss_fraction=after.get("cpu_miss_fraction"),
+                     overlap_enabled=after.get("overlap_enabled"), cpu_backend=after.get("cpu_backend"),
+                     cpu_workspace_peak_bytes=after.get("cpu_workspace_peak_bytes"),
+                     pinned_allocated_bytes=new_buffers.get("pinned_allocated_bytes", 0))
+        return delta
 
     def status(self) -> dict:
-        return {"state": self._state, "ready": self.ready, "request_id": self._request_id, "error": self._error}
+        return {"state": self._state, "ready": self.ready, "request_id": self._request_id, "error": self._error,
+                "expert_execution": asdict(self.config.expert_execution)}
 
     def metrics(self) -> dict:
         return {"cache": self.cache.snapshot() if self.cache else None,
                 "context": {"used_tokens": self._context_used, "max_context": self.config.runtime.max_context,
                             "kv_allocated_bytes": self._kv_bytes},
-                "latest_request": self._latest_request, "memory_plan": self.memory_plan}
+                "latest_request": self._latest_request, "memory_plan": self.memory_plan,
+                "hybrid": self.dispatcher.snapshot() if hasattr(self.dispatcher, "snapshot") else None}
 
     def about(self) -> dict:
         manifest = self.store.manifest if self.store else None
@@ -269,6 +355,10 @@ class Engine:
             "runtime": asdict(self.config.runtime), "expert_cache": asdict(self.config.expert_cache),
             "transfer": asdict(self.config.transfer), "sampling": asdict(self.config.sampling),
             "memory_plan": self.memory_plan,
+            "expert_execution": asdict(self.config.expert_execution),
+            "cpu_backend": {**asdict(self.config.cpu_backend), "enabled": self.cpu_backend is not None,
+                            **(self.cpu_backend.about() if self.cpu_backend else {})},
+            "hybrid_buffers": asdict(self.config.hybrid_buffers),
             "tokenizer_validation": getattr(self, "tokenizer_validation", None),
             "capabilities": {"chat": True, "streaming": True, "tool_calling": False, "reasoning": False,
                              "vision": False, "responses": False, "mtp": False, "dflash": False}}
@@ -278,6 +368,11 @@ class Engine:
             if self.model is not None:
                 torch.cuda.synchronize(self.device)
             self.ready = False
+            for owned in (self.dispatcher, self.cpu_backend):
+                close = getattr(owned, "close", None)
+                if close:
+                    close()
+            self.dispatcher = self.cpu_backend = None
             self.model = self.cache = self.store = self.tokenizer = None
             self.workspace.clear()
             gc.collect()

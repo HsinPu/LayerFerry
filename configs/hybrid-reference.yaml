@@ -1,0 +1,53 @@
+model:
+  id: layerferry-olmoe
+  source_repo: bartowski/OLMoE-1B-7B-0924-Instruct-GGUF
+  local_path: models/allenai/OLMoE-1B-7B-0924-Instruct/quantized/bartowski/Q4_K_M/OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf
+  tokenizer_path: models/allenai/OLMoE-1B-7B-0924-Instruct/quantized/bartowski/Q4_K_M/tokenizer
+  prepared_dir: models/allenai/OLMoE-1B-7B-0924-Instruct/prepared
+  expected_sha256: 3bd9ec48045f526508956ef663c5c11dbb3ef791a06f4e10a6be88379c40e1fe
+  revision: 7448e4317d367a3d6838fe367fe996758da6fc6e
+  adapter: olmoe
+  weight_format: gguf
+  quantization_label: Q4_K_M
+  compute_dtype: float16
+runtime:
+  device: cuda:0
+  max_context: 2048
+  prefill_chunk_tokens: 128
+  active_requests: 1
+  cpu_threads: 8
+expert_cache:
+  storage: packed
+  capacity_gib: 2
+  policy: per_layer_lru
+transfer:
+  pinned_pool_mib: 64
+  async_copy: false
+serving:
+  host: 127.0.0.1
+  port: 8082
+  queue_depth: 4
+  request_history: 200
+  web_dist: web/dist
+sampling:
+  temperature: 0.6
+  top_p: 0.95
+  top_k: 20
+  max_tokens: 256
+expert_execution:
+  mode: hybrid
+  hybrid_phases:
+  - decode
+  miss_policy: fixed
+  fixed_cpu_miss_fraction: 0.5
+  overlap: false
+cpu_backend:
+  implementation: reference_fp32
+  native_threads: 8
+  max_inflight_jobs: 1
+  scratch_mib: 64
+  placement: system
+hybrid_buffers:
+  pinned_mib: 16
+  ring_slots: 2
+  gpu_workspace_mib: 64

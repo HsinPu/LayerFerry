@@ -2,12 +2,37 @@
 import math
 
 
-def check_host_ram(file_bytes: int, available_bytes: int) -> dict:
+def check_host_ram(file_bytes: int, available_bytes: int, extra_bytes: int = 0) -> dict:
     # Budget the owned copy, mapped file/CPU conversion peak, and interpreter.
-    requested = 2 * file_bytes + 1024**3
+    if type(extra_bytes) is not int or extra_bytes < 0:
+        raise ValueError("Extra host memory budget must be a nonnegative integer")
+    requested = 2 * file_bytes + 1024**3 + extra_bytes
     if requested > available_bytes:
         raise RuntimeError(f"Insufficient RAM before GGUF copy: conservative budget {requested}, available {available_bytes}")
     return {"host_ram_budget_bytes": requested, "available_ram_bytes_at_load": available_bytes}
+
+
+def plan_cpu_memory(manifest, config) -> dict:
+    enabled = config.expert_execution.mode == "hybrid"
+    scratch = config.cpu_backend.scratch_mib * 1024**2 if enabled else 0
+    hidden = manifest.n_embd
+    slots = config.hybrid_buffers.ring_slots
+    pinned = (1 + slots) * hidden * 4 if enabled else 0
+    arena = manifest.n_experts_used * hidden * 2 if enabled else 0
+    device_staging = (1 + slots) * hidden * 4 if enabled else 0
+    # Single decode row, one backend job. Output ownership can outlive the job.
+    output = hidden * 4 if enabled else 0
+    metadata = 64 * 1024 if enabled else 0
+    gpu = arena + device_staging
+    if pinned > config.hybrid_buffers.pinned_mib * 1024**2:
+        raise RuntimeError("Hybrid pinned buffer budget is too small")
+    if gpu > config.hybrid_buffers.gpu_workspace_mib * 1024**2:
+        raise RuntimeError("Hybrid GPU workspace budget is too small")
+    return {"cpu_expert_enabled": enabled, "cpu_workspace_budget_bytes": scratch,
+            "hybrid_pinned_bytes": pinned, "hybrid_result_arena_bytes": arena,
+            "hybrid_device_staging_bytes": device_staging,
+            "hybrid_gpu_workspace_bytes": gpu, "cpu_result_bytes": output,
+            "hybrid_host_extra_budget_bytes": scratch + pinned + output + metadata}
 
 
 def plan_memory(store, config, free_bytes: int, total_bytes: int) -> dict:
@@ -19,10 +44,11 @@ def plan_memory(store, config, free_bytes: int, total_bytes: int) -> dict:
     workspace = manifest.n_embd * manifest.n_ff * 2 * 3
     temporary = 64 * 1024**2
     safety = 1024**3
-    requested = nonexpert + cache + scratch + kv + workspace + temporary + safety
+    cpu_plan = plan_cpu_memory(manifest, config)
+    requested = nonexpert + cache + scratch + kv + workspace + temporary + safety + cpu_plan["hybrid_gpu_workspace_bytes"]
     if requested > free_bytes:
         raise RuntimeError(f"Insufficient VRAM: need budget {requested}, free {free_bytes}")
-    return {"free_vram_bytes_at_load": free_bytes, "total_vram_bytes": total_bytes,
+    return {**cpu_plan, "free_vram_bytes_at_load": free_bytes, "total_vram_bytes": total_bytes,
             "nonexpert_dense_bytes": nonexpert, "expert_packed_ram_bytes": store.expert_nbytes,
             "cache_budget_bytes": cache, "packed_scratch_bytes": scratch, "kv_max_bytes": kv,
             "fp16_expert_workspace_bytes": workspace, "dequant_temporary_budget_bytes": temporary,
