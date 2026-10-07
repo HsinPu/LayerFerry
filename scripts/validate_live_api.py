@@ -148,6 +148,10 @@ def run(base_url: str, report_path: Path, timeout: float) -> int:
     def nonstream() -> dict[str, Any]:
         response = sdk.chat.completions.create(model=model_id, messages=PROMPT, max_tokens=4, temperature=0, extra_body={"top_k": 0})
         require(response.object == "chat.completion", "Wrong nonstream object")
+        budget_response = transport.post(f"{base_url}/api/token-budget", json={"model": model_id, "messages": PROMPT, "max_tokens": 4})
+        budget_response.raise_for_status()
+        require(budget_response.json()["prompt_tokens"] == response.usage.prompt_tokens,
+                "Preflight count disagrees with actual generation usage")
         choice = response.choices[0]
         require(choice.message.role == "assistant", "Wrong response role")
         require(bool(choice.message.content and choice.message.content.strip()), "No actual nonstream text")
@@ -183,13 +187,26 @@ def run(base_url: str, report_path: Path, timeout: float) -> int:
         require(len(ids) == 1 and finish in ("stop", "length"), "SDK SSE metadata / finish mismatch")
         return {"text": "".join(parts), "usage": usage, "finish_reason": finish, "id": list(ids)[0]}
 
+    def token_budget_check() -> dict[str, Any]:
+        before = get("/api/requests?limit=20")["data"]
+        response = transport.post(f"{base_url}/api/token-budget", json={"model": model_id, "messages": PROMPT, "max_tokens": 4})
+        response.raise_for_status()
+        budget = response.json()
+        require(budget["fits"] is True and budget["prompt_tokens"] > 0, "Invalid exact token count")
+        require(budget["total_tokens"] == budget["prompt_tokens"] + 4, "Output reserve missing")
+        overflow = transport.post(f"{base_url}/api/token-budget", json={"model": model_id, "messages": PROMPT, "max_tokens": budget["max_context"]}).json()
+        require(overflow["fits"] is False and overflow["excess_tokens"] == budget["prompt_tokens"], "Wrong overflow preview")
+        after = get("/api/requests?limit=20")["data"]
+        require([row["id"] for row in before] == [row["id"] for row in after], "Budget endpoint submitted generation")
+        return {"budget": budget, "overflow": overflow}
+
     def context_error() -> dict[str, Any]:
         context = info["about"]["model"]["max_context"]
         response = transport.post(f"{base_url}/v1/chat/completions", json={"model": model_id, "messages": [{"role": "user", "content": "hello " * (context * 2)}], "max_tokens": 4})
         require(response.status_code == 400, f"Expected context HTTP400, got {response.status_code}")
         error = response.json()
         require(isinstance(error.get("error", {}).get("message"), str), "Missing OpenAI error envelope")
-        require("context" in json.dumps(error).lower(), "HTTP400 was not a context error")
+        require(error["error"].get("code") == "context_length_exceeded", "Wrong context error code")
         return {"status_code": response.status_code, "error": error}
 
     def cancel_then_next() -> dict[str, Any]:
@@ -218,6 +235,7 @@ def run(base_url: str, report_path: Path, timeout: float) -> int:
         check("openai_sdk_nonstream_actual_text_usage", nonstream)
         check("raw_sse_actual_text_usage_done", raw_stream)
         check("openai_sdk_sse_actual_text_usage", sdk_stream)
+        check("token_budget_exact_without_generation", token_budget_check)
         check("context_overflow_http400", context_error)
         check("disconnect_cancel_then_next_request", cancel_then_next)
         check("final_requests_metrics", lambda: {"requests": get("/api/requests?limit=20"), "status": get("/api/status"), "metrics": get("/api/metrics")})

@@ -1,3 +1,11 @@
+# 自動聊天回歸與真實引擎 smoke
+
+0.2.0：先 `npm.cmd ci`、`npm.cmd run build`，再 `npm.cmd run test:ui`。預設使用已安裝 Chrome；可用 LAYERFERRY_BROWSER_CHANNEL 指定其他已安裝的 Playwright browser，Python 預設專案 `.venv`。根目錄 test_layerferry.bat 已包含這項檢查。
+
+run.cjs 每個流程建立獨立 browser context、IndexedDB 與本機隨機 port 的固定 HTTP fixture。server.py 的計數是測試固定單位，沒有宣稱是真實模型 tokenizer；不載入模型、不執行 CUDA。覆蓋超限草稿、送出前再次驗證、拒絕歷史恢復、編輯／重試／重新生成、舊輪次替換、排除／移除、保存／刪除、JSON 備份還原／非法檔案、附件、取消後下一請求與手機版。每個流程獨立，保存截圖與 report.json 至 web/test-results/chat。
+
+以下保留早期真實引擎手動檢查紀錄。最新真實模型 API／計數證據見 docs/CHAT-REPORT.md。
+
 # 真實引擎網頁 smoke
 
 在實際引擎啟動後，開啟 `http://127.0.0.1:8082/`。此流程使用真實模型，沒有模擬回答。

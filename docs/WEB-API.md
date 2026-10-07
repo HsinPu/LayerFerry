@@ -81,7 +81,7 @@ web/tests/e2e/    網頁端到端測試
 
 | 欄位 | 第一版規則 |
 | --- | --- |
-| model | 必填，必須是配置的 ID 或 alias |
+| model | 必填，必須是配置的 model ID |
 | messages | 必填非空；文字 system／user／assistant，角色順序與 chat template 須驗證 |
 | temperature | 0–2，0 為 greedy |
 | top_p | 大於 0、小於等於 1 |
@@ -136,7 +136,7 @@ Web 和 API 共用單 worker、佇列深度候選 4。多人可同時連線並�
 
 ### SDK 接入範例
 
-以下為後續實作完成時的用法，現在沒有已運行的 LayerFerry API：
+以下為已實作並經真實 SDK 驗證的本機 API 用法：
 
 ```python
 from openai import OpenAI
@@ -154,7 +154,7 @@ for chunk in stream:
         print(chunk.choices[0].delta.content, end="", flush=True)
 ```
 
-local 是無驗證模式下的 SDK 占位字串；若引擎配置驗證 key，必須使用真正設定的 key。LiteLLM 接入用 openai provider 加本機 api_base，待 SDK 和代理的相容性測試通過再配置。
+local 是目前 loopback 無驗證服務的 SDK 占位字串。LiteLLM 接入使用 openai provider 加本機 api_base；SDK 和既有 LiteLLM 客戶端轉送已驗證，證據見 IMPLEMENTATION.md。
 
 ## 自有監控 API
 
@@ -188,3 +188,18 @@ OpenAI models 端點保持標準形狀，context／思考／工具等部署能�
 | 版本 | 日期 | 說明 |
 | --- | --- | --- |
 | V0.1 | 2026-10-07 | 新增 Chat／Monitor／About 功能、OpenAI API 範圍、串流及錯誤契約、前端目錄與驗收門檻。 |
+
+
+## 0.2.0 Context 與對話管理
+
+`POST /api/token-budget` 接受 `model`、文字 `messages`、`max_tokens`（或 `max_completion_tokens`）；角色、參數與模型驗證沿用 Chat Completions。模型未就緒為 503，壞參數為 400。使用模型本機 tokenizer 與 chat template 的實際 token 數，不建立推理 Job、KV 或改變請求歷史。
+
+回傳：`model`、`tokenizer=model_chat_template`、`prompt_tokens`、`max_tokens`、`max_context`、`total_tokens`（輸入加預留輸出）、`remaining_tokens`、`excess_tokens`、`fits`。有效但超限的預覽仍為 HTTP 200／fits=false；真正 Chat Completions 超限為 HTTP400／error.code=context_length_exceeded／param=max_tokens。API 不裁剪歷史。
+
+Chat 草稿／附件／輸出上限變動後更新 Context 預覽；每次送出再作新的預算檢查。預檢失敗保留草稿，不新增問題。伺服器在接收串流前拒絕的新輪次標記為不納入後續 Context；舊版保存的無 request ID 錯誤輪次也可恢復。
+
+對話可改名、確認刪除；問題可編輯重送、重試、整輪移除、排除／重新納入 Context；回答可重新生成。編輯／重試較早問題會替換其回答及後續訊息，介面先提示；驗證或 HTTP 接收失敗時保留原內容。取消後已接收的部分回答保持未完成標記。
+
+JSON 備份包含全部瀏覽器本機對話與訊息 metadata，不含偏好設定或模型。格式 `layerferry.conversations`，version=1；限制 10 MiB、500 個對話、10000 則訊息。匯入先驗證完整檔案，再產生新 ID 新增副本；原紀錄保留，生成中狀態恢復為 stopped。Markdown 匯出保留。IndexedDB schema 仍為 v1，舊資料無需搬移。多分頁同時編輯同一對話尚未提供合併功能。
+
+自動 UI 回歸：`cd web; npm.cmd run test:ui`。測試使用獨立無頭 Chrome／獨立 IndexedDB、隨機本機測試 port 與固定 HTTP 引擎，不改使用者的實際對話或執行 GPU 推理。真實模型計數與 SDK／取消另用 scripts/validate_live_api.py 驗證。

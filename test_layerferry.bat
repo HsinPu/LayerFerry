@@ -8,6 +8,8 @@ call npm.cmd test -- --run
 if errorlevel 1 goto web_failed
 call npm.cmd run build
 if errorlevel 1 goto web_failed
+call npm.cmd run test:ui
+if errorlevel 1 goto web_failed
 popd
 echo All automated checks passed.
 exit /b 0

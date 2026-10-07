@@ -1,14 +1,16 @@
-# LayerFerry
+# LayerFerry 0.2.0
 
-第一版可執行的 GGUF MoE 推理引擎。完整量化專家保存在 RAM，非專家權重常駐 GPU，GPU 快取部分 packed 專家，計算時在有界 FP16 工作區反量化。Python 管理流程，PyTorch 執行 CUDA 運算。CPU 混合模式可用原生 Q4_K/Q6_K 核心直接計算 RAM 專家。
+可執行的 GGUF MoE 推理引擎。完整量化專家保存在 RAM，非專家權重常駐 GPU，GPU 快取部分 packed 專家，計算時在有界 FP16 工作區反量化。Python 管理流程，PyTorch 執行 CUDA 運算。CPU 混合模式可用原生 Q4_K/Q6_K 核心直接計算 RAM 專家。
 
 已下載並驗證 OLMoE-1B-7B-0924-Instruct Q4_K_M（4.21 GB），實際載入與生成成功。模型數學、量化、快取、API 和網頁測試記錄見 [實作與測試報告](docs/IMPLEMENTATION.md)。第一版重點是驗證架構；目前 Torch 反量化尚未融合，速度仍有明顯優化空間。
+
+0.2.0 新增：實際 tokenizer 的 Context 預算與送出前檢查、失敗輪次恢復、對話改名／刪除、編輯／重試／重新生成、整輪 Context 排除與 JSON 備份還原。功能與驗證見 [聊天功能交付報告](docs/CHAT-REPORT.md)。CPU／GPU 執行與速度設定保留。
 
 ## 啟動
 
 在此電腦雙擊根目錄 **start_layerferry.bat**。約 34 秒載入完成後，開啟 <http://127.0.0.1:8082/>；頁面包含 Chat、Monitor、About。終端按 Ctrl+C 停止並釋放 GPU。
 
-新環境先安裝 Python 3.12、Node.js 和支援 CUDA 12.4 的 NVIDIA 驅動，再執行 **setup_layerferry.bat**。腳本使用專案內 `.venv`、鎖定依賴、驗證 CUDA、下載固定 revision 模型並建置網頁。
+新環境先安裝 Python 3.12、Node.js 和支援 CUDA 12.4 的 NVIDIA 驅動，再執行 **setup_layerferry.bat**。腳本使用專案內 `.venv`、鎖定依賴、驗證 CUDA、下載固定 revision 模型並建置網頁。自動瀏覽器測試另外需要已安裝 Chrome（或以 LAYERFERRY_BROWSER_CHANNEL 指定已安裝的 Playwright browser）。
 
 ```powershell
 # CLI 生成；在專案根目錄執行
