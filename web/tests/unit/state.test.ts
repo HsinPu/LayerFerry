@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { generationReducer, initialGeneration, requestMessages, validateAttachment, validateSampling } from '../../src/hooks/generation';
 import { mergeRequests } from '../../src/hooks/monitor';
-import { ratio } from '../../src/components/common';
+import { bytes, ratio } from '../../src/components/common';
 import type { RequestSummary } from '../../src/types';
 describe('generation state', () => {
   it('moves through server phases then preserves terminal stop', () => {
@@ -29,6 +29,22 @@ describe('generation state', () => {
   });
 });
 describe('validation and telemetry', () => {
+  it('keeps small native workspace and pinned allocations distinguishable from zero', () => {
+    expect(bytes(48560)).toBe('47.4 KiB');
+    expect(bytes(24576)).toBe('24 KiB');
+    expect(bytes(0)).toBe('0 bytes');
+    expect(bytes(1)).toBe('1 bytes');
+    expect(bytes(1024 - 1)).toBe('1,023 bytes');
+    expect(bytes(1024)).toBe('1 KiB');
+    expect(bytes(1024 ** 2)).toBe('1 MiB');
+    expect(bytes(1024 ** 3)).toBe('1 GiB');
+  });
+  it('keeps unavailable byte counters separate from real allocations', () => {
+    expect(bytes(null)).toBe('N/A');
+    expect(bytes(undefined)).toBe('N/A');
+    expect(bytes(NaN)).toBe('N/A');
+    expect(bytes(Infinity)).toBe('N/A');
+  });
   it('enforces UTF8 text attachment size and type', () => {
     expect(validateAttachment({ name: 'test.md', type: '', size: 1024 ** 2 })).toBeNull();
     expect(validateAttachment({ name: 'test.md', type: 'text/plain', size: 1024 ** 2 + 1 })).toContain('1 MiB');

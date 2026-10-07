@@ -28,7 +28,13 @@ export function MetricCard({ label, value, detail, children }: { label: string; 
   return <article className="metric-card"><h3>{label}</h3><div className="metric-value">{value}</div>{detail && <div className="metric-detail">{detail}</div>}{children}</article>;
 }
 export const number = (value: number | null | undefined, digits = 1, suffix = '') => value == null || !Number.isFinite(value) ? 'N/A' : `${value.toLocaleString('zh-TW', { maximumFractionDigits: digits })}${suffix}`;
-export const bytes = (value: number | null | undefined) => value == null ? 'N/A' : value >= 1024 ** 3 ? `${number(value / 1024 ** 3, 2)} GiB` : `${number(value / 1024 ** 2, 1)} MiB`;
+export const bytes = (value: number | null | undefined) => {
+  if (value == null || !Number.isFinite(value)) return 'N/A';
+  if (value >= 1024 ** 3) return `${number(value / 1024 ** 3, 2)} GiB`;
+  if (value >= 1024 ** 2) return `${number(value / 1024 ** 2, 1)} MiB`;
+  if (value >= 1024) return `${number(value / 1024, 1)} KiB`;
+  return `${number(value, 0)} bytes`;
+};
 export const seconds = (value: number | null | undefined) => number(value, 2, ' s');
 export function ratio(hits: number | null | undefined, misses: number | null | undefined): number | null { return hits == null || misses == null || hits + misses === 0 ? null : hits / (hits + misses); }
 export function TimeSeries({ values, label, max }: { values: (number | null | undefined)[]; label: string; max?: number }) {
