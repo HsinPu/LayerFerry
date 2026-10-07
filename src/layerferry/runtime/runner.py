@@ -27,6 +27,7 @@ from layerferry.runtime.expert_dispatcher import GPUOnlyDispatcher, HybridExpert
 from layerferry.models.olmoe import KVState, OlmoeModel
 from layerferry.runtime.cpu_topology import cpu_topology
 from layerferry.runtime.sampling import TextEmitter, sample_token
+from layerferry.runtime.context import ContextLengthExceeded
 from layerferry.weights.store import GGUFModelStore
 from layerferry.weights import validate_tokenizer_sidecar
 
@@ -286,8 +287,9 @@ class Engine:
         if not self.ready:
             raise RuntimeError("Model is not ready")
         options = self._options(options)
-        if self.count_tokens(messages) + options["max_tokens"] > self.config.runtime.max_context:
-            raise ValueError("Prompt plus output budget exceeds the configured context")
+        prompt_tokens = self.count_tokens(messages)
+        if prompt_tokens + options["max_tokens"] > self.config.runtime.max_context:
+            raise ContextLengthExceeded(prompt_tokens, options["max_tokens"], self.config.runtime.max_context)
 
     def generate(self, messages: list[dict], options: dict, cancel: Event,
                  request_id: str, source: str = "api") -> Iterator[dict]:

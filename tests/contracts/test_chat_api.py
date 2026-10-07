@@ -330,3 +330,44 @@ def test_real_http_sse_abort_cancels_engine_and_next_request_is_clean():
         thread.join(5)
         listener.close()
         assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_typed_runtime_context_error_has_consistent_code(client, engine, stream):
+    from layerferry.runtime.context import ContextLengthExceeded
+
+    def validate(messages, options):
+        raise ContextLengthExceeded(57, options["max_tokens"], 64)
+
+    engine.validate_request = validate
+    response = client.post("/v1/chat/completions", json=body(max_tokens=8, stream=stream))
+    assert response.status_code == 400
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json()["error"]["code"] == "context_length_exceeded"
+    assert response.json()["error"]["param"] == "max_tokens"
+    assert not engine.calls
+    assert client.get("/api/requests").json()["data"] == []
+
+
+def test_token_budget_counts_template_and_output_without_queue_or_generation(client, engine):
+    response = client.post("/api/token-budget", json=body(max_tokens=54))
+    assert response.status_code == 200
+    assert response.json() == {"model": "test-model", "tokenizer": "model_chat_template",
+        "prompt_tokens": 10, "max_tokens": 54, "max_context": 64, "total_tokens": 64,
+        "remaining_tokens": 0, "excess_tokens": 0, "fits": True}
+    overflow = client.post("/api/token-budget", json=body(max_tokens=55)).json()
+    assert not overflow["fits"] and overflow["excess_tokens"] == 1
+    assert not engine.calls
+    assert client.get("/api/requests").json()["data"] == []
+
+
+def test_token_budget_validates_bad_model_roles_parameters_and_readiness(client, engine):
+    assert client.post("/api/token-budget", content="{").status_code == 400
+    assert client.post("/api/token-budget", json=body(model="missing")).status_code == 404
+    assert client.post("/api/token-budget", json=body(max_tokens=0)).status_code == 400
+    assert client.post("/api/token-budget", json=body(seed=2 ** 64)).status_code == 400
+    assert client.post("/api/token-budget", json=body(messages=[{"role": "assistant", "content": "a"}])).status_code == 400
+    engine.ready = False
+    response = client.post("/api/token-budget", json=body())
+    assert response.status_code == 503 and response.json()["error"]["code"] == "model_not_ready"
+    assert not engine.calls

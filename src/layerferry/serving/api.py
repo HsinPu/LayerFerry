@@ -19,6 +19,7 @@ from starlette.exceptions import HTTPException
 from starlette.concurrency import run_in_threadpool
 
 from layerferry.observability.metrics import HardwareSampler
+from layerferry.runtime.context import ContextLengthExceeded, token_budget
 from .protocol import Engine
 from .worker import InferenceWorker, Job, QueueFull, WorkerClosed
 
@@ -139,8 +140,8 @@ def validate_body(body: Any, engine: Engine, config: Any) -> tuple[list[dict], d
     vocab_size = engine.about().get("model", {}).get("vocab_size")
     _number(options["top_k"], "top_k", 0, vocab_size, integer=True)
     _number(options["max_tokens"], "max_tokens", 0, integer=True, exclusive_lower=True)
-    if "seed" in options and type(options["seed"]) is not int:
-        raise APIError("seed must be an integer", param="seed")
+    if "seed" in options and (type(options["seed"]) is not int or not -(2 ** 63) <= options["seed"] < 2 ** 64):
+        raise APIError("seed must be a supported 64-bit integer", param="seed")
     stop = body.get("stop")
     if isinstance(stop, str):
         stop = [stop]
@@ -250,6 +251,27 @@ def create_app(engine: Engine, config: Any = None) -> FastAPI:
             raise APIError("Unknown model", 404, "model", "model_not_found")
         return model_record()
 
+    @app.post("/api/token-budget")
+    async def budget(request: Request):
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeDecodeError):
+            raise APIError("Malformed JSON request body") from None
+        messages, options, _, _ = validate_body(body, engine, config)
+        if not engine.ready:
+            raise APIError("Model is not ready", 503, code="model_not_ready")
+        count = getattr(engine, "count_tokens", None)
+        if not callable(count):
+            raise APIError("Token counting is unavailable", 503, code="tokenizer_unavailable")
+        max_context = engine.about().get("model", {}).get(
+            "max_context", setting(config, "runtime", "max_context", default=None))
+        try:
+            prompt_tokens = await run_in_threadpool(count, messages)
+            result = token_budget(prompt_tokens, options["max_tokens"], max_context)
+        except (ValueError, OverflowError) as exc:
+            raise APIError(str(exc), 400, "messages", "invalid_prompt") from None
+        return {"model": engine.model_id, "tokenizer": "model_chat_template", **result}
+
     @app.post("/v1/chat/completions")
     async def chat(request: Request):
         try:
@@ -275,6 +297,8 @@ def create_app(engine: Engine, config: Any = None) -> FastAPI:
             elif max_context is not None and options["max_tokens"] > max_context:
                 raise APIError("Output token budget exceeds context limit", 400,
                                "max_tokens", "context_length_exceeded")
+        except ContextLengthExceeded as exc:
+            raise APIError(str(exc), 400, "max_tokens", "context_length_exceeded") from None
         except (ValueError, OverflowError) as exc:
             raise APIError(str(exc), 400, "messages", "invalid_prompt") from None
         if await request.is_disconnected():
