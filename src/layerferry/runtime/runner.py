@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from copy import deepcopy
 from contextlib import nullcontext
 import gc
 import json
@@ -24,6 +25,7 @@ from layerferry.memory.expert_cache import ExpertCache
 from layerferry.memory.planner import check_host_ram, plan_memory
 from layerferry.runtime.expert_dispatcher import GPUOnlyDispatcher, HybridExpertDispatcher
 from layerferry.models.olmoe import KVState, OlmoeModel
+from layerferry.runtime.cpu_topology import cpu_topology
 from layerferry.runtime.sampling import TextEmitter, sample_token
 from layerferry.weights.store import GGUFModelStore
 from layerferry.weights import validate_tokenizer_sidecar
@@ -45,8 +47,32 @@ class Engine:
         self._context_used, self._kv_bytes = 0, 0
         self._latest_request = None
         self.memory_plan: dict = {}
+        self._effective_execution = None
+        self.cpu_topology = cpu_topology()
 
     def load(self) -> None:
+        if not self._generation_lock.acquire(blocking=False):
+            raise RuntimeError("Cannot load while inference or reconfiguration is active")
+        try:
+            if self.ready:
+                return
+            self.ready = False
+            if self._state == "Error":
+                errors = self._release_runtime()
+                if errors:
+                    raise errors[0]
+            self._load_impl()
+            self._error = None
+        except Exception as error:
+            self.ready, self._state, self._error = False, "Error", str(error)
+            cleanup_errors = self._release_runtime()
+            for cleanup_error in cleanup_errors:
+                error.add_note("Runtime cleanup: " + str(cleanup_error))
+            raise
+        finally:
+            self._generation_lock.release()
+
+    def _load_impl(self) -> None:
         if self.ready:
             return
         self._state = "Loading"
@@ -95,7 +121,7 @@ class Engine:
             self.workspace = {"gate": torch.empty((manifest.n_ff, manifest.n_embd), dtype=torch.float16, device=self.device),
                               "up": torch.empty((manifest.n_ff, manifest.n_embd), dtype=torch.float16, device=self.device),
                               "down": torch.empty((manifest.n_embd, manifest.n_ff), dtype=torch.float16, device=self.device)}
-            self.configure_expert_execution()
+            self._configure_expert_execution_locked()
             LOGGER.info("Loading nonexpert GPU weights")
             self.model = OlmoeModel(self.store, self.device, self._execute_expert,
                                     clip_qkv=original_config.get("clip_qkv"),
@@ -111,36 +137,64 @@ class Engine:
             raise
 
     def configure_expert_execution(self) -> None:
-        """Configure an idle engine; used by startup and matched benchmark profiles."""
+        """Transactionally replace an idle dispatcher; no active inference can race."""
+        if not self._generation_lock.acquire(blocking=False):
+            raise RuntimeError("Expert execution cannot change while inference is active")
+        try:
+            self._configure_expert_execution_locked()
+        finally:
+            self._generation_lock.release()
+
+    @staticmethod
+    def _close_pair(dispatcher, backend) -> list[Exception]:
+        errors = []
+        for owned in (dispatcher, backend):
+            close = getattr(owned, "close", None)
+            if close:
+                try:
+                    close()
+                except Exception as error:
+                    errors.append(error)
+        return errors
+
+    def _configure_expert_execution_locked(self) -> None:
         if self._state not in {"Loading", "Idle"}:
             raise RuntimeError("Expert execution can only be configured while idle")
-        self.config.validate()
-        if self.dispatcher is not None:
-            close = getattr(self.dispatcher, "close", None)
-            if close:
-                close()
-        if self.cpu_backend is not None:
-            close = getattr(self.cpu_backend, "close", None)
-            if close:
-                close()
-        self.cpu_backend = None
-        if self.config.expert_execution.mode == "gpu_only":
-            self.dispatcher = GPUOnlyDispatcher(self._execute_expert)
-        else:
-            settings = self.config.cpu_backend
-            if settings.implementation == "reference_fp32":
-                from layerferry.backends.cpu_reference import CPUReferenceBackend
-                self.cpu_backend = CPUReferenceBackend(settings.scratch_mib * 1024**2)
+        candidate_backend = candidate_dispatcher = None
+        fields = ("expert_execution", "cpu_backend", "hybrid_buffers")
+        try:
+            self.config.validate()
+            if self.config.expert_execution.mode == "gpu_only":
+                candidate_dispatcher = GPUOnlyDispatcher(self._execute_expert)
             else:
-                from layerferry.backends.cpu_quant import CPUQuantBackend
-                self.cpu_backend = CPUQuantBackend(settings.scratch_mib * 1024**2, settings.native_threads)
-            self.dispatcher = HybridExpertDispatcher(self.cache, self._execute_expert, self.cpu_backend,
-                mode="hybrid", cpu_miss_fraction=self.config.expert_execution.fixed_cpu_miss_fraction,
-                pinned_pool_bytes=self.config.hybrid_buffers.pinned_mib * 1024**2,
-                gpu_workspace_limit_bytes=self.config.hybrid_buffers.gpu_workspace_mib * 1024**2,
-                max_inflight_jobs=settings.max_inflight_jobs, ring_slots=self.config.hybrid_buffers.ring_slots,
-                max_expert_groups=self.store.manifest.n_experts_used,
-                overlap=self.config.expert_execution.overlap)
+                settings = self.config.cpu_backend
+                if settings.implementation == "reference_fp32":
+                    from layerferry.backends.cpu_reference import CPUReferenceBackend
+                    candidate_backend = CPUReferenceBackend(settings.scratch_mib * 1024**2)
+                else:
+                    from layerferry.backends.cpu_quant import CPUQuantBackend
+                    candidate_backend = CPUQuantBackend(settings.scratch_mib * 1024**2, settings.native_threads)
+                candidate_dispatcher = HybridExpertDispatcher(self.cache, self._execute_expert, candidate_backend,
+                    mode="hybrid", cpu_miss_fraction=self.config.expert_execution.fixed_cpu_miss_fraction,
+                    pinned_pool_bytes=self.config.hybrid_buffers.pinned_mib * 1024**2,
+                    gpu_workspace_limit_bytes=self.config.hybrid_buffers.gpu_workspace_mib * 1024**2,
+                    max_inflight_jobs=settings.max_inflight_jobs, ring_slots=self.config.hybrid_buffers.ring_slots,
+                    max_expert_groups=self.store.manifest.n_experts_used,
+                    overlap=self.config.expert_execution.overlap)
+        except Exception as error:
+            for cleanup_error in self._close_pair(candidate_dispatcher, candidate_backend):
+                error.add_note("Candidate cleanup: " + str(cleanup_error))
+            if self._effective_execution is not None:
+                for field, value in zip(fields, self._effective_execution):
+                    setattr(self.config, field, deepcopy(value))
+            raise
+        retire_errors = self._close_pair(self.dispatcher, self.cpu_backend)
+        if retire_errors:
+            self._close_pair(candidate_dispatcher, candidate_backend)
+            self.ready, self._state, self._error = False, "Error", str(retire_errors[0])
+            raise retire_errors[0]
+        self.dispatcher, self.cpu_backend = candidate_dispatcher, candidate_backend
+        self._effective_execution = tuple(deepcopy(getattr(self.config, field)) for field in fields)
         if self.model is not None:
             self.model.expert_layer_execute = self.dispatcher
 
@@ -359,23 +413,39 @@ class Engine:
             "cpu_backend": {**asdict(self.config.cpu_backend), "enabled": self.cpu_backend is not None,
                             **(self.cpu_backend.about() if self.cpu_backend else {})},
             "hybrid_buffers": asdict(self.config.hybrid_buffers),
+            "cpu_topology": self.cpu_topology,
             "tokenizer_validation": getattr(self, "tokenizer_validation", None),
             "capabilities": {"chat": True, "streaming": True, "tool_calling": False, "reasoning": False,
                              "vision": False, "responses": False, "mtp": False, "dflash": False}}
 
-    def unload(self) -> None:
-        with self._generation_lock:
-            if self.model is not None:
+    def _release_runtime(self) -> list[Exception]:
+        # Join CPU work before dropping its packed weights, even if CUDA is poisoned.
+        errors = self._close_pair(self.dispatcher, self.cpu_backend)
+        self.dispatcher = self.cpu_backend = None
+        if self.model is not None or self.workspace:
+            try:
                 torch.cuda.synchronize(self.device)
-            self.ready = False
-            for owned in (self.dispatcher, self.cpu_backend):
-                close = getattr(owned, "close", None)
-                if close:
-                    close()
-            self.dispatcher = self.cpu_backend = None
-            self.model = self.cache = self.store = self.tokenizer = None
-            self.workspace.clear()
-            gc.collect()
+            except Exception as error:
+                errors.append(error)
+        self.model = self.cache = self.store = self.tokenizer = None
+        self.workspace.clear()
+        self._effective_execution = None
+        gc.collect()
+        try:
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-            self._state = "Unloaded"
+        except Exception as error:
+            errors.append(error)
+        return errors
+
+    def unload(self) -> None:
+        with self._generation_lock:
+            self.ready = False
+            errors = self._release_runtime()
+            self._request_id, self._context_used, self._kv_bytes = None, 0, 0
+            if errors:
+                self._state, self._error = "Error", str(errors[0])
+                for extra in errors[1:]:
+                    errors[0].add_note("Runtime cleanup: " + str(extra))
+                raise errors[0]
+            self._state, self._error = "Unloaded", None
