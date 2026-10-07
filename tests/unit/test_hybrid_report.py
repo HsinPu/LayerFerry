@@ -1,0 +1,147 @@
+from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from benchmarks.hybrid_decode import (PROFILES, activate_profile, analyze_device_trace,
+    anchor_offset, intersection_duration, merge_intervals, numeric_delta, resolve_profiles,
+    summarize_samples)
+from layerferry.config import EngineConfig
+from scripts.validate_cpu_model import (GATES, aggregate_quality, compare_logits, compare_routes)
+
+
+def test_profiles_explicitly_distinguish_native_threads_fraction_and_cache():
+    profiles = resolve_profiles(["gpu", "native12-overlap", "native8-cache0"])
+    assert profiles[0].mode == "gpu_only"
+    assert profiles[1].native_threads == 12 and profiles[1].overlap
+    assert profiles[2].fraction == 1 and profiles[2].cache_gib == 0
+    with pytest.raises(ValueError, match="unique"):
+        resolve_profiles(["gpu", "gpu"])
+    with pytest.raises(ValueError, match="Unknown"):
+        resolve_profiles(["not-a-profile"])
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_profile_activation_replaces_cache_before_rebinding_and_rolls_back(monkeypatch, fails):
+    import benchmarks.hybrid_decode as module
+    log = []
+    old_cache, new_cache = object(), object()
+    config = EngineConfig()
+    engine = SimpleNamespace(config=config, cache=old_cache, cpu_backend=None,
+        dispatcher=SimpleNamespace(drain=lambda: log.append("drain")), device=torch.device("cpu"),
+        store=SimpleNamespace(experts={}))
+    monkeypatch.setattr(module.torch.cuda, "synchronize", lambda device: log.append("sync"))
+    monkeypatch.setattr(module.torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(module, "ExpertCache", lambda *args: new_cache)
+
+    def configure():
+        assert engine.cache is new_cache
+        assert engine.config.expert_execution.mode == "hybrid"
+        log.append("configure")
+        if fails:
+            raise RuntimeError("configure failed")
+
+    engine.configure_expert_execution = configure
+    if fails:
+        with pytest.raises(RuntimeError, match="configure failed"):
+            activate_profile(engine, PROFILES["native8-overlap"])
+        assert engine.cache is old_cache and engine.config is config
+    else:
+        details = activate_profile(engine, PROFILES["native8-overlap"])
+        assert engine.cache is new_cache
+        assert details["requested"]["native_threads"] == 8
+    assert log == ["drain", "sync", "configure"]
+
+
+def test_numeric_deltas_do_not_treat_boolean_modes_as_counts():
+    result = numeric_delta({"hits": 2, "buffers": {"bytes": 7}, "flag": False},
+                           {"hits": 9, "buffers": {"bytes": 11}, "flag": True, "name": "native"})
+    assert result == {"hits": 7, "buffers": {"bytes": 4}}
+
+
+def test_summary_reports_median_p95_and_completed_count():
+    samples = [{key: number for key in ("prefill_seconds", "decode_seconds", "total_seconds",
+                "decode_tokens_per_second", "peak_vram_allocated_bytes")} for number in (1, 2, 3)]
+    summary = summarize_samples(samples)
+    assert summary["completed_repetitions"] == 3
+    assert summary["decode_seconds"] == {"median": 2, "p95": 2.9}
+    assert summarize_samples([])["completed_repetitions"] == 0
+
+
+def test_interval_union_prevents_concurrent_gpu_kernels_double_count():
+    assert merge_intervals([(0, 4), (2, 6), (7, 9)]) == [(0, 6), (7, 9)]
+    assert intersection_duration([(1, 8)], [(0, 4), (2, 6), (7, 9)]) == 6
+    with pytest.raises(ValueError, match="Invalid"):
+        merge_intervals([(3, 2)])
+
+
+def anchors_and_trace():
+    anchors = [{"name": name, "before": start, "inside_start": start + 2e-6,
+                "inside_end": start + 8e-6, "after": start + 10e-6}
+               for name, start in (("before", 100.0), ("after", 101.0))]
+    trace = {"traceEvents": [
+        {"ph": "X", "cat": "cpu_op", "name": "before", "ts": 1_000_001, "dur": 8},
+        {"ph": "X", "cat": "cpu_op", "name": "after", "ts": 2_000_001, "dur": 8},
+        {"ph": "X", "cat": "kernel", "name": "real CUDA", "ts": 1_000_120, "dur": 40},
+        {"ph": "X", "cat": "kernel", "name": "real CUDA 2", "ts": 1_000_140, "dur": 60},
+        {"ph": "X", "cat": "cpu_op", "name": "gpu_submission_host", "ts": 1_000_100, "dur": 100},
+        {"ph": "X", "cat": "gpu_memcpy", "name": "transfer", "ts": 1_000_100, "dur": 100}]}
+    spans = [{"start": 100.000100, "end": 100.000200, "thread_id": 3, "layer": 15, "expert_id": 7}]
+    return anchors, trace, spans
+
+
+def test_trace_uses_real_kernels_and_calibrated_cpu_spans_with_error_bound():
+    anchors, trace, spans = anchors_and_trace()
+    result = analyze_device_trace(trace, spans, anchors)
+    assert result["overlap_measured"] and result["gpu_kernel_count"] == 2
+    assert result["overlap_ms"] == pytest.approx(0.08, abs=1e-6)
+    assert result["overlap_lower_ms"] <= result["overlap_ms"] <= result["overlap_upper_ms"]
+    assert result["cpu_clock_anchor_uncertainty_us"] <= 1.01
+    assert trace["traceEvents"][-1]["cat"] == "layerferry_cpu_expert"
+
+
+@pytest.mark.parametrize("missing", ["kernels", "anchors", "cpu"])
+def test_incomplete_trace_does_not_claim_measured_overlap(missing):
+    anchors, trace, spans = anchors_and_trace()
+    if missing == "kernels":
+        trace["traceEvents"] = [item for item in trace["traceEvents"] if item["cat"] != "kernel"]
+    elif missing == "anchors":
+        anchors = []
+    else:
+        spans = []
+    assert not analyze_device_trace(trace, spans, anchors)["overlap_measured"]
+
+
+def test_identical_logits_have_zero_drift_and_pass_frozen_gates():
+    logits = torch.tensor([[1., 2., -1.], [3., 1., 0.]])
+    result = compare_logits(logits, logits.clone(), [1, 0])
+    assert result["mean_nll_delta"] == result["mean_kl"] == 0
+    assert result["top1_agreement"] == 1
+    summary = aggregate_quality([result])
+    assert summary["passed"] and summary["predeclared_gates"] == GATES
+    assert GATES == {"mean_nll_delta_max": 0.05, "mean_kl_max": 0.01, "top1_agreement_min": 0.95}
+
+
+def test_quality_drift_or_nonfinite_cannot_be_accepted():
+    reference = torch.tensor([[0., 6., -1.]])
+    candidate = torch.tensor([[6., 0., -1.]])
+    result = compare_logits(reference, candidate, [1])
+    assert result["mean_nll_delta"] > 0.05 and result["mean_kl"] > 0.01
+    assert not aggregate_quality([result])["passed"]
+    result = compare_logits(reference, torch.tensor([[float("nan"), 0., 1.]]), [1])
+    assert not result["finite"] and not aggregate_quality([result])["passed"]
+    with pytest.raises(ValueError, match="vocabulary"):
+        compare_logits(reference, candidate, [3])
+
+
+def test_route_set_drift_distinguishes_membership_from_topk_order():
+    reference = [{0: torch.tensor([0, 1]), 1: torch.tensor([2, 3])}]
+    candidate = [{0: torch.tensor([1, 0]), 1: torch.tensor([2, 0])}]
+    result = compare_routes(reference, candidate)
+    assert result["changed_layer_positions"] == 1 and result["route_set_agreement"] == 0.5
+    assert result["ordered_topk_changed_layer_positions"] == 2
+    assert result["mean_expert_membership_change_fraction"] == 0.25
+    with pytest.raises(ValueError, match="layers"):
+        compare_routes(reference, [{0: torch.tensor([0, 1])}])
