@@ -1,0 +1,15 @@
+LayerFerry CPU backend uses a small checksum-verified subset of ggml / llama.cpp.
+Source: https://github.com/ggml-org/llama.cpp/tree/3cf03257f219afbe7334045ff7c6a06ac68c627d
+License: MIT; full upstream copyright and license are in vendor/LICENSE.
+
+build_native.py extracts the original generic Q4_K/Q6_K dot products, Q8_K
+reference quantizer and original x86 AVX2 helpers/dot products from the pinned
+source. It renames two exported SIMD symbols and supplies the upstream scalar
+half conversion macro instead of a global lookup table. There is no model
+runtime, graph executor, persistent expert repacking or Torch C++ ABI dependency.
+
+Zig 0.14.1 is a build-only portable toolchain; its distribution contains Clang,
+LLD, libc++ and MinGW components with their own licenses under tools/ziglang.
+No compiler is required to serve after this DLL has been built. Portable tools
+and generated binaries are ignored by Git. source.lock.json records all source
+checksums and the pinned Windows compiler wheel SHA256.

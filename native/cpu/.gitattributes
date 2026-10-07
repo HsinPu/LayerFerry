@@ -1,0 +1,2 @@
+# Source.lock.json hashes exact upstream bytes; do not apply checkout conversion.
+vendor/** -text
