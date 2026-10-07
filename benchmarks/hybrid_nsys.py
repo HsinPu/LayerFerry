@@ -40,9 +40,9 @@ class HostNVTX:
 
     @contextmanager
     def range(self, label: str):
-        pushed = self.dll.nvtxRangePushA(label.encode("ascii"))
-        if pushed < 0:
-            raise RuntimeError("NVTX tracing is inactive; run this helper under nsys --trace=cuda,nvtx")
+        # NVTX is a one-way annotation API. A profiler can collect the range
+        # despite a negative push result; only exported events prove collection.
+        self.dll.nvtxRangePushA(label.encode("ascii"))
         try:
             yield
         finally:

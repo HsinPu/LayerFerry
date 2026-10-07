@@ -146,6 +146,22 @@ class Markers:
         finally:self.events.append(('pop',label))
 
 
+
+def test_nvtx_negative_push_result_does_not_abort_or_skip_pop(monkeypatch):
+    events=[]
+    def push(label):
+        events.append(('push',label))
+        return -2
+    def pop():
+        events.append('pop')
+        return -2
+    monkeypatch.setattr(profile.ct,'CDLL',lambda path: SimpleNamespace(nvtxRangePushA=push,nvtxRangePop=pop))
+    marker=profile.HostNVTX(Path('fake-host-only.dll'))
+    with marker.range('cpu'):
+        events.append('work')
+    assert events==[('push',b'cpu'),'work','pop']
+
+
 def test_pure_host_cpu_marking_restores_backend_and_balances_failure_range():
     events=[]
     def execute(expert,hidden,cancel=None):
