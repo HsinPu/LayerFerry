@@ -1,10 +1,12 @@
-# LayerFerry 0.2.0
+# LayerFerry 0.2.1
 
 可執行的 GGUF MoE 推理引擎。完整量化專家保存在 RAM，非專家權重常駐 GPU，GPU 快取部分 packed 專家，計算時在有界 FP16 工作區反量化。Python 管理流程，PyTorch 執行 CUDA 運算。CPU 混合模式可用原生 Q4_K/Q6_K 核心直接計算 RAM 專家。
 
 已下載並驗證 OLMoE-1B-7B-0924-Instruct Q4_K_M（4.21 GB），實際載入與生成成功。模型數學、量化、快取、API 和網頁測試記錄見 [實作與測試報告](docs/IMPLEMENTATION.md)。第一版重點是驗證架構；目前 Torch 反量化尚未融合，速度仍有明顯優化空間。
 
 0.2.0 新增：實際 tokenizer 的 Context 預算與送出前檢查、失敗輪次恢復、對話改名／刪除、編輯／重試／重新生成、整輪 Context 排除與 JSON 備份還原。功能與驗證見 [聊天功能交付報告](docs/CHAT-REPORT.md)。CPU／GPU 執行與速度設定保留。
+
+0.2.1 修正：持續生成定期保存、錯誤串流保留原回答，以及 501 個以上對話／大型備份的完整還原。一般備份使用 JSON，超過 10 MiB 自動使用單一 JSONL 檔；兩種檔案都可直接匯入。修正與回歸證據見 [聊天可靠性修正報告](docs/CHAT-FIXES-0.2.1.md)。
 
 ## 啟動
 

@@ -200,6 +200,10 @@ Chat 草稿／附件／輸出上限變動後更新 Context 預覽；每次送出
 
 對話可改名、確認刪除；問題可編輯重送、重試、整輪移除、排除／重新納入 Context；回答可重新生成。編輯／重試較早問題會替換其回答及後續訊息，介面先提示；驗證或 HTTP 接收失敗時保留原內容。取消後已接收的部分回答保持未完成標記。
 
-JSON 備份包含全部瀏覽器本機對話與訊息 metadata，不含偏好設定或模型。格式 `layerferry.conversations`，version=1；限制 10 MiB、500 個對話、10000 則訊息。匯入先驗證完整檔案，再產生新 ID 新增副本；原紀錄保留，生成中狀態恢復為 stopped。Markdown 匯出保留。IndexedDB schema 仍為 v1，舊資料無需搬移。多分頁同時編輯同一對話尚未提供合併功能。
+JSON 備份包含全部瀏覽器本機對話與訊息 metadata，不含偏好設定或模型。0.2.1 保留 `layerferry.conversations`／version=1 的舊 JSON 相容性與單檔 10 MiB 邊界，取消 500 個對話／10000 則訊息的額外限制。超過 10 MiB 的本機資料自動匯出單一 JSONL，格式 `layerferry.conversations.stream`／version=1，每則紀錄最多 10 MiB。JSONL 按紀錄逐段讀取，檢查來源 ID、訊息／對話數與完整結尾；全部驗證完成才以新 ID 新增副本，損壞或不完整檔案不會新增部分對話。原紀錄保留，生成中狀態恢復為 stopped。Markdown 匯出保留。IndexedDB schema 仍為 v1，舊資料無需搬移。多分頁同時編輯同一對話尚未提供合併功能。
+
+0.2.1 本機保存有 150ms 的靜止等待與 1000ms 的最大排程等待；持續串流不會使保存一直延後，慢速保存會序列執行並合併待存的最新快照。刷新後可還原最近完成保存的問題與部分回答為 stopped；最新尚未提交的 tokens 仍可能丟失，不會自動重送推理。pagehide／隱藏分頁另會嘗試 flush，不能保證突然斷電或瀏覽器強制關閉時最後一次保存完成。
+
+HTTP 200 並不等於有效串流：前端先檢查 SSE Content-Type／body，再等待第一個通過格式驗證的事件，才提交編輯／重試對原回答的替換。HTML、JSON、空回覆、第一個錯誤或格式錯誤事件都保留原回答及後續訊息。有效串流接收後的中斷仍保留新回答的部分內容與未完成標記。
 
 自動 UI 回歸：`cd web; npm.cmd run test:ui`。測試使用獨立無頭 Chrome／獨立 IndexedDB、隨機本機測試 port 與固定 HTTP 引擎，不改使用者的實際對話或執行 GPU 推理。真實模型計數與 SDK／取消另用 scripts/validate_live_api.py 驗證。

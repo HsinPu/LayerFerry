@@ -5,7 +5,7 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '../../..');
 const base = process.env.LAYERFERRY_URL || 'http://127.0.0.1:8082';
-const reportPath = path.join(root, 'reports/chat-live-ui.json');
+const reportPath = process.env.LAYERFERRY_UI_REPORT || path.join(root, 'reports/chat-live-ui.json');
 const report = { checks: [], passed: false, base_url: base, started_at: new Date().toISOString() };
 let browser;
 async function until(check, timeout = 120000) {
@@ -59,7 +59,7 @@ async function until(check, timeout = 120000) {
   report.answer = answer; report.request = request;
   report.checks.push({ name: 'real_stream_and_usage_matches_preflight', passed: true });
   await until(async () => (await page.getByLabel('Context 預算', { exact: true }).innerText()).includes('輸入'));
-  await page.screenshot({ path: path.join(root, 'reports/screenshots/chat-0.2-real.png'), fullPage: true });
+  await page.screenshot({ path: path.join(root, 'reports/screenshots/chat-' + version + '-real.png'), fullPage: true });
   await until(() => page.evaluate(() => new Promise(resolve => {
     const open = indexedDB.open('layerferry', 1); open.onsuccess = () => {
       const db = open.result, read = db.transaction('conversations').objectStore('conversations').getAll();
@@ -71,7 +71,7 @@ async function until(check, timeout = 120000) {
   report.checks.push({ name: 'real_answer_saved_and_restored', passed: true });
   await page.getByRole('button', { name: '監控', exact: true }).click();
   await page.getByRole('heading', { name: 'CPU／GPU 專家分工', exact: true }).waitFor();
-  await page.screenshot({ path: path.join(root, 'reports/screenshots/chat-0.2-monitor.png'), fullPage: true });
+  await page.screenshot({ path: path.join(root, 'reports/screenshots/chat-' + version + '-monitor.png'), fullPage: true });
   report.checks.push({ name: 'monitor_still_displays_hybrid_engine', passed: true });
   await page.getByRole('button', { name: '關於', exact: true }).click();
   await page.getByRole('heading', { name: 'CPU 專家與混合排程設定', exact: true }).waitFor();
