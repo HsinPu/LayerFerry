@@ -1,9 +1,9 @@
 ---
 title: "LayerFerry：CPU 專家計算與混合排程規格"
-version: "V0.1"
+version: "V0.2"
 createdDate: "2026-10-07"
 lastUpdated: "2026-10-07"
-status: "規劃完成，尚未實作或啟用"
+status: "CPU 後端與固定混合 decode 已實作；進階調校範圍見 CPU-STATUS"
 author: "Codex"
 ---
 
@@ -13,7 +13,7 @@ author: "Codex"
 
 第一個實作與驗證目標仍是 OLMoE-1B-7B-0924-Instruct Q4_K_M。Prefill 第一階段沿用 GPU 路徑。混合模式維持單一 active request；這不是多請求併發、MTP 或 DFlash 的實作計畫。CPU 模式先保持 opt-in，GPU-only 是預設與比較基準。
 
-## 1.1 已確認的現況
+## 1.1 實作前的硬體與現況基準
 
 2026-10-07 以本機 CIM、專案 Python 和原始碼讀取確認：
 
@@ -43,6 +43,16 @@ author: "Codex"
 
 LayerFerry 繼續自行管理模型、路由、快取、KV 和服務。原生 extension 只提供低層 expert 計算，不接入另一個完整模型推理執行器。
 
+## 1.3 V0.2 的實際交付邊界
+
+已交付 A–E 的 CPU reference、native Q4_K/Q6_K expert、固定 miss 分配、同步／非同步 decode、hit reservations、有界輸入／輸出 rings、監控、取消與失敗清理。GPU-only 維持預設；CPU 是另一份啟動 profile。外部 execution mode 簡化為 `gpu_only`／`hybrid`，CPU math 由 `implementation` 選擇。
+
+下文的 auto 成本模型、完整 NUMA placement、雙 socket local-memory 對照、大型 context／完整 benchmark 矩陣仍是後續設計，**不是本版已啟用功能**。本版固定政策以同條件測量選 profile；未建立對各 cache-hit/miss bucket 有效的成本校準時，`miss_policy=auto` 會明確報錯，不以固定比例冒充自動排程。CPU recoverable error 目前中止該請求並排空資源，沒有自動重算到 GPU；非 B1 decode 回到 GPU 路徑，buffer 預算不足在建置／容量檢查時拒絕。
+
+Windows 查到 64＋8 logical processor groups；本次 native workers 實際均在 group 0，未鎖 affinity。舊式 NUMA fallback 不提供跨 group 完整節點圖，About 以 `numa_groups_complete=false` 回報；GPU／權重 locality 未知。8／12／16 workers 比較僅代表 system placement，不能稱為單 node 或雙 socket benchmark。
+
+原生 activation 會再量化成 Q8_K，FP32 中間計算回傳 GPU FP16；這與 GPU-only 精度不同。單 expert oracle、整模型 teacher-forced logits 和路由漂移分別驗證，品質結論只限報告內樣本。
+
 # 2. 系統架構
 
 ```mermaid
@@ -64,15 +74,15 @@ flowchart TD
 
 CPU 與 GPU 共用一份不可變的 RAM 量化權重來源；GPU 可持有其 packed 快取副本。CPU jobs 不操作 CUDA、LRU 或 KV。排程、租約、CUDA events 和合併由推理 owner thread 管理。模型 adapter 保有路由與合併數學的定義。
 
-## 2.1 預定模組與責任
+## 2.1 已交付模組與責任
 
-以下檔案是預定新增或修改位置，尚未建立空骨架：
+以下位置已實作；實測證據與後續範圍見 [CPU-STATUS.md](CPU-STATUS.md)。
 
 | 檔案／模組 | 預定責任 |
 | --- | --- |
 | `src/layerferry/backends/cpu_reference.py`（新增） | 有界 FP32 reference expert；tile 反量化與數值基準 |
 | `src/layerferry/backends/cpu_quant.py`（新增） | optional native extension 介面、dtype／shape 驗證 |
-| `native/cpu/`（新增） | CMake、bindings、quant executor、單一 native thread pool |
+| `native/cpu/`（新增） | 固定 Zig/Clang 建置、C ABI DLL、quant executor、單一 native thread pool |
 | `src/layerferry/runtime/route_plan.py`（新增） | immutable routes／CPU-GPU 分配與 request generation ID |
 | `src/layerferry/runtime/expert_dispatcher.py`（新增） | 整層專家排程、hit reservations、join 與模型 merge 呼叫 |
 | `src/layerferry/memory/hybrid_buffers.py`（新增） | 有界 pinned input/output、GPU result arena、事件生命週期 |
@@ -282,11 +292,11 @@ CPU feature dispatch 先支持安全 baseline／AVX2。runtime 檢查須符合�
 
 ### 4.5.2 程式處理邏輯
 
-預定介面範例，**現行版本不接受下列設定**：
+現行介面範例；`auto` 仍拒絕啟用，僅接受經測試的 `fixed` 政策：
 
 ```yaml
 expert_execution:
-  mode: gpu_only          # gpu_only / cpu_reference / hybrid
+  mode: gpu_only          # gpu_only / hybrid
   hybrid_phases: [decode]
   miss_policy: fixed      # fixed / auto；auto 通過驗證後才能使用
   fixed_cpu_miss_fraction: 0.5   # 僅實驗候選
@@ -299,6 +309,7 @@ cpu_backend:
 hybrid_buffers:
   pinned_mib: 16          # input/output 合計硬上限，與權重 staging 分開
   ring_slots: 2
+  gpu_workspace_mib: 64
 ```
 
 reference 的 FP32 tile、native 的 Q8_K input、CPU output 和所有常駐 scratch 必須在 pool 上限內。啟動不能根據這些範例數字略過 capacity planner。明確要求不可用 backend 時報錯；mode=gpu_only 無須 native extension。
@@ -344,7 +355,7 @@ sequenceDiagram
 
 ## 6.1 建置與版本
 
-FP32 reference 沿用現有 Python／Torch／GGUF dependencies。native 另外需要固定 MSVC Build Tools、CMake、binding dependency 與 ggml commit；在安裝／建置階段產生 Python 3.12 x64 `.pyd`，不在服務啟動時編譯。記錄 compiler flags、CPU ISA、來源 revision、授權及 build hash。
+FP32 reference 沿用現有 Python／Torch／GGUF dependencies。native 使用專案內 Zig 0.14.1／Clang 19.1.7 和固定 ggml revision `3cf03257f219afbe7334045ff7c6a06ac68c627d`。建置階段產生 Windows x64 C ABI DLL，以 `ctypes.CDLL` 呼叫並釋放 GIL；無 PyTorch C++／Python extension ABI 相依，不在服務啟動時編譯。來源、compiler wheel 與 DLL SHA256 皆驗證。建置命令及授權見 [native/cpu/README.md](../native/cpu/README.md)。
 
 新 backend optional；缺少編譯器不影響現有 GPU-only 服務。ABI 和來源版本不匹配時拒絕載入。執行期間 unload 必須先 join native pool／CUDA events，才釋放 store 和 pinned buffers。
 
@@ -430,3 +441,4 @@ Flash-Next adapter、額外 GGUF types、MTP／DFlash、多 active requests 另�
 | 版本 | 日期 | 說明 |
 | --- | --- | --- |
 | V0.1 | 2026-10-07 | 規劃 CPU reference／native expert 後端、單 GPU lane 混合 decode、快取 reservations、事件／取消、有界記憶體、雙 Xeon NUMA 調校、數值品質與效能 gate；尚未實作。 |
+| V0.2 | 2026-10-07 | 交付 CPU reference、固定來源 native DLL、固定混合 decode／事件控制、生命週期清理及 Monitor／About；修訂實際介面與建置方式，區分已交付與 auto／NUMA 後續設計。 |

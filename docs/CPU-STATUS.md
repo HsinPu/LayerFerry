@@ -1,13 +1,21 @@
 # CPU expert implementation status
 
-The CPU/GPU design is in [CPU-HYBRID.md](CPU-HYBRID.md). Runtime remains GPU-only by default.
+設計見 [CPU-HYBRID.md](CPU-HYBRID.md)，實際範圍、數據和限制見 [CPU-REPORT.md](CPU-REPORT.md)。GPU-only 預設保留；CPU 可由 `start_layerferry_cpu.bat` 啟動。
 
-- [x] A: layer expert seam; 124 Python tests; commit `fffe656`.
-- [x] B: bounded FP32 CPU reference; 54 backend tests and 80 focused tests including pending configuration/capacity contracts. Managed OLMoE B1 workspace is 977,408 bytes; BLAS/allocator headroom is separate.
-- [x] C: synchronous mixed decode and hit reservations; full 244 Python tests passed. Actual GGUF loaded in 33.98s and generated 4 tokens; 160 CPU and 224 GPU expert groups completed across 48 decode layers. Proof: reports/cpu-reference-first.json. This functional sample is not a matched performance comparison.
-- [ ] D: pinned-source native Q4_K/Q6_K backend and independent numerical tests.
-- [ ] E: bounded event-controlled overlap, cancellation and timeline proof.
-- [ ] F: matched quality/performance report, thread/topology tuning and calibrated policy decision.
+- [x] A：layer expert seam／原始路由合併。
+- [x] B：有界 FP32 CPU reference；managed B1 workspace 977,408 bytes。
+- [x] C：同步混合 decode、GPU hit reservations；真實 GGUF 載入／生成。
+- [x] D：固定 ggml 來源、SHA256／ABI 驗證的 native Q4_K／Q6_K DLL、獨立 Q8_K oracle 與取消測試。
+- [x] E：有界 event-controlled overlap、CPU future／兩 pinned rings、生命週期清理；Nsight 確認小幅真實 device overlap，完整收集限制明列。
+- [x] F 第一輪：冷9profiles×3、熱3profiles×3、五任務35decode位置品質、16層固定route replay、worker8／12／16 system-placement、RAM／VRAM、API／網頁證據與政策決定。
 
-Fixed allocation is the initial runtime policy. Automatic allocation cannot be enabled until calibrated quality and performance evidence exists.
-Implementation simplifies planned modes to `gpu_only` / `hybrid`; `reference_fp32` and `ggml_quant` are backends. CPU-only decode comparison uses zero GPU cache and CPU miss fraction 1. Prefill remains GPU.
+首輪選 native8／75% CPU miss／overlap／2GiB cache 的獨立啟動 profile；僅限短 OLMoE workload。Python完整339tests、前端27tests與正式build通過；真實API7checks與Chat／Monitor／About瀏覽器9checks通過。最終receipt與截圖見CPU-REPORT。
+
+## 保留後續
+
+- [ ] Auto：未校準長度／路由／cache buckets，`auto` 明確拒絕，不冒充已啟用。
+- [ ] 完整thread曲線、長prompt／output矩陣與可靠p95 layer latency。
+- [ ] NUMA placement、RAM first-touch、GPU locality、單node／雙socket對照。
+- [ ] CPU錯誤自動GPU重算、更多GGUF types／模型adapter／Flash-Next／CPU prefill。
+
+Execution modes 是 `gpu_only`／`hybrid`；`reference_fp32`／`ggml_quant` 是 backend。CPU miss fraction100%／cache0只將decode專家分配CPU，prefill、attention和非專家層仍在GPU。工作區是有界managed範圍，不含模型packed權重、allocator、OS thread stacks。

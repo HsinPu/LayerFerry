@@ -1,6 +1,6 @@
 ---
 title: "LayerFerry：MoE 專家快取推理引擎架構規格"
-version: "V0.6"
+version: "V0.7"
 createdDate: "2026-10-07"
 lastUpdated: "2026-10-07"
 status: "已實作第一版；後續範圍見實作報告"
@@ -44,13 +44,13 @@ GGUF 是容器和量化 tensor 格式。`gguf` 讀檔套件可取得 metadata、
 
 LayerFerry 自行控制 RAM／GPU 專家快取與推理流程；llama.cpp 可作同一 GGUF 的外部驗證工具，不作為第一版的整體推理代理。初期「GPU 反量化＋FP16 運算」仍有反量化成本；融合量化矩陣核心是後續優化，不預先承諾達到 Strata 的速度。
 
-## 1.4 CPU 專家計算的下一階段規劃
+## 1.4 CPU 專家計算與混合 decode
 
-使用者要求加入 CPU。已建立 [CPU／GPU 混合規格](CPU-HYBRID.md)，狀態為規劃完成、尚未實作：先做有界 FP32 CPU reference，再接原生 Q4_K／Q6_K 計算核心，最後加入 decode 的 CPU／GPU 重疊與實測成本排程。GPU cache 命中優先 GPU，部分 miss 可由 CPU 從 RAM 直接計算；Prefill 初期維持 GPU。
+已實作 [CPU／GPU 混合規格](CPU-HYBRID.md) 的有界 FP32 reference 和固定來源 Q4_K/Q6_K 原生 CPU 核心。GPU 繼續執行非專家層與 Prefill；B1 Decode 的部分未命中專家可由 CPU 直接讀 RAM packed weights 計算，再依原路由權重合併。同步、非同步模式均有生命週期與取消測試，Monitor／About 和每筆請求紀錄顯示 CPU/GPU 分工。
 
-本機已確認兩顆 Xeon E5-2697 v4，共 36 核心／72 執行緒，Torch 偵測 AVX2。NUMA／processor groups 與 GPU locality 尚需探查；先比較單 node 的 8／12／16 native workers，再評估雙 socket。現有 `runtime.cpu_threads=8` 是 Torch intra-op，不是 CPU expert worker pool。
+預設 `start_layerferry.bat` 為 GPU-only；CPU profile 使用 `start_layerferry_cpu.bat`。原生運算採專案內建置的 C ABI DLL／ctypes，來源和建置校驗固定，GPU-only 不要求 DLL。完整交付證據與已測速度／品質見 [CPU-STATUS.md](CPU-STATUS.md) 及 [CPU 測試報告](CPU-REPORT.md)。
 
-現有架構圖描述已實作的 GPU expert 路徑；新增的 CPU backend、整層 dispatcher、hit reservations、pinned input/output 與取消清理見專屬規格。CPU/GPU 數值差異、activation 量化和記憶體峰值必須驗證，沒有預先承諾加速或改動現有啟動設定。
+本機兩顆 Xeon E5-2697 v4，共36核心／72邏輯處理器，Windows groups為64＋8；native workers 本次均在group0。system placement 尚未證明GPU／權重NUMA locality；不把workers比較稱為雙socket最佳化。`runtime.cpu_threads` 控制Torch intra-op，`cpu_backend.native_threads` 控制原生expert pool。自動成本排程和完整NUMA placement保留後續範圍，現版僅接受固定政策。
 
 # 2. 系統架構
 
@@ -472,3 +472,4 @@ Strata 官方文件描述 Flash-Next 的第一 shard 把專家放 RAM、非專�
 | V0.4 | 2026-10-07 | 建立 OLMoE 專屬模型資料夾，明確定義 checkpoint、prepared、quantized 和 local_path。 |
 | V0.5 | 2026-10-07 | 依使用者要求改為 GGUF 優先；選 OLMoE Q4_K_M，新增 packed RAM／GPU cache、有界反量化、型別支援表與量化驗證，修訂目錄和開發順序。 |
 | V0.6 | 2026-10-07 | 新增 CPU 專家計算與混合 decode 規劃入口、雙 Xeon／AVX2 硬體資料及 reference→native→overlap／auto 開發路線；現行 runtime 設定未更動。 |
+| V0.7 | 2026-10-07 | 實作 CPU reference／native expert 與固定混合 decode，新增有界事件排程、故障清理與監控；記錄實際建置、啟動和測試證據，auto／NUMA 保留後續。 |
