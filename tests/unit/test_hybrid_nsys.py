@@ -137,6 +137,44 @@ def test_nested_cpu_ranges_use_union_not_summed_walltime():
     connection.close()
 
 
+
+def test_capture_warnings_are_retained_and_completeness_is_not_invented():
+    connection=database();kernel(connection,150,200)
+    connection.execute('CREATE TABLE DIAGNOSTIC_EVENT(severity INTEGER,text TEXT,globalPid INTEGER)')
+    connection.execute('INSERT INTO DIAGNOSTIC_EVENT VALUES(2,?,?)',('Not all CUDA events might have been collected.',GLOBAL_PID))
+    connection.execute('INSERT INTO DIAGNOSTIC_EVENT VALUES(2,?,?)',('No events from bootstrap process',(12<<24)))
+    connection.execute('CREATE TABLE META_DATA_EXPORT(name TEXT,value TEXT)')
+    connection.execute('INSERT INTO META_DATA_EXPORT VALUES(?,?)',('EXPORT_PRODUCT_VERSION','2024.5.1.113'))
+    result=analysis.analyze(connection)
+    assert result['evidence_available'] and result['overlap_observed']
+    assert result['capture_warning_count']==1 and len(result['capture_warnings'])==1
+    assert result['capture_warnings'][0]['text'].startswith('Not all CUDA')
+    assert not result['trace_completeness_verified'] and 'recorded events only' in result['coverage_note']
+    assert result['export_metadata']['EXPORT_PRODUCT_VERSION']=='2024.5.1.113'
+    connection.close()
+
+
+
+def test_windows_localized_export_timestamp_does_not_invalidate_device_evidence():
+    connection=database();kernel(connection,150,200)
+    connection.execute('CREATE TABLE META_DATA_EXPORT(name TEXT,value TEXT)')
+    connection.execute("INSERT INTO META_DATA_EXPORT VALUES('EXPORT_TIME',CAST(X'FF' AS TEXT))")
+    result=analysis.analyze(connection)
+    assert result['evidence_available'] and result['overlap_observed']
+    assert result['export_metadata']=={}
+    connection.close()
+
+
+def test_unknown_diagnostic_schema_is_disclosed_without_guessing_full_coverage():
+    connection=database();kernel(connection,150,200)
+    connection.execute('CREATE TABLE DIAGNOSTIC_EVENT(message TEXT)')
+    result=analysis.analyze(connection)
+    assert result['evidence_available'] and result['overlap_observed']
+    assert result['diagnostic_schema_status'].startswith('unrecognized')
+    assert not result['trace_completeness_verified']
+    connection.close()
+
+
 class Markers:
     def __init__(self,events):self.events=events
     @contextmanager

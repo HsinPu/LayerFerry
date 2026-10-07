@@ -83,6 +83,10 @@ def analyze(connection, *, sample_limit=24, pid=None):
         "method": "Intersection of unioned CPU expert NVTX wall envelopes and same-process CUPTI device kernel intervals",
         "excluded_from_gpu_compute": ["CUPTI_ACTIVITY_KIND_RUNTIME", "CUPTI_ACTIVITY_KIND_MEMCPY", "CUPTI_ACTIVITY_KIND_MEMSET"],
         "cpu_scope": "Host expert execute envelope; includes validation and native pool waiting, not per-core utilization",
+        "trace_completeness_verified": False,
+        "coverage_note": "Fractions describe recorded events only; this analysis cannot establish full kernel coverage",
+        "capture_warnings": [], "capture_warning_count": 0,
+        "diagnostic_schema_status": "absent", "export_metadata": {},
         "schema": {}, "samples": []}
     try:
         for table, required in (("NVTX_EVENTS", {"start", "end", "globalTid"}),
@@ -146,6 +150,20 @@ def analyze(connection, *, sample_limit=24, pid=None):
             relevant.append(row)
         if not relevant:
             raise NoEvidence("No same-process CUPTI device kernel rows; CUDA API/NVTX spans are insufficient")
+        if "META_DATA_EXPORT" in tables and {"name", "value"} <= _columns(connection, "META_DATA_EXPORT"):
+            # Windows export timestamps may contain locale bytes instead of
+            # UTF-8. Only version/schema fields are needed for this evidence.
+            result["export_metadata"] = dict(connection.execute("SELECT name,value FROM META_DATA_EXPORT WHERE name IN ('EXPORT_PRODUCT_NAME','EXPORT_PRODUCT_VERSION','EXPORT_SCHEMA_VERSION','EXPORT_PLATFORM','EXPORT_ARCH')"))
+        if "DIAGNOSTIC_EVENT" in tables:
+            diagnostic_columns = _columns(connection, "DIAGNOSTIC_EVENT")
+            if {"severity", "text", "globalPid"} <= diagnostic_columns:
+                result["diagnostic_schema_status"] = "recognized"
+                warnings = _rows(connection, "SELECT rowid AS row_id,severity,text,globalPid FROM DIAGNOSTIC_EVENT WHERE severity>=2")
+                warnings = [row for row in warnings if row["globalPid"] in global_pids]
+                result["capture_warning_count"] = len(warnings)
+                result["capture_warnings"] = warnings[:100]
+            else:
+                result["diagnostic_schema_status"] = "unrecognized; completeness remains unverified"
         # An exact process match uses the serialized ID, including the VM/HW bits.
         cpu_union = merge_intervals((_time(row) for row in cpu))
         gpu_union = merge_intervals((_time(row) for row in relevant))
