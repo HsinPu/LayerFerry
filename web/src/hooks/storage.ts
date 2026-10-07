@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Conversation, Message, Preferences, Sampling } from '../types';
 import { isGenerating } from './generation';
 import { backupJson, parseBackup, withoutTurn } from './conversations';
+import { SnapshotSaver } from './persistence';
 
 export const defaultSampling: Sampling = { temperature: 0.6, top_p: 0.95, top_k: 20, max_tokens: 256, seed: null };
 export function newConversation(): Conversation {
@@ -53,8 +54,13 @@ export function useConversations() {
   const [preferences, setPreferences] = useState<Preferences>({ sampling: defaultSampling, theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', selectedId: null });
   const [ready, setReady] = useState(false);
   const deletedIds = useRef(new Set<string>());
-  const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const [storageError, setStorageError] = useState<string | null>(null);
+  const mounted = useRef(true);
+  const saver = useRef<SnapshotSaver<{ conversations: Conversation[]; preferences: Preferences; removed: string[] }> | null>(null);
+  saver.current ??= new SnapshotSaver(async snapshot => {
+    await persist(snapshot.conversations, snapshot.preferences, snapshot.removed);
+    snapshot.removed.forEach(id => deletedIds.current.delete(id));
+  }, () => { if (mounted.current) setStorageError('本機保存失敗，請匯出對話備份。'); });
   useEffect(() => {
     let alive = true;
     loadSaved().then(saved => {
@@ -74,14 +80,21 @@ export function useConversations() {
   }, []);
   useEffect(() => {
     if (!ready) return;
-    const timer = setTimeout(() => {
-      const removed = [...deletedIds.current];
-      saveQueue.current = saveQueue.current.catch(() => undefined)
-        .then(() => persist(conversations, preferences, removed))
-        .catch(() => setStorageError('本機保存失敗，請匯出對話備份。'));
-    }, 150);
-    return () => clearTimeout(timer);
+    saver.current!.schedule({ conversations, preferences, removed: [...deletedIds.current] });
   }, [conversations, preferences, ready]);
+  useEffect(() => {
+    mounted.current = true;
+    const flush = () => { void saver.current!.flush(); };
+    const onVisibility = () => { if (document.hidden) flush(); };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+      flush();
+    };
+  }, []);
   useEffect(() => { document.documentElement.dataset.theme = preferences.theme; }, [preferences.theme]);
   const update = useCallback((id: string, action: (chat: Conversation) => Conversation) => {
     setConversations(chats => chats.map(chat => chat.id === id ? { ...action(chat), updated: Date.now() } : chat));

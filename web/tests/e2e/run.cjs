@@ -231,6 +231,21 @@ async function caseRun(name, url, check, viewport = { width: 1366, height: 1000 
     await send(page, 'After cancel');
     assert.equal(await page.getByLabel('使用者訊息', { exact: true }).count(), 2);
   });
+  await caseRun('stream-checkpoint-survives-reload', url, async page => {
+    let generations = 0;
+    page.on('request', request => { if (request.url().endsWith('/v1/chat/completions')) generations++; });
+    await page.getByRole('textbox', { name: '輸入訊息', exact: true }).fill('慢速取消fixture');
+    await budgetReady(page); await page.getByRole('button', { name: '送出訊息', exact: true }).click();
+    await until(async () => { const chat = (await savedChats(page))[0]; return chat.messages.length === 2 && chat.messages[1].content.includes('繼續'); });
+    assert.equal(await page.getByRole('button', { name: '停止生成', exact: true }).count(), 1);
+    await page.reload(); await budgetReady(page);
+    assert.equal(await page.getByLabel('使用者訊息', { exact: true }).count(), 1);
+    assert.ok((await page.getByLabel('模型回答', { exact: true }).innerText()).includes('已停止'));
+    assert.ok((await page.getByLabel('模型回答', { exact: true }).innerText()).includes('繼續'));
+    assert.equal(generations, 1);
+    await send(page, 'After restored checkpoint');
+    assert.equal(await page.getByLabel('使用者訊息', { exact: true }).count(), 2);
+  });
   await caseRun('mobile-controls-and-dialog', url, async page => {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     await page.getByRole('button', { name: '改名', exact: true }).click();
