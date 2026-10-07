@@ -176,3 +176,158 @@ def test_bounded_buffers_reject_budget_and_stale_completion():
     pool.drain()
     assert pool.snapshot()["pinned_allocated_bytes"] == 192
     assert pool.snapshot()["gpu_workspace_allocated_bytes"] == 320
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_overlap_submits_gpu_while_cpu_job_is_live():
+    from threading import get_ident
+    signal = Event()
+    owner = get_ident()
+
+    class WaitingCPU(CPUBackend):
+        def execute(self, expert, hidden, cancel=None):
+            assert get_ident() != owner
+            assert signal.wait(5), "GPU owner blocked behind CPU job admission"
+            return super().execute(expert, hidden, cancel)
+
+    cache, sync, calls = setup(0, 0.5)
+    cpu = WaitingCPU()
+    # Use the callback belonging to the same cache, and signal before its CUDA work.
+    original = sync.expert_execute
+
+    def execute(layer, expert_id, hidden, phase, lease=None):
+        signal.set()
+        return original(layer, expert_id, hidden, phase, lease=lease)
+
+    dispatcher = HybridExpertDispatcher(cache, execute, cpu, cpu_miss_fraction=0.5,
+                                       max_expert_groups=4, overlap=True)
+    flat = torch.ones(1, 16, device=cache.device, dtype=torch.float16)
+    selected = routes(cache.device)
+    torch.testing.assert_close(dispatcher(0, flat, selected, "decode"), expected(flat, selected), atol=0, rtol=0)
+    assert signal.is_set() and cpu.calls == [0]
+    assert dispatcher.snapshot()["active_cpu_jobs"] == 0
+    assert dispatcher.snapshot()["overlap_enabled"] and not dispatcher.snapshot()["overlap_measured"]
+    assert {item["kind"] for item in dispatcher.snapshot()["last_layer_host_timeline"]} == {
+        "cpu_compute_host", "gpu_submission_host"}
+    dispatcher.close()
+    sync.close()
+
+
+@pytest.mark.parametrize("fraction", [0.5, 0.75, 1.0])
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_overlap_many_layers_preserve_buffers_and_exact_merge(fraction):
+    cache, sync, _ = setup(0, fraction)
+    dispatcher = HybridExpertDispatcher(cache, sync.expert_execute, CPUBackend(),
+                                       cpu_miss_fraction=fraction, max_expert_groups=4, overlap=True)
+    selected = routes(cache.device)
+    for index in range(8):
+        flat = torch.full((1, 16), (index + 1) / 8, device=cache.device, dtype=torch.float16)
+        torch.testing.assert_close(dispatcher(0, flat, selected, "decode"), expected(flat, selected), atol=0, rtol=0)
+        assert dispatcher.snapshot()["active_cpu_jobs"] == 0
+        assert dispatcher.buffers.generation is None
+    assert dispatcher.snapshot()["cpu_finished_groups"] == 8 * int(3 * fraction)
+    assert dispatcher.snapshot()["gpu_finished_groups"] == 8 * (3 - int(3 * fraction))
+    assert dispatcher.buffers.snapshot()["pinned_allocated_bytes"] == 192
+    dispatcher.close()
+    sync.close()
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_overlap_cancel_live_cpu_job_drains_before_next_layer():
+    class WaitingCPU(CPUBackend):
+        wait = True
+
+        def execute(self, expert, hidden, cancel=None):
+            if self.wait:
+                assert cancel.wait(5)
+                raise InterruptedError("Request cancelled")
+            return super().execute(expert, hidden, cancel)
+
+    cache, sync, _ = setup(1, 0.5)
+    backend = WaitingCPU()
+    event = Event()
+    original = sync.expert_execute
+
+    def execute(layer, expert_id, hidden, phase, lease=None):
+        event.set()
+        return original(layer, expert_id, hidden, phase, lease=lease)
+
+    dispatcher = HybridExpertDispatcher(cache, execute, backend, cpu_miss_fraction=0.5,
+                                       max_expert_groups=4, overlap=True)
+    flat = torch.ones(1, 16, device=cache.device, dtype=torch.float16)
+    selected = routes(cache.device)
+    with pytest.raises(InterruptedError):
+        dispatcher(0, flat, selected, "decode", event)
+    assert dispatcher.snapshot()["active_cpu_jobs"] == 0
+    assert all(slot.leases == 0 for slot in cache.slots[0])
+    backend.wait = False
+    event.clear()
+    dispatcher.expert_execute = original
+    torch.testing.assert_close(dispatcher(0, flat, selected, "decode", event), expected(flat, selected), atol=0, rtol=0)
+    dispatcher.close()
+    sync.close()
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_two_slot_nonblocking_ring_does_not_reuse_live_cuda_consumers():
+    device = torch.device("cuda:0")
+    pool = HybridBuffers(device, 16, 4, 1024, 1024, overlap=True)
+    pool.begin(torch.ones(1, 16, device=device, dtype=torch.float16), 7)
+    # The output copy stream can finish H2D while compute consumers still wait.
+    torch.cuda._sleep(50_000_000)
+    assert pool.try_stage_result(torch.full((1, 16), 11.0), 0, 7)
+    assert pool.try_stage_result(torch.full((1, 16), 22.0), 1, 7)
+    assert not pool.try_stage_result(torch.full((1, 16), 33.0), 2, 7)
+    pool.stage_result(torch.full((1, 16), 33.0), 2, 7)
+    pool.finish_merge()
+    pool.drain()
+    torch.testing.assert_close(pool.arena[:3, 0].cpu(), torch.tensor([[11.] * 16, [22.] * 16, [33.] * 16], dtype=torch.float16),
+                               atol=0, rtol=0)
+    with pytest.raises(ValueError, match="FP16"):
+        pool.generation = 8
+        pool.stage_result(torch.full((1, 16), 100_000.0), 0, 8)
+    pool.drain()
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_hybrid_rejects_wrong_gpu_dtype_and_releases_reserved_hits():
+    cache, sync, _ = setup(1, 0.5)
+    cache.acquire((0, 2)).release()
+    dispatcher = HybridExpertDispatcher(cache, lambda layer, expert_id, hidden, phase, lease=None: hidden.float(),
+                                       CPUBackend(), cpu_miss_fraction=0.5, max_expert_groups=4, overlap=True)
+    with pytest.raises(ValueError, match="GPU expert output"):
+        dispatcher(0, torch.ones(1, 16, device=cache.device, dtype=torch.float16), routes(cache.device), "decode")
+    assert all(slot.leases == 0 for slot in cache.slots[0])
+    assert dispatcher.snapshot()["active_cpu_jobs"] == 0
+    dispatcher.close()
+    sync.close()
+
+
+@pytest.mark.parametrize("shutdown_fails", [False, True])
+def test_close_still_joins_cpu_executor_when_cuda_drain_fails(shutdown_fails):
+    from types import SimpleNamespace
+    dispatcher = HybridExpertDispatcher(SimpleNamespace(), lambda *args: None, CPUBackend())
+    calls = []
+
+    class BrokenBuffers:
+        def drain(self):
+            raise RuntimeError("CUDA drain failed")
+
+    class Executor:
+        def shutdown(self, wait, cancel_futures):
+            calls.append((wait, cancel_futures))
+            if shutdown_fails:
+                raise RuntimeError("shutdown failed")
+
+    dispatcher.buffers, dispatcher._executor = BrokenBuffers(), Executor()
+    with pytest.raises(RuntimeError, match="CUDA drain failed") as error:
+        dispatcher.close()
+    assert calls == [(True, True)]
+    assert dispatcher._executor is None and dispatcher.buffers is None
+    if shutdown_fails:
+        assert "shutdown failed" in error.value.__notes__[0]
