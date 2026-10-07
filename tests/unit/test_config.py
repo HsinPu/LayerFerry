@@ -73,3 +73,16 @@ def test_reject_invalid_cpu_backend(field, value):
     setattr(config.cpu_backend, field, value)
     with pytest.raises(ValueError):
         config.validate()
+
+
+@pytest.mark.parametrize("threads,valid", [(72, True), (73, False)])
+def test_native_thread_limit_matches_backend(threads, valid):
+    config = EngineConfig()
+    config.expert_execution.mode = "hybrid"
+    config.cpu_backend.implementation = "ggml_quant"
+    config.cpu_backend.native_threads = threads
+    if valid:
+        config.validate()
+    else:
+        with pytest.raises(ValueError, match="between 1 and 72"):
+            config.validate()

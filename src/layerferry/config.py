@@ -136,8 +136,8 @@ class EngineConfig:
             raise ValueError("overlap must be a boolean")
         if self.cpu_backend.implementation not in {"reference_fp32", "ggml_quant"}:
             raise ValueError("Unsupported CPU expert implementation")
-        if not 1 <= self.cpu_backend.native_threads <= 256:
-            raise ValueError("native_threads must be between 1 and 256")
+        if not 1 <= self.cpu_backend.native_threads <= 72:
+            raise ValueError("native_threads must be between 1 and 72")
         if self.cpu_backend.max_inflight_jobs != 1:
             raise ValueError("Only one in-flight CPU expert job is supported")
         if self.cpu_backend.scratch_mib < 1 or self.hybrid_buffers.pinned_mib < 1 or self.hybrid_buffers.gpu_workspace_mib < 1:
