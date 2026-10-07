@@ -12,6 +12,7 @@ import time
 from typing import Iterator
 
 import torch
+import psutil
 import torch.nn.functional as F
 from transformers import AutoTokenizer
 
@@ -19,7 +20,7 @@ from layerferry import __version__
 from layerferry.backends.torch_quant import dequantize
 from layerferry.config import EngineConfig
 from layerferry.memory.expert_cache import ExpertCache
-from layerferry.memory.planner import plan_memory
+from layerferry.memory.planner import check_host_ram, plan_memory
 from layerferry.models.olmoe import KVState, OlmoeModel
 from layerferry.runtime.sampling import TextEmitter, sample_token
 from layerferry.weights.store import GGUFModelStore
@@ -52,8 +53,10 @@ class Engine:
                 raise RuntimeError("CUDA is unavailable; install the pinned CUDA Torch environment")
             torch.cuda.set_device(self.device)
             torch.set_num_threads(self.config.runtime.cpu_threads)
+            model_path = self.config.resolve(self.config.model.local_path)
+            host_plan = check_host_ram(model_path.stat().st_size, psutil.virtual_memory().available)
             LOGGER.info("Reading and verifying GGUF")
-            self.store = GGUFModelStore(self.config.resolve(self.config.model.local_path),
+            self.store = GGUFModelStore(model_path,
                 prepared_dir=self.config.resolve(self.config.model.prepared_dir),
                 expected_sha256=self.config.model.expected_sha256)
             manifest = self.store.manifest
@@ -81,6 +84,7 @@ class Engine:
             cache_bytes = int(self.config.expert_cache.capacity_gib * 1024 ** 3)
             free_bytes, total_bytes = torch.cuda.mem_get_info(self.device)
             self.memory_plan = plan_memory(self.store, self.config, free_bytes, total_bytes)
+            self.memory_plan.update(host_plan)
             self.cache = ExpertCache(self.store.experts, self.device, cache_bytes,
                 self.config.transfer.pinned_pool_mib * 1024 ** 2, self.config.transfer.async_copy)
             self.workspace = {"gate": torch.empty((manifest.n_ff, manifest.n_embd), dtype=torch.float16, device=self.device),
@@ -243,7 +247,7 @@ class Engine:
                 self.cache.collect_timings()
                 kv.keys.clear()
                 kv.values.clear()
-                self._state, self._request_id, self._kv_bytes = "Idle", None, 0
+                self._state, self._request_id, self._context_used, self._kv_bytes = "Idle", None, 0, 0
 
     def status(self) -> dict:
         return {"state": self._state, "ready": self.ready, "request_id": self._request_id, "error": self._error}

@@ -54,7 +54,7 @@ def main() -> None:
         import uvicorn
         from layerferry.serving.api import create_app
         uvicorn.run(create_app(engine, config), host=config.serving.host, port=config.serving.port,
-                    workers=1, timeout_graceful_shutdown=5)
+                    workers=1, timeout_graceful_shutdown=5, access_log=False)
         return
     messages = [{"role": "system", "content": args.system}, {"role": "user", "content": args.prompt}]
     text, summary = "", None

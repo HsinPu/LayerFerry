@@ -1,0 +1,58 @@
+# LayerFerry
+
+第一版可執行的 GGUF MoE 推理引擎。完整量化專家保存在 RAM，非專家權重常駐 GPU，GPU 快取部分 packed 專家，計算時在有界 FP16 工作區反量化。Python 管理流程，PyTorch 執行 CUDA 運算。
+
+已下載並驗證 OLMoE-1B-7B-0924-Instruct Q4_K_M（4.21 GB），實際載入與生成成功。模型數學、量化、快取、API 和網頁測試記錄見 [實作與測試報告](docs/IMPLEMENTATION.md)。第一版重點是驗證架構；目前 Torch 反量化尚未融合，速度仍有明顯優化空間。
+
+## 啟動
+
+在此電腦雙擊根目錄 **start_layerferry.bat**。約 34 秒載入完成後，開啟 <http://127.0.0.1:8082/>；頁面包含 Chat、Monitor、About。終端按 Ctrl+C 停止並釋放 GPU。
+
+新環境先安裝 Python 3.12、Node.js 和支援 CUDA 12.4 的 NVIDIA 驅動，再執行 **setup_layerferry.bat**。腳本使用專案內 `.venv`、鎖定依賴、驗證 CUDA、下載固定 revision 模型並建置網頁。
+
+```powershell
+# CLI 生成；在專案根目錄執行
+.\.venv\Scripts\python.exe -m layerferry infer --prompt "What is 2 + 2?" --max-tokens 16
+# 真實 GGUF：零快取／快取／非同步分塊生成一致性
+.\.venv\Scripts\python.exe scripts/validate_model.py
+# 所有單元／契約及網頁檢查
+.\test_layerferry.bat
+```
+
+設定在 `configs/default.yaml`。預設 context 2048、原生上限 4096、packed GPU 專家快取 2 GiB、prefill chunk 128、同步傳輸；sampling 0.6／0.95／20，輸出上限 256。一次運行一個 GPU 請求，最多四個等待請求；沒有跨請求 prefix cache。
+
+## API
+
+OpenAI base URL：`http://127.0.0.1:8082/v1`，model：`layerferry-olmoe`。僅綁定本機，客戶端 API key 可填任意佔位文字。
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://127.0.0.1:8082/v1", api_key="local")
+reply = client.chat.completions.create(
+    model="layerferry-olmoe",
+    messages=[{"role": "user", "content": "What is the capital of France?"}],
+    temperature=0, max_tokens=16,
+)
+print(reply.choices[0].message.content)
+```
+
+支援文字 Chat Completions、SSE、usage、stop、seed、temperature／top-p／top-k 和取消。工具、思考、圖片、Responses、MTP、DFlash、多 GPU、Flash-Next 尚未實作。任意 GGUF 不保證可載入；目前 adapter 僅 OLMoE，支持 F32／F16／Q4_K／Q6_K tensors。
+
+## 目錄
+
+| 位置 | 內容 |
+| --- | --- |
+| `src/layerferry/models` | OLMoE 注意力、路由及專家合併 |
+| `src/layerferry/weights` | GGUF 索引、完整 RAM packed 專家、來源與 tokenizer 驗證 |
+| `src/layerferry/backends` | Torch GPU 反量化 |
+| `src/layerferry/memory` | 容量計畫、GPU 專家快取、租約及 CUDA events |
+| `src/layerferry/runtime` | chunked prefill、KV、逐 token 生成、停止與取消 |
+| `src/layerferry/serving` | FastAPI、OpenAI 相容文字 API、有界單 worker 佇列 |
+| `src/layerferry/observability` | NVML／psutil 硬體與請求指標 |
+| `web` | React／TypeScript Chat、Monitor、About |
+| `models/allenai/OLMoE-1B-7B-0924-Instruct` | 模型、tokenizer、來源 manifest、prepared 索引 |
+| `scripts`、`tests` | 安裝、下載、實際驗證與回歸測試 |
+| `reports` | 本機 JSON 結果與截圖；不加入 Git |
+| `docs` | 架構、模型目錄與 API 規格 |
+
+完整規格：[架構](docs/ARCHITECTURE.md)、[模型儲存](docs/MODEL-STORAGE.md)、[網頁與 API](docs/WEB-API.md)。規格中的後續功能以實作報告的狀態為準。

@@ -2,6 +2,14 @@
 import math
 
 
+def check_host_ram(file_bytes: int, available_bytes: int) -> dict:
+    # Budget the owned copy, mapped file/CPU conversion peak, and interpreter.
+    requested = 2 * file_bytes + 1024**3
+    if requested > available_bytes:
+        raise RuntimeError(f"Insufficient RAM before GGUF copy: conservative budget {requested}, available {available_bytes}")
+    return {"host_ram_budget_bytes": requested, "available_ram_bytes_at_load": available_bytes}
+
+
 def plan_memory(store, config, free_bytes: int, total_bytes: int) -> dict:
     manifest = store.manifest
     nonexpert = sum(math.prod(value.shape) * 2 for value in store.tensors.values())
