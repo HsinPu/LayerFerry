@@ -58,7 +58,7 @@ expert_execution:
   mode: hybrid
   hybrid_phases: [decode]
   miss_policy: fixed
-  fixed_cpu_miss_fraction: 0.5
+  fixed_cpu_miss_fraction: 0.75
   overlap: true
 cpu_backend:
   implementation: ggml_quant
@@ -72,7 +72,7 @@ hybrid_buffers:
   gpu_workspace_mib: 64
 ```
 
-這些是測試候選值，`0.5` 代表部分未命中專家群組分配給 CPU，不是 CPU 使用率，也不是已證明的最佳比例。首版混合路徑針對 single-token decode；prefill 與不符合混合條件的工作走 GPU 基準路徑。
+本次短序列、固定 teacher-forced token 的冷／熱快取測試，推薦 8 個原生 workers、`fixed_cpu_miss_fraction: 0.75` 與 `overlap: true` 的組合。`0.75` 代表將 75% 的未命中專家群組分配給 CPU，不是 CPU 使用率；這項建議只適用於已測 workload，不能視為所有模型、序列長度或快取狀態的最佳比例。實測速度、品質與限制見 [CPU 測試報告](../../docs/CPU-REPORT.md)。首版混合路徑針對 single-token decode；prefill 與不符合混合條件的工作走 GPU 基準路徑。
 
 啟動完整、已建置的專案：
 
