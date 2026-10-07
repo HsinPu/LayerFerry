@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react';
 import { streamChat } from '../api/sse';
+import { overflowMessage, requestTokenBudget } from '../api/budget';
 import { generationReducer, initialGeneration, isGenerating, requestMessages, validateSampling } from './generation';
+import { generationPrefix } from './conversations';
 import type { useConversations } from './storage';
-import type { MonitorSnapshot, Phase } from '../types';
+import type { Conversation, Message, MonitorSnapshot, Phase } from '../types';
 
 export function useChat(storage: ReturnType<typeof useConversations>, monitor: MonitorSnapshot) {
   const [generation, dispatch] = useReducer(generationReducer, initialGeneration);
@@ -25,42 +27,72 @@ export function useChat(storage: ReturnType<typeof useConversations>, monitor: M
     if (status?.request_id === tracked.requestId && ['prefill', 'decode'].includes(status.state.toLowerCase())) dispatch({ type: 'backend', phase: status.state.toLowerCase() as Phase });
   }, [monitor.requests, monitor.status, busy, storage.patchMessage]);
   const stop = useCallback(() => { controller.current?.abort(); }, []);
-  const send = async (text: string) => {
-    if (controller.current || !storage.selected || !text.trim()) return;
-    const conversation = storage.selected;
-    const samplingError = validateSampling(storage.preferences.sampling);
+
+  const run = async (conversation: Conversation, prefix: Message[], retry: boolean) => {
+    if (controller.current) throw new Error('請等待目前請求完成');
+    const sampling = { ...storage.preferences.sampling };
+    const samplingError = validateSampling(sampling);
     if (samplingError) throw new Error(samplingError);
-    if (!monitor.about?.model.id) throw new Error('尚未取得模型設定，請確認引擎連線。');
-    if (!monitor.status?.ready) throw new Error('模型尚未就緒，請在監控頁確認載入狀態。');
+    if (!monitor.about?.model.id || !monitor.status?.ready) throw new Error('模型尚未就緒，請確認引擎連線。');
+    const model = monitor.about.model.id;
+    const messages = requestMessages(prefix);
     const started = performance.now();
     const abort = new AbortController(); controller.current = abort;
-    const messageId = crypto.randomUUID();
-    const user = { id: crypto.randomUUID(), role: 'user' as const, content: text, created: Date.now() };
-    const assistant = { id: messageId, role: 'assistant' as const, content: '', created: Date.now(), phase: 'requesting' as const };
-    storage.append(conversation.id, [user, assistant]);
-    active.current = { conversationId: conversation.id, messageId, requestId: null };
+    active.current = null;
     dispatch({ type: 'start' });
+    const user = prefix[prefix.length - 1];
+    const assistant: Message = { id: crypto.randomUUID(), role: 'assistant', content: '', created: Date.now(), phase: 'requesting' };
+    let changed = false;
+    let accepted = false;
+    const commit = () => {
+      if (changed) return;
+      storage.replaceMessages(conversation.id, [...prefix, assistant]);
+      active.current = { conversationId: conversation.id, messageId: assistant.id, requestId: null };
+      changed = true;
+    };
     try {
-      await streamChat(monitor.about.model.id, requestMessages([...conversation.messages, user]), storage.preferences.sampling, abort.signal, {
+      const budget = await requestTokenBudget(model, messages, sampling.max_tokens, abort.signal);
+      if (!budget.fits) throw new Error(overflowMessage(budget));
+      abort.signal.throwIfAborted();
+      if (!retry) commit();
+      await streamChat(model, messages, sampling, abort.signal, {
         onResponse: requestId => {
+          accepted = true; commit();
           if (active.current) active.current.requestId = requestId;
+          storage.patchMessage(conversation.id, user.id, { contextExcluded: false });
           dispatch({ type: 'response', requestId });
-          storage.patchMessage(conversation.id, messageId, { phase: 'prefill', ...(requestId ? { requestId } : {}) });
+          storage.patchMessage(conversation.id, assistant.id, { phase: 'prefill', ...(requestId ? { requestId } : {}) });
         },
         onContent: content => {
           dispatch({ type: 'content' });
-          storage.patchMessage(conversation.id, messageId, message => ({ content: message.content + content, phase: 'decode' }));
+          storage.patchMessage(conversation.id, assistant.id, message => ({ content: message.content + content, phase: 'decode' }));
         },
-        onUsage: usage => storage.patchMessage(conversation.id, messageId, { usage }),
-        onFinish: finishReason => storage.patchMessage(conversation.id, messageId, { finishReason }),
+        onUsage: usage => storage.patchMessage(conversation.id, assistant.id, { usage }),
+        onFinish: finishReason => storage.patchMessage(conversation.id, assistant.id, { finishReason }),
       });
       dispatch({ type: 'complete' });
-      storage.patchMessage(conversation.id, messageId, { phase: 'completed', durationSeconds: (performance.now() - started) / 1000 });
+      storage.patchMessage(conversation.id, assistant.id, { phase: 'completed', durationSeconds: (performance.now() - started) / 1000 });
     } catch (error) {
       const stopped = abort.signal.aborted;
-      dispatch(stopped ? { type: 'stop' } : { type: 'error', error: error instanceof Error ? error.message : '請求失敗' });
-      storage.patchMessage(conversation.id, messageId, { phase: stopped ? 'stopped' : 'error', durationSeconds: (performance.now() - started) / 1000 });
+      const message = error instanceof Error ? error.message : '請求失敗';
+      dispatch(stopped ? { type: 'stop' } : { type: 'error', error: message });
+      if (changed) {
+        if (!accepted) storage.patchMessage(conversation.id, user.id, { contextExcluded: true });
+        storage.patchMessage(conversation.id, assistant.id, { phase: stopped ? 'stopped' : 'error', error: stopped ? undefined : message, durationSeconds: (performance.now() - started) / 1000 });
+      } else {
+        throw new Error(stopped ? '已停止送出，原訊息仍保留。' : message);
+      }
     } finally { controller.current = null; }
   };
-  return { generation, busy, send, stop };
+  const send = async (text: string) => {
+    if (!storage.selected || !text.trim()) throw new Error('請輸入訊息');
+    const user: Message = { id: crypto.randomUUID(), role: 'user', content: text, created: Date.now() };
+    const conversation = storage.selected;
+    await run(conversation, [...conversation.messages, user], false);
+  };
+  const retry = async (userId: string, editedText?: string) => {
+    if (!storage.selected) throw new Error('找不到對話');
+    await run(storage.selected, generationPrefix(storage.selected, userId, editedText), true);
+  };
+  return { generation, busy, send, stop, retry };
 }

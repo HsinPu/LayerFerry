@@ -64,7 +64,7 @@ function parseMessage(value: unknown): Message {
         typeof value.usage === 'object' && (!Number.isSafeInteger((value.usage as Record<string, unknown>)[key]) || Number((value.usage as Record<string, unknown>)[key]) < 0))) throw new Error('備份的 token 用量無效');
     const usage = value.usage as unknown as Message['usage'];
     if (usage!.prompt_tokens + usage!.completion_tokens !== usage!.total_tokens) throw new Error('備份的 token 用量不一致');
-    message.usage = { ...usage! };
+    message.usage = { prompt_tokens: usage!.prompt_tokens, completion_tokens: usage!.completion_tokens, total_tokens: usage!.total_tokens };
   }
   return message;
 }

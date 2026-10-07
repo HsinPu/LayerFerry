@@ -1,8 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Icon } from './common';
 import { phaseLabel, validateAttachment } from '../hooks/generation';
 import type { Generation } from '../types';
-export function Composer({ busy, generation, ready, onSend, onStop }: { busy: boolean; generation: Generation; ready: boolean; onSend: (text: string) => Promise<void>; onStop: () => void }) {
+export function Composer({ busy, generation, ready, onSend, onStop, onDraftChange }: { busy: boolean; generation: Generation; ready: boolean; onSend: (text: string) => Promise<void>; onStop: () => void; onDraftChange: (text: string) => void }) {
   const [draft, setDraft] = useState('');
   const [attachment, setAttachment] = useState<{ name: string; text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -10,11 +10,15 @@ export function Composer({ busy, generation, ready, onSend, onStop }: { busy: bo
   const input = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const sending = useRef(false);
+  const composed = [draft.trim(), attachment ? `文字附件：${attachment.name}\n\n${attachment.text}` : ''].filter(Boolean).join('\n\n');
+  useEffect(() => { onDraftChange(composed); }, [composed, onDraftChange]);
   async function send() {
-    if (busy || reading || sending.current || (!draft.trim() && !attachment)) return;
+    if (!ready || busy || reading || sending.current || (!draft.trim() && !attachment)) return;
     sending.current = true; setError(null);
-    const text = [draft.trim(), attachment ? `文字附件：${attachment.name}\n\n${attachment.text}` : ''].filter(Boolean).join('\n\n');
-    try { const promise = onSend(text); await Promise.resolve(); setDraft(''); setAttachment(null); await promise; } catch (reason) { setError(reason instanceof Error ? reason.message : '送出失敗'); setDraft(text); } finally { sending.current = false; textarea.current?.focus(); }
+    const savedDraft = draft, savedAttachment = attachment;
+    try { const promise = onSend(composed); setDraft(''); setAttachment(null); await promise; }
+    catch (reason) { setError(reason instanceof Error ? reason.message : '送出失敗'); setDraft(savedDraft); setAttachment(savedAttachment); }
+    finally { sending.current = false; textarea.current?.focus(); }
   }
   async function attach(file?: File) {
     if (!file) return;

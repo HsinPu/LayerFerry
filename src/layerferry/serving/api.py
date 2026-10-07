@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException
 from starlette.concurrency import run_in_threadpool
 
+from layerferry import __version__
 from layerferry.observability.metrics import HardwareSampler
 from layerferry.runtime.context import ContextLengthExceeded, token_budget
 from .protocol import Engine
@@ -209,7 +210,7 @@ def create_app(engine: Engine, config: Any = None) -> FastAPI:
             await run_in_threadpool(worker.close)
             await run_in_threadpool(sampler.close)
 
-    app = FastAPI(title="LayerFerry", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="LayerFerry", version=__version__, lifespan=lifespan)
     app.state.engine, app.state.worker, app.state.sampler = engine, worker, sampler
 
     @app.exception_handler(APIError)

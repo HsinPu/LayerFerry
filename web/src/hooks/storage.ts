@@ -89,9 +89,9 @@ export function useConversations() {
   const add = () => {
     const chat = newConversation(); setConversations(chats => [chat, ...chats]); setPreferences(prefs => ({ ...prefs, selectedId: chat.id }));
   };
-  const append = (id: string, messages: Message[]) => update(id, chat => ({ ...chat, title: chat.messages.length ? chat.title : messages[0].content.split('\n')[0].slice(0, 32) || '文字附件', messages: [...chat.messages, ...messages] }));
+  const append = (id: string, messages: Message[]) => update(id, chat => ({ ...chat, title: chat.messages.length || chat.title !== '新對話' ? chat.title : messages[0].content.split('\n')[0].slice(0, 32) || '文字附件', messages: [...chat.messages, ...messages] }));
   const patchMessage = useCallback((conversationId: string, messageId: string, patch: Partial<Message> | ((message: Message) => Partial<Message>)) => update(conversationId, chat => ({ ...chat, messages: chat.messages.map(message => message.id === messageId ? { ...message, ...(typeof patch === 'function' ? patch(message) : patch) } : message) })), [update]);
-  const replaceMessages = (id: string, messages: Message[]) => update(id, chat => ({ ...chat, messages }));
+  const replaceMessages = (id: string, messages: Message[]) => update(id, chat => ({ ...chat, title: chat.messages.length || chat.title !== '新對話' ? chat.title : messages[0]?.content.split('\n')[0].slice(0, 32) || chat.title, messages }));
   const rename = (id: string, title: string) => {
     const trimmed = title.trim();
     if (!trimmed || trimmed.length > 120) throw new Error('對話名稱須為 1 至 120 個字元');

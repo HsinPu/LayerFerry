@@ -22,10 +22,7 @@ export function requestMessages(messages: { role: string; content: string; phase
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
     if (message.role === 'user') {
-      const reply = messages[index + 1];
-      // Old saved chats lack the explicit flag: pre-header errors never had a request ID.
-      const rejected = message.contextExcluded === undefined && reply?.role === 'assistant' && reply.phase === 'error' && !reply.requestId;
-      skipReply = message.contextExcluded === true || rejected;
+      skipReply = turnExcluded(messages, index);
       if (skipReply) continue;
     } else if (skipReply) { continue; }
     if (!message.content.trim() || (message.role === 'assistant' && message.phase === 'error')) continue;
@@ -34,6 +31,11 @@ export function requestMessages(messages: { role: string; content: string; phase
     else history.push({ role: message.role, content: message.content });
   }
   return history;
+}
+export function turnExcluded(messages: Parameters<typeof requestMessages>[0], index: number): boolean {
+  const message = messages[index], reply = messages[index + 1];
+  // Old saved chats lack the explicit flag: pre-header errors never had a request ID.
+  return message.contextExcluded === true || (message.contextExcluded === undefined && reply?.role === 'assistant' && reply.phase === 'error' && !reply.requestId);
 }
 export function draftMessages(messages: Parameters<typeof requestMessages>[0], text: string) {
   if (text.trim()) return requestMessages([...messages, { role: 'user', content: text }]);
