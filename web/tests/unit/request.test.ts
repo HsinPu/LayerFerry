@@ -5,7 +5,8 @@ const callbacks = { onResponse: vi.fn(), onContent: vi.fn(), onUsage: vi.fn(), o
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
 describe('outgoing chat contract', () => {
   it('sends full history, every sampling field, source and usage request', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream', 'x-request-id': 'request-a' } }));
+    const wire = 'data: {"choices":[{"delta":{"role":"assistant"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+    const fetchMock = vi.fn().mockResolvedValue(new Response(wire, { headers: { 'content-type': 'text/event-stream', 'x-request-id': 'request-a' } }));
     vi.stubGlobal('fetch', fetchMock);
     const messages = [{ role: 'user', content: 'one' }, { role: 'assistant', content: 'two' }, { role: 'user', content: 'three' }];
     await streamChat('deployed-model', messages, sampling, new AbortController().signal, callbacks);

@@ -35,19 +35,32 @@ export interface StreamCallbacks {
   onUsage: (usage: Usage) => void;
   onFinish: (reason: string) => void;
 }
-export async function consumeSSE(body: ReadableStream<Uint8Array>, callbacks: Omit<StreamCallbacks, 'onResponse'>, signal?: AbortSignal): Promise<void> {
+export async function consumeSSE(body: ReadableStream<Uint8Array>, callbacks: Omit<StreamCallbacks, 'onResponse'> & { onAccepted?: () => void }, signal?: AbortSignal): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let done = false;
+  let accepted = false;
+  let finished = false;
   const parser = new SSEParser(data => {
     if (done) return;
-    if (data === '[DONE]') { done = true; return; }
+    if (data === '[DONE]') {
+      if (!accepted || !finished) throw new ApiError('連線已中斷，回答可能不完整。可以重新送出。');
+      done = true; return;
+    }
     let chunk: { error?: unknown; choices?: { delta?: { content?: string }; finish_reason?: string | null }[]; usage?: Usage | null };
     try { chunk = JSON.parse(data); } catch { throw new ApiError('串流事件格式錯誤'); }
+    if (!chunk || typeof chunk !== 'object' || Array.isArray(chunk)) throw new ApiError('串流事件格式錯誤');
     if (chunk.error) throw new ApiError(errorMessage(chunk, '引擎在生成時發生錯誤'));
-    for (const choice of chunk.choices ?? []) {
+    if (!Array.isArray(chunk.choices) || !chunk.choices.every(choice => choice && typeof choice === 'object' && choice.delta && typeof choice.delta === 'object' && !Array.isArray(choice.delta) &&
+      (choice.delta.content === undefined || typeof choice.delta.content === 'string') &&
+      (choice.finish_reason == null || typeof choice.finish_reason === 'string'))) throw new ApiError('串流事件格式錯誤');
+    if (chunk.usage && (!['prompt_tokens', 'completion_tokens', 'total_tokens'].every(key => Number.isSafeInteger(chunk.usage![key as keyof Usage]) && chunk.usage![key as keyof Usage] >= 0) ||
+      chunk.usage.prompt_tokens + chunk.usage.completion_tokens !== chunk.usage.total_tokens)) throw new ApiError('串流事件格式錯誤');
+    if (!chunk.choices.length && !chunk.usage) throw new ApiError('串流事件格式錯誤');
+    if (!accepted) { accepted = true; callbacks.onAccepted?.(); }
+    for (const choice of chunk.choices) {
       if (typeof choice.delta?.content === 'string') callbacks.onContent(choice.delta.content);
-      if (choice.finish_reason) callbacks.onFinish(choice.finish_reason);
+      if (choice.finish_reason) { finished = true; callbacks.onFinish(choice.finish_reason); }
     }
     if (chunk.usage) callbacks.onUsage(chunk.usage);
   });
@@ -76,7 +89,9 @@ export async function streamChat(model: string, messages: { role: string; conten
     try { error = await response.json(); } catch { /* status provides fallback */ }
     throw new ApiError(errorMessage(error, `請求失敗 (HTTP ${response.status})`), response.status);
   }
-  callbacks.onResponse(response.headers.get('x-request-id'));
-  if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) throw new ApiError('伺服器沒有回傳 SSE 串流');
-  await consumeSSE(response.body, callbacks, signal);
+  if (!response.body || response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'text/event-stream') {
+    await response.body?.cancel().catch(() => undefined);
+    throw new ApiError('伺服器沒有回傳 SSE 串流');
+  }
+  await consumeSSE(response.body, { ...callbacks, onAccepted: () => callbacks.onResponse(response.headers.get('x-request-id')) }, signal);
 }

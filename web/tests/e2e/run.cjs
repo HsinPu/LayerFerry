@@ -246,6 +246,35 @@ async function caseRun(name, url, check, viewport = { width: 1366, height: 1000 
     await send(page, 'After restored checkpoint');
     assert.equal(await page.getByLabel('使用者訊息', { exact: true }).count(), 2);
   });
+  await caseRun('invalid-stream-keeps-original-and-future', url, async page => {
+    await send(page, 'First original'); await send(page, 'Second original');
+    await until(async () => (await savedChats(page))[0].messages.length === 4);
+    const original = (await savedChats(page))[0].messages.map(({ role, content }) => ({ role, content }));
+    const answers = await page.getByLabel('模型回答', { exact: true }).allTextContents();
+    page.on('dialog', dialog => dialog.accept());
+    let mode = 'html';
+    await page.route('**/v1/chat/completions', route => route.fulfill({ status: 200,
+      contentType: mode === 'html' ? 'text/html' : mode === 'json' ? 'application/json' : 'text/event-stream',
+      body: mode === 'html' ? '<html>Proxy response</html>' : mode === 'json' ? '{}' : 'data: {no}\n\n',
+    }));
+    for (const scenario of ['html', 'json', 'malformed']) {
+      mode = scenario;
+      const button = scenario === 'json' ? page.getByRole('button', { name: '重試', exact: true }).first() : page.getByRole('button', { name: '重新生成', exact: true }).first();
+      await button.click();
+      await until(async () => await page.getByRole('alert').count() > 0 && await button.isEnabled());
+      assert.deepEqual(await page.getByLabel('模型回答', { exact: true }).allTextContents(), answers);
+      assert.deepEqual((await savedChats(page))[0].messages.map(({ role, content }) => ({ role, content })), original);
+    }
+    await page.getByRole('button', { name: '編輯', exact: true }).first().click();
+    await page.getByRole('textbox', { name: '編輯訊息', exact: true }).fill('Edited original');
+    await page.getByRole('button', { name: '儲存並重新送出', exact: true }).click();
+    await until(() => page.getByRole('button', { name: '取消編輯', exact: true }).isEnabled());
+    assert.deepEqual(await page.getByLabel('模型回答', { exact: true }).allTextContents(), answers);
+    await page.unroute('**/v1/chat/completions');
+    await page.getByRole('button', { name: '儲存並重新送出', exact: true }).click();
+    await until(async () => await page.getByLabel('使用者訊息', { exact: true }).count() === 1 && (await page.getByLabel('模型回答', { exact: true }).innerText()).includes('已完成'));
+    assert.ok((await page.getByLabel('使用者訊息', { exact: true }).innerText()).includes('Edited original'));
+  });
   await caseRun('mobile-controls-and-dialog', url, async page => {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     await page.getByRole('button', { name: '改名', exact: true }).click();

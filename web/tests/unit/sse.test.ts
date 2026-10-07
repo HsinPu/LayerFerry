@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { consumeSSE, SSEParser } from '../../src/api/sse';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { consumeSSE, SSEParser, streamChat } from '../../src/api/sse';
 function stream(parts: Uint8Array[]) { return new ReadableStream<Uint8Array>({ start(controller) { parts.forEach(part => controller.enqueue(part)); controller.close(); } }); }
 function callbacks() {
   const value = { content: '', usage: null as unknown, finish: '' };
@@ -40,5 +40,41 @@ describe('OpenAI stream', () => {
   it('honors abort without producing completion', async () => {
     const controller = new AbortController(); controller.abort();
     await expect(consumeSSE(stream([]), callbacks().handlers, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  });
+});
+
+afterEach(() => { vi.unstubAllGlobals(); });
+describe('stream acceptance before replacing history', () => {
+  const sampling = { temperature: 0.6, top_p: 0.95, top_k: 20, max_tokens: 8, seed: null };
+  it.each([
+    ['text/html', '<html>Proxy error</html>'],
+    ['application/json', '{}'],
+    ['text/event-streaming', 'data: {}\n\n'],
+    ['text/event-stream', null],
+    ['text/event-stream', ''],
+    ['text/event-stream', 'data: invalid JSON\n\n'],
+    ['text/event-stream', 'data: null\n\n'],
+    ['text/event-stream', 'data: {"choices":"invalid"}\n\n'],
+    ['text/event-stream', 'data: {"error":{"message":"Generation failed"}}\n\n'],
+    ['text/event-stream', 'data: [DONE]\n\n'],
+  ])('does not accept HTTP 200 with an invalid stream (%s, %s)', async (contentType, body) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { headers: { 'Content-Type': contentType } })));
+    const onResponse = vi.fn(); const handlers = callbacks().handlers;
+    await expect(streamChat('model', [{ role: 'user', content: 'question' }], sampling, new AbortController().signal, { ...handlers, onResponse })).rejects.toThrow();
+    expect(onResponse).not.toHaveBeenCalled();
+  });
+  it('accepts a valid first event once, before delivering content and usage', async () => {
+    const wire = 'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n' +
+      'data: {"choices":[{"delta":{"content":"answer"}}]}\n\n' +
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' +
+      'data: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}\n\n' +
+      'data: [DONE]\n\n';
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(wire, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'x-request-id': 'accepted' } })));
+    const order: string[] = []; const onResponse = vi.fn(() => { order.push('accepted'); });
+    await streamChat('model', [{ role: 'user', content: 'question' }], sampling, new AbortController().signal, {
+      onResponse, onContent: () => { order.push('content'); }, onFinish: () => { order.push('finish'); }, onUsage: () => { order.push('usage'); },
+    });
+    expect(onResponse).toHaveBeenCalledExactlyOnceWith('accepted');
+    expect(order).toEqual(['accepted', 'content', 'finish', 'usage']);
   });
 });
