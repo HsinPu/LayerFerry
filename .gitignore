@@ -1,0 +1,26 @@
+# 專案虛擬環境與個人設定
+/.venv/
+/.env
+/.env.*
+!/.env.example
+
+# 大型模型與執行產物
+/models/
+/logs/
+/reports/
+
+# Python、測試和封裝快取
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+/build/
+/dist/
+*.egg-info/
+# 前端建置與測試產物
+/web/node_modules/
+/web/dist/
+/web/coverage/
+/web/test-results/
+/web/playwright-report/
