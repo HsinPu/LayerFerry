@@ -236,3 +236,13 @@ def test_concurrent_execution_rejected_and_invalid_cancel():
         backend._execute_lock.release()
     with pytest.raises(TypeError, match="is_set"):
         backend.execute(expert(), torch.ones(1, 256), cancel=object())
+
+
+def test_cpu_allocations_ignore_callers_default_device_context():
+    packed = expert(("F32",) * 3, hidden=16, intermediate=8)
+    hidden = torch.ones((1, 16), dtype=torch.float32, device="cpu")
+    backend = CPUReferenceBackend(1024**2)
+    with torch.device("meta"):
+        result = backend.execute(packed, hidden)
+    assert result.device.type == "cpu"
+    assert torch.isfinite(result).all()

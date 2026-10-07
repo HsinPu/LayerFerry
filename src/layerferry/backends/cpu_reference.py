@@ -213,11 +213,11 @@ class CPUReferenceBackend:
             if plan.nbytes > self.scratch_bytes:
                 raise ValueError(f"CPU reference needs {plan.nbytes} managed scratch bytes; "
                                  f"budget is {self.scratch_bytes}")
-            output = torch.empty((plan.batch, plan.hidden), dtype=torch.float32)
-            mid = torch.empty((plan.batch, plan.intermediate), dtype=torch.float32)
-            gate = torch.empty((plan.batch, plan.rows), dtype=torch.float32)
-            up = torch.empty_like(gate)
-            dense = torch.empty(plan.rows * plan.width, dtype=torch.float32)
+            output = torch.empty((plan.batch, plan.hidden), dtype=torch.float32, device="cpu")
+            mid = torch.empty((plan.batch, plan.intermediate), dtype=torch.float32, device="cpu")
+            gate = torch.empty((plan.batch, plan.rows), dtype=torch.float32, device="cpu")
+            up = torch.empty_like(gate, device="cpu")
+            dense = torch.empty(plan.rows * plan.width, dtype=torch.float32, device="cpu")
             scratch = _DecodeScratch(plan.blocks, plan.rows * plan.width)
             allocated = sum(tensor.numel() * tensor.element_size()
                             for tensor in (output, mid, gate, up, dense)) + scratch.nbytes
