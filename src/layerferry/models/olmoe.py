@@ -8,6 +8,8 @@ from typing import Callable
 import torch
 import torch.nn.functional as F
 
+from layerferry.runtime.route_plan import ExpertRoute, build_layer_routes
+
 
 def rms_norm(value: torch.Tensor, weight: torch.Tensor, epsilon: float) -> torch.Tensor:
     normalized = value.float() * torch.rsqrt(value.float().square().mean(-1, keepdim=True) + epsilon)
@@ -29,6 +31,18 @@ def apply_rope(query: torch.Tensor, key: torch.Tensor, positions: torch.Tensor,
     return query * cos + rotate_half(query) * sin, key * cos + rotate_half(key) * sin
 
 
+def merge_expert_output(output: torch.Tensor, route: ExpertRoute,
+                        routing_weights: torch.Tensor, expert_output: torch.Tensor) -> None:
+    """Preserve OLMoE's original dtype, unnormalized weights, and index-add."""
+    token_indices, topk_indices = route.indices(output.device)
+    if expert_output.shape != (route.rows, output.shape[1]):
+        raise ValueError("Invalid expert output shape")
+    if expert_output.device != output.device or expert_output.dtype != output.dtype:
+        raise ValueError("Expert output device and dtype must match model hidden states")
+    weighted = expert_output * routing_weights[token_indices, topk_indices, None]
+    output.index_add_(0, token_indices, weighted)
+
+
 @dataclass
 class KVState:
     keys: list[torch.Tensor | None]
@@ -46,9 +60,10 @@ class KVState:
 
 class OlmoeModel:
     def __init__(self, store, device: torch.device, expert_execute: Callable, clip_qkv: float | None = None,
-                 dtype: torch.dtype = torch.float16):
+                 dtype: torch.dtype = torch.float16, expert_layer_execute: Callable | None = None):
         self.store, self.manifest, self.device = store, store.manifest, device
         self.expert_execute, self.clip_qkv = expert_execute, clip_qkv
+        self.expert_layer_execute = expert_layer_execute
         self.weights = {name: store.dense(name, device=device, dtype=dtype)
                         for name in store.tensors}
         self.resident_bytes = sum(value.numel() * value.element_size() for value in self.weights.values())
@@ -103,17 +118,19 @@ class OlmoeModel:
             routing_weights, selected = torch.topk(probabilities, manifest.n_experts_used, dim=-1)
             # OLMoE norm_topk_prob=false: retain original softmax weights.
             routing_weights = routing_weights.to(flat.dtype)
-            output = torch.zeros_like(flat)
             selected_cpu = selected.cpu()
-            for expert_id in range(manifest.n_experts):
-                locations = (selected_cpu == expert_id).nonzero(as_tuple=False)
-                if locations.numel() == 0:
-                    continue
-                token_indices = locations[:, 0].to(self.device)
-                topk_indices = locations[:, 1].to(self.device)
-                expert_output = self.expert_execute(layer, expert_id, flat.index_select(0, token_indices), phase)
-                weighted = expert_output * routing_weights[token_indices, topk_indices, None]
-                output.index_add_(0, token_indices, weighted)
+            routes = build_layer_routes(selected_cpu, routing_weights, manifest.n_experts)
+            if self.expert_layer_execute is not None:
+                output = self.expert_layer_execute(layer, flat, routes, phase, cancel)
+                if output.shape != flat.shape or output.device != flat.device or output.dtype != flat.dtype:
+                    raise ValueError("Expert layer output must match model hidden states")
+            else:
+                output = torch.zeros_like(flat)
+                for route in routes.groups:
+                    token_indices, _ = route.indices(self.device)
+                    expert_output = self.expert_execute(layer, route.expert_id,
+                                                       flat.index_select(0, token_indices), phase)
+                    merge_expert_output(output, route, routing_weights, expert_output)
             hidden = residual + output.view_as(hidden)
             if trace is not None:
                 trace[layer] = {"hidden": hidden.detach().cpu(), "selected": selected_cpu,
