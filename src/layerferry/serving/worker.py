@@ -261,6 +261,8 @@ class InferenceWorker:
                                 cache[f"{phase}_requests"] = denominator
                                 cache[f"{phase}_hit_rate"] = hits / denominator if denominator else None
                             job.summary["cache"] = cache
+                        if isinstance(end.get("hybrid"), dict):
+                            job.summary["hybrid"] = hybrid_summary(end["hybrid"])
                         if job.summary["decode_tokens_per_second"] is None and job.first_token_at:
                             decode_seconds = time.perf_counter() - job.first_token_at
                             if end["completion_tokens"] > 1 and decode_seconds > 0:
@@ -275,3 +277,30 @@ class InferenceWorker:
                     self._emit(job, {"type": "_complete"})
                 else:
                     self._notify(job, {"type": "_complete"})
+
+
+def hybrid_summary(values: dict) -> dict:
+    """Keep bounded, finite request counters; never store backend dumps or text."""
+    def numeric(source, keys):
+        result = {}
+        for key in keys:
+            value = source.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
+                result[key] = value
+        return result
+    result = numeric(values, ("hybrid_layers", "gpu_only_layers", "bypass_layers", "route_hits", "route_misses",
+        "cpu_assigned_groups", "gpu_assigned_groups", "cpu_finished_groups", "gpu_finished_groups",
+        "cpu_submitted_groups", "gpu_submitted_groups", "cpu_kernel_seconds", "layer_wall_seconds",
+        "cancelled_layers", "failed_layers", "cpu_workspace_peak_bytes", "pinned_allocated_bytes"))
+    if values.get("mode") in ("gpu_only", "hybrid"):
+        result["mode"] = values["mode"]
+    fraction = values.get("cpu_miss_fraction")
+    if isinstance(fraction, (int, float)) and not isinstance(fraction, bool) and math.isfinite(fraction) and 0 <= fraction <= 1:
+        result["cpu_miss_fraction"] = fraction
+    for key in ("overlap_enabled", "overlap_measured"):
+        if type(values.get(key)) is bool:
+            result[key] = values[key]
+    if isinstance(values.get("buffers"), dict):
+        result["buffers"] = numeric(values["buffers"], ("activation_d2h_bytes", "result_h2d_bytes",
+            "activation_d2h_seconds", "result_h2d_seconds", "input_wait_seconds", "buffer_wait_seconds"))
+    return result

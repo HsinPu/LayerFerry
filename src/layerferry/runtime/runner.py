@@ -375,14 +375,14 @@ class Engine:
     def _hybrid_delta(before: dict, after: dict) -> dict:
         keys = ("hybrid_layers", "gpu_only_layers", "bypass_layers", "route_hits", "route_misses",
                 "cpu_assigned_groups", "gpu_assigned_groups", "cpu_finished_groups", "gpu_finished_groups",
-                "cpu_kernel_seconds", "layer_wall_seconds", "cancelled_layers", "failed_layers")
+                "cpu_submitted_groups", "gpu_submitted_groups", "cpu_kernel_seconds", "layer_wall_seconds", "cancelled_layers", "failed_layers")
         delta = {key: after.get(key, 0) - before.get(key, 0) for key in keys}
         old_buffers, new_buffers = before.get("buffers") or {}, after.get("buffers") or {}
         delta["buffers"] = {key: new_buffers.get(key, 0) - old_buffers.get(key, 0) for key in
             ("activation_d2h_bytes", "result_h2d_bytes", "activation_d2h_seconds", "result_h2d_seconds",
              "input_wait_seconds", "buffer_wait_seconds")}
         delta.update(mode=after.get("mode"), cpu_miss_fraction=after.get("cpu_miss_fraction"),
-                     overlap_enabled=after.get("overlap_enabled"), cpu_backend=after.get("cpu_backend"),
+                     overlap_enabled=after.get("overlap_enabled"), overlap_measured=after.get("overlap_measured", False), cpu_backend=after.get("cpu_backend"),
                      cpu_workspace_peak_bytes=after.get("cpu_workspace_peak_bytes"),
                      pinned_allocated_bytes=new_buffers.get("pinned_allocated_bytes", 0))
         return delta
