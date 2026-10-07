@@ -178,3 +178,78 @@ def test_environment_includes_observed_cpu_topology(monkeypatch):
     engine = SimpleNamespace(device="cpu", cpu_topology=topology, about=lambda: {"model": {"sha256": "fixture"}})
     report = environment(engine)
     assert report["cpu_topology"] == topology and report["cpu_topology"] is not topology
+
+
+@pytest.mark.parametrize("clear_decode_cache", [True, False])
+def test_decode_cache_policy_preserves_entry_and_prefill_states(monkeypatch, clear_decode_cache):
+    from benchmarks.hybrid_decode import run_decode
+    import benchmarks.hybrid_decode as module
+    for name in ("synchronize", "reset_peak_memory_stats"):
+        monkeypatch.setattr(module.torch.cuda, name, lambda *args: None)
+    for name in ("max_memory_allocated", "max_memory_reserved"):
+        monkeypatch.setattr(module.torch.cuda, name, lambda *args: 0)
+
+    class Cache:
+        resident = 3
+        clears = 0
+
+        def snapshot(self):
+            return {"resident_experts": self.resident}
+
+        def clear(self):
+            self.clears += 1
+            self.resident = 0
+
+        def collect_timings(self, synchronize=False):
+            pass
+
+    cache = Cache()
+    seen_decode_resident = []
+
+    class Model:
+        def forward(self, ids, kv, phase):
+            if phase == "decode":
+                seen_decode_resident.append(cache.resident)
+            return torch.tensor([[[0., 1., 2.]]])
+
+    engine = SimpleNamespace(cache=cache, device="cpu", model=Model(),
+        dispatcher=SimpleNamespace(snapshot=lambda: {}, drain=lambda: None),
+        store=SimpleNamespace(manifest=SimpleNamespace(n_layers=1)),
+        config=SimpleNamespace(runtime=SimpleNamespace(max_context=16, prefill_chunk_tokens=128)),
+        tokenizer=SimpleNamespace(decode=lambda ids, **kwargs: "fixture"), _prompt_tokens=lambda messages: [1])
+    sample = run_decode(engine, [], 2, expected_prompt_tokens=None, clear_decode_cache=clear_decode_cache)
+    assert sample["clear_decode_cache"] is clear_decode_cache
+    assert sample["resident_experts_at_request_entry"] == 3
+    assert cache.clears == (2 if clear_decode_cache else 0)
+    assert sample["resident_experts_after_prefill"] == (0 if clear_decode_cache else 3)
+    assert sample["resident_experts_at_decode_start"] == (0 if clear_decode_cache else 3)
+    assert seen_decode_resident == [0 if clear_decode_cache else 3]
+    if not clear_decode_cache:
+        assert "may not cover" in sample["cache_regime"]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_gpu_seed_restores_candidate_hook_and_reuses_exact_cache(monkeypatch, fails):
+    import benchmarks.hybrid_decode as module
+    from layerferry.runtime.expert_dispatcher import GPUOnlyDispatcher
+    candidate = object()
+    cache = SimpleNamespace(snapshot=lambda: {"resident_experts": 7})
+    engine = SimpleNamespace(cache=cache, model=SimpleNamespace(expert_layer_execute=candidate),
+                             _execute_expert=lambda *args: None)
+
+    def run(engine_arg, messages, budget, continuation, clear_decode_cache):
+        assert engine_arg is engine and engine_arg.cache is cache
+        assert isinstance(engine.model.expert_layer_execute, GPUOnlyDispatcher)
+        assert budget == 2 and continuation == [1, 2] and clear_decode_cache
+        if fails:
+            raise RuntimeError("warmup failed")
+        return {"continuation_ids": continuation, "cache_delta": {"hits": 3}, "total_seconds": 1.2}
+
+    monkeypatch.setattr(module, "run_decode", run)
+    if fails:
+        with pytest.raises(RuntimeError, match="warmup failed"):
+            module.seed_cache_gpu(engine, 2, [1, 2])
+    else:
+        warmup = module.seed_cache_gpu(engine, 2, [1, 2])
+        assert warmup["resident_experts_after_seed"] == 7 and warmup["forced_mode"] == "gpu_only"
+    assert engine.model.expert_layer_execute is candidate

@@ -31,6 +31,7 @@ from layerferry.config import load_config
 from layerferry.memory.expert_cache import ExpertCache
 from layerferry.models.olmoe import KVState
 from layerferry.runtime.runner import Engine
+from layerferry.runtime.expert_dispatcher import GPUOnlyDispatcher
 
 DEFAULT_MESSAGES = [{"role": "system", "content": "You are a helpful assistant."},
                     {"role": "user", "content": "What is the capital of France? Answer briefly."}]
@@ -141,9 +142,16 @@ def summarize_samples(samples: list[dict]) -> dict:
     return result
 
 
+def describe_cache_regime(clear_decode_cache: bool) -> str:
+    if clear_decode_cache:
+        return "clear before prefill and again before decode; decode starts cold and later tokens can warm cache"
+    return "preserve entry cache and post-prefill cache at decode start; retained experts may not cover routed experts"
+
+
 def run_decode(engine: Engine, messages: list[dict], output_tokens: int,
-               continuation_ids: list[int] | None = None, expected_prompt_tokens: int | None = 35) -> dict:
-    """One cold-at-decode-start run. Later decode tokens can warm the cache."""
+               continuation_ids: list[int] | None = None, expected_prompt_tokens: int | None = 35,
+               clear_decode_cache: bool = True) -> dict:
+    """A fixed workload with an explicitly measured decode-start cache regime."""
     if output_tokens < 2 or (continuation_ids is not None and len(continuation_ids) != output_tokens):
         raise ValueError("Decode needs at least two output tokens and a matching continuation")
     prompt = engine._prompt_tokens(messages)
@@ -151,7 +159,9 @@ def run_decode(engine: Engine, messages: list[dict], output_tokens: int,
         raise ValueError(f"Expected {expected_prompt_tokens} prompt tokens, got {len(prompt)}")
     if len(prompt) + output_tokens > engine.config.runtime.max_context:
         raise ValueError("Benchmark exceeds configured context")
-    engine.cache.clear()
+    resident_at_entry = engine.cache.snapshot()["resident_experts"]
+    if clear_decode_cache:
+        engine.cache.clear()
     before_cache = engine.cache.snapshot()
     before_hybrid = engine.dispatcher.snapshot() if hasattr(engine.dispatcher, "snapshot") else {}
     kv = KVState.empty(engine.store.manifest.n_layers)
@@ -165,8 +175,11 @@ def run_decode(engine: Engine, messages: list[dict], output_tokens: int,
                 logits = engine.model.forward(prompt[start:start + chunk], kv, "prefill")
             torch.cuda.synchronize(engine.device)
             prefill_seconds = time.perf_counter() - started
-            engine.cache.clear()
-            # This reset is outside decode timing; it does not erase existing allocations.
+            resident_after_prefill = engine.cache.snapshot()["resident_experts"]
+            if clear_decode_cache:
+                engine.cache.clear()
+            resident_at_decode_start = engine.cache.snapshot()["resident_experts"]
+            # A requested reset is outside decode timing and preserves existing allocations.
             torch.cuda.synchronize(engine.device)
             decode_started = time.perf_counter()
             for index in range(output_tokens):
@@ -191,7 +204,11 @@ def run_decode(engine: Engine, messages: list[dict], output_tokens: int,
             "cache_delta": numeric_delta(before_cache, engine.cache.snapshot()),
             "hybrid_delta": numeric_delta(before_hybrid, after_hybrid),
             "hybrid_snapshot": after_hybrid,
-            "cache_regime": "cold at decode start; later tokens warm the same cache",
+            "cache_regime": describe_cache_regime(clear_decode_cache),
+            "clear_decode_cache": clear_decode_cache,
+            "resident_experts_at_request_entry": resident_at_entry,
+            "resident_experts_after_prefill": resident_after_prefill,
+            "resident_experts_at_decode_start": resident_at_decode_start,
             "workload": "fixed token budget, EOS ignored, teacher forced continuation after baseline"}
     finally:
         drain = getattr(engine.dispatcher, "drain", None)
@@ -200,6 +217,26 @@ def run_decode(engine: Engine, messages: list[dict], output_tokens: int,
         torch.cuda.synchronize(engine.device)
         kv.keys.clear()
         kv.values.clear()
+
+
+def seed_cache_gpu(engine: Engine, output_tokens: int, continuation_ids: list[int] | None = None) -> dict:
+    """Seed this exact cache using a separate GPU-only fixed-token warmup.
+
+    The candidate dispatcher/backend stay alive and are restored even on error.
+    This is an experimental cache state, not the normal cold startup of CPU f=1.
+    """
+    original_hook = engine.model.expert_layer_execute
+    engine.model.expert_layer_execute = GPUOnlyDispatcher(engine._execute_expert)
+    try:
+        sample = run_decode(engine, DEFAULT_MESSAGES, output_tokens, continuation_ids,
+                            clear_decode_cache=True)
+        return {"continuation_ids": sample["continuation_ids"],
+                "resident_experts_after_seed": engine.cache.snapshot()["resident_experts"],
+                "cache_delta": sample["cache_delta"], "total_seconds": sample["total_seconds"],
+                "source": "Separate same-prompt same-token GPU-only warmup; excluded from performance timing",
+                "forced_mode": "gpu_only"}
+    finally:
+        engine.model.expert_layer_execute = original_hook
 
 
 def merge_intervals(intervals: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -278,9 +315,11 @@ def analyze_device_trace(trace: dict, cpu_spans: list[dict], anchors: list[dict]
     return report
 
 
-def collect_device_trace(engine: Engine, continuation: list[int], path: Path) -> dict:
+def collect_device_trace(engine: Engine, continuation: list[int], path: Path,
+                         clear_decode_cache: bool = True, seeded: bool = False) -> dict:
     if engine.cpu_backend is None:
         raise ValueError("Device trace requires a hybrid CPU profile")
+    warmup = seed_cache_gpu(engine, len(continuation), continuation) if seeded else None
     spans, anchors = [], []
     lock = Lock()
     original = engine.cpu_backend.execute
@@ -307,14 +346,18 @@ def collect_device_trace(engine: Engine, continuation: list[int], path: Path) ->
         with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU,
                                                torch.profiler.ProfilerActivity.CUDA]) as profiler:
             anchor("layerferry.clock_anchor.before")
-            run_decode(engine, DEFAULT_MESSAGES, len(continuation), continuation)
+            trace_sample = run_decode(engine, DEFAULT_MESSAGES, len(continuation), continuation,
+                                      clear_decode_cache=clear_decode_cache)
             anchor("layerferry.clock_anchor.after")
         path.parent.mkdir(parents=True, exist_ok=True)
         profiler.export_chrome_trace(str(path))
         trace = json.loads(path.read_text(encoding="utf-8"))
         report = analyze_device_trace(trace, spans, anchors)
         path.write_text(json.dumps(trace), encoding="utf-8")
-        return {**report, "trace_path": str(path), "performance_sample": False}
+        return {**report, "trace_path": str(path), "performance_sample": False,
+                "clear_decode_cache": clear_decode_cache, "cache_regime": trace_sample["cache_regime"],
+                "resident_experts_at_decode_start": trace_sample["resident_experts_at_decode_start"],
+                "seeded_gpu_warmup": warmup}
     finally:
         engine.cpu_backend.execute = original
 
@@ -336,26 +379,33 @@ def main(argv=None) -> int:
     parser.add_argument("--decode-tokens", type=int, default=16)
     parser.add_argument("--output", type=Path, default=ROOT / "reports/hybrid-decode.json")
     parser.add_argument("--device-trace", type=Path)
+    parser.add_argument("--decode-cache", choices=["clear", "prefill", "seeded"], default="clear",
+                        help="clear resets cache; prefill retains state; seeded uses separate GPU-only warmup outside timing")
     args = parser.parse_args(argv)
     if args.repetitions < 1 or not 2 <= args.decode_tokens <= 128:
         parser.error("Repetitions must be positive and decode tokens between 2 and 128")
     profiles = resolve_profiles(args.profiles)
+    clear_decode_cache = args.decode_cache == "clear"
     config = load_config(args.config)
     # Keep Torch intra-op settings fixed for GPU and every native worker profile.
     config.expert_execution.mode, config.expert_execution.overlap = "gpu_only", False
     engine = Engine(config)
     report = {"completed": False, "workload": "raw model.forward, fixed teacher-forced IDs, EOS ignored",
-        "cache_regime": "clear before each prefill and again before decode; later decode tokens can warm cache",
+        "cache_regime": describe_cache_regime(clear_decode_cache), "decode_cache": args.decode_cache,
         "messages": DEFAULT_MESSAGES, "requested_repetitions": args.repetitions,
         "requested_output_tokens": args.decode_tokens, "profiles": [],
         "timing_note": "CUDA event transfers can contain stream submission gaps; do not infer PCIe bandwidth"}
+    if args.decode_cache == "seeded":
+        report["cache_regime"] = "Separate GPU-only same-prompt same-token warmup before every sample; retained through candidate prefill"
+        report["seeded_scope"] = "Experimental cached state; not normal cold CPU f=1 startup or a claim that every route is hot"
     continuation = None
     try:
         engine.load()
         report["environment"] = environment(engine)
-        if profiles[0].name != "gpu":
+        if profiles[0].name != "gpu" and args.decode_cache != "seeded":
             activate_profile(engine, PROFILES["gpu"])
-            calibration = run_decode(engine, DEFAULT_MESSAGES, args.decode_tokens)
+            calibration = run_decode(engine, DEFAULT_MESSAGES, args.decode_tokens,
+                                     clear_decode_cache=clear_decode_cache)
             continuation = calibration["continuation_ids"]
             report["baseline_calibration"] = calibration
         rows = {profile.name: {"profile": profile.name, "samples": []} for profile in profiles}
@@ -370,7 +420,17 @@ def main(argv=None) -> int:
                 row = rows[profile.name]
                 if "requested" not in row:
                     row.update(details)
-                sample = run_decode(engine, DEFAULT_MESSAGES, args.decode_tokens, continuation)
+                warmup = None
+                if args.decode_cache == "seeded":
+                    warmup = seed_cache_gpu(engine, args.decode_tokens, continuation)
+                    continuation = continuation or warmup["continuation_ids"]
+                    print(json.dumps({"profile": profile.name, "round": round_index + 1,
+                                      "warmup_resident_experts": warmup["resident_experts_after_seed"]}), flush=True)
+                sample = run_decode(engine, DEFAULT_MESSAGES, args.decode_tokens, continuation,
+                                    clear_decode_cache=clear_decode_cache)
+                if warmup is not None:
+                    sample["seeded_gpu_warmup"] = warmup
+                    sample["cache_regime"] = "Separate GPU-only seeded cache retained through candidate prefill; not all routed experts guaranteed hot"
                 continuation = continuation or sample["continuation_ids"]
                 sample.update(round=round_index + 1, order=order_index + 1, profile_settings=details)
                 row["samples"].append(sample)
@@ -384,7 +444,8 @@ def main(argv=None) -> int:
             if profile is None:
                 raise ValueError("Device trace needs a selected overlapping hybrid profile")
             activate_profile(engine, profile)
-            report["device_trace"] = {"profile": profile.name, **collect_device_trace(engine, continuation, args.device_trace)}
+            report["device_trace"] = {"profile": profile.name, **collect_device_trace(engine, continuation, args.device_trace,
+                clear_decode_cache=clear_decode_cache, seeded=args.decode_cache == "seeded")}
         report["completed"] = True
         write_report(args.output, report)
         return 0
