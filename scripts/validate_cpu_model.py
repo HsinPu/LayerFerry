@@ -59,6 +59,13 @@ def compare_logits(reference: torch.Tensor, candidate: torch.Tensor, targets: li
         "max_abs_logit_difference": (reference.double() - candidate.double()).abs().max().item()}
 
 
+def compare_decode_logits(reference: torch.Tensor, candidate: torch.Tensor, targets: list[int]) -> dict:
+    """Position zero is a shared GPU prefill result and cannot inflate CPU gates."""
+    if len(targets) < 2:
+        raise ValueError("Quality gates require at least one CPU-affected decode position")
+    return compare_logits(reference[1:], candidate[1:], targets[1:])
+
+
 def compare_routes(reference: list[dict[int, torch.Tensor]], candidate: list[dict[int, torch.Tensor]]) -> dict:
     if len(reference) != len(candidate):
         raise ValueError("Routing traces have different position counts")
@@ -147,8 +154,8 @@ def main(argv=None) -> int:
     parser.add_argument("--cases", nargs="+", choices=[case["name"] for case in CASES], default=[case["name"] for case in CASES])
     parser.add_argument("--output", type=Path, default=ROOT / "reports/cpu-model-quality.json")
     args = parser.parse_args(argv)
-    if not 1 <= args.positions <= 32:
-        parser.error("Positions must be between 1 and 32")
+    if not 2 <= args.positions <= 32:
+        parser.error("Positions must be between 2 and 32 to include CPU-affected decode logits")
     profiles = resolve_profiles(args.profiles)
     if any(profile.mode != "hybrid" for profile in profiles):
         parser.error("Quality candidates must be hybrid profiles; GPU baseline is automatic")
@@ -160,7 +167,9 @@ def main(argv=None) -> int:
     engine = Engine(config)
     report = {"completed": False, "passed": False, "predeclared_gates": GATES,
         "scope": "Small teacher-forced numerical comparison against GPU FP16; not broad accuracy or ground-truth correctness",
-        "positions_per_case": args.positions, "cases": selected, "profiles": [],
+        "positions_per_case": args.positions, "compared_decode_positions_per_case": args.positions - 1,
+        "gate_scope": "Shared GPU prefill position zero excluded; only subsequent CPU-affected decode positions count",
+        "cases": selected, "profiles": [],
         "cache_regime": "cold at decode start of each case; later positions can warm cache",
         "eos_policy": "Fixed position count; EOS does not stop numerical comparison"}
     references = {}
@@ -184,9 +193,9 @@ def main(argv=None) -> int:
                 value = collect_case(engine, case, args.positions, reference["target_ids"])
                 if value["input_ids"] != reference["input_ids"]:
                     raise RuntimeError("Candidate and baseline prompts differ")
-                metrics = compare_logits(reference["logits"], value["logits"], reference["target_ids"])
+                metrics = compare_decode_logits(reference["logits"], value["logits"], reference["target_ids"])
                 result = {"case": case["name"], **metrics,
-                    "route_drift": compare_routes(reference["routes"], value["routes"]), "hybrid_delta": value["hybrid_delta"]}
+                    "route_drift": compare_routes(reference["routes"][1:], value["routes"][1:]), "hybrid_delta": value["hybrid_delta"]}
                 row["cases"].append(result)
                 row["quality"] = aggregate_quality(row["cases"])
                 write_report(args.output, report)

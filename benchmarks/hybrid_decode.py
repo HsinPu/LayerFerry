@@ -66,6 +66,13 @@ def resolve_profiles(names: list[str]) -> list[Profile]:
     return [PROFILES[name] for name in names]
 
 
+def round_profile_order(profiles: list[Profile], round_index: int) -> list[Profile]:
+    """Alternate forward/reverse rounds to expose temperature/order drift."""
+    if round_index < 0:
+        raise ValueError("Round index must be nonnegative")
+    return list(profiles) if round_index % 2 == 0 else list(reversed(profiles))
+
+
 def write_report(path: Path, report: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8")
@@ -317,7 +324,8 @@ def environment(engine: Engine) -> dict:
     return {"python": sys.version, "platform": platform.platform(), "torch": torch.__version__,
             "cuda_runtime": torch.version.cuda, "gpu": properties.name,
             "gpu_total_memory_bytes": properties.total_memory, "cpu_capability": torch.backends.cpu.get_cpu_capability(),
-            "global_torch_threads": torch.get_num_threads(), "source": engine.about()["model"]}
+            "global_torch_threads": torch.get_num_threads(), "source": engine.about()["model"],
+            "cpu_topology": copy.deepcopy(getattr(engine, "cpu_topology", {"status": "unknown"}))}
 
 
 def main(argv=None) -> int:
@@ -350,17 +358,25 @@ def main(argv=None) -> int:
             calibration = run_decode(engine, DEFAULT_MESSAGES, args.decode_tokens)
             continuation = calibration["continuation_ids"]
             report["baseline_calibration"] = calibration
-        for profile in profiles:
-            details = activate_profile(engine, profile)
-            row = {"profile": profile.name, **details, "samples": []}
-            report["profiles"].append(row)
-            for repetition in range(args.repetitions):
+        rows = {profile.name: {"profile": profile.name, "samples": []} for profile in profiles}
+        report["profiles"] = [rows[profile.name] for profile in profiles]
+        report["round_orders"] = []
+        report["ordering_policy"] = "Interleaved profiles per round; forward order then reverse order, repeated"
+        for round_index in range(args.repetitions):
+            ordering = round_profile_order(profiles, round_index)
+            report["round_orders"].append([profile.name for profile in ordering])
+            for order_index, profile in enumerate(ordering):
+                details = activate_profile(engine, profile)
+                row = rows[profile.name]
+                if "requested" not in row:
+                    row.update(details)
                 sample = run_decode(engine, DEFAULT_MESSAGES, args.decode_tokens, continuation)
                 continuation = continuation or sample["continuation_ids"]
+                sample.update(round=round_index + 1, order=order_index + 1, profile_settings=details)
                 row["samples"].append(sample)
                 row["summary"] = summarize_samples(row["samples"])
                 write_report(args.output, report)
-                print(json.dumps({"profile": profile.name, "repetition": repetition + 1,
+                print(json.dumps({"profile": profile.name, "round": round_index + 1, "order": order_index + 1,
                                   "decode_tokens_per_second": sample["decode_tokens_per_second"]}), flush=True)
         report["continuation_ids"] = continuation
         if args.device_trace:

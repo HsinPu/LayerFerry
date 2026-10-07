@@ -145,3 +145,36 @@ def test_route_set_drift_distinguishes_membership_from_topk_order():
     assert result["mean_expert_membership_change_fraction"] == 0.25
     with pytest.raises(ValueError, match="layers"):
         compare_routes(reference, [{0: torch.tensor([0, 1])}])
+
+
+def test_rounds_interleave_all_profiles_and_reverse_order():
+    from benchmarks.hybrid_decode import round_profile_order
+    profiles = resolve_profiles(["gpu", "native8-sync", "native8-overlap"])
+    assert [item.name for item in round_profile_order(profiles, 0)] == ["gpu", "native8-sync", "native8-overlap"]
+    assert [item.name for item in round_profile_order(profiles, 1)] == ["native8-overlap", "native8-sync", "gpu"]
+    assert round_profile_order(profiles, 2) == profiles
+    assert round_profile_order(profiles, 0) is not profiles
+
+
+def test_cpu_quality_gate_excludes_shared_prefill_that_would_inflate_agreement():
+    from scripts.validate_cpu_model import compare_decode_logits
+    reference = torch.tensor([[0., 1e-6]] * 20)
+    candidate = reference.clone()
+    candidate[-1] = torch.tensor([1e-6, 0.])
+    targets = [1] * 20
+    assert aggregate_quality([compare_logits(reference, candidate, targets)])["passed"]
+    affected = compare_decode_logits(reference, candidate, targets)
+    assert affected["positions"] == 19
+    assert affected["top1_agreement"] == pytest.approx(18 / 19)
+    assert not aggregate_quality([affected])["passed"]
+    with pytest.raises(ValueError, match="decode position"):
+        compare_decode_logits(reference[:1], candidate[:1], [1])
+
+
+def test_environment_includes_observed_cpu_topology(monkeypatch):
+    from benchmarks.hybrid_decode import environment
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: SimpleNamespace(name="fixture", total_memory=123))
+    topology = {"status": "observed", "groups": [{"group": 0, "logical_processors": 36}]}
+    engine = SimpleNamespace(device="cpu", cpu_topology=topology, about=lambda: {"model": {"sha256": "fixture"}})
+    report = environment(engine)
+    assert report["cpu_topology"] == topology and report["cpu_topology"] is not topology
