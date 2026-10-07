@@ -16,15 +16,29 @@ export function generationReducer(state: Generation, action: GenerationAction): 
   }
 }
 export const phaseLabel: Record<Phase, string> = { idle: '就緒', requesting: '送出中', queued: '排隊中', prefill: '預填充中', decode: '生成中', completed: '已完成', stopped: '已停止', error: '發生錯誤' };
-export function requestMessages(messages: { role: string; content: string; phase?: Phase }[]) {
+export function requestMessages(messages: { role: string; content: string; phase?: Phase; requestId?: string; contextExcluded?: boolean }[]) {
   const history: { role: string; content: string }[] = [];
-  for (const message of messages) {
+  let skipReply = false;
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index];
+    if (message.role === 'user') {
+      const reply = messages[index + 1];
+      // Old saved chats lack the explicit flag: pre-header errors never had a request ID.
+      const rejected = message.contextExcluded === undefined && reply?.role === 'assistant' && reply.phase === 'error' && !reply.requestId;
+      skipReply = message.contextExcluded === true || rejected;
+      if (skipReply) continue;
+    } else if (skipReply) { continue; }
     if (!message.content.trim() || (message.role === 'assistant' && message.phase === 'error')) continue;
     const previous = history[history.length - 1];
     if (previous?.role === message.role) previous.content += `\n\n${message.content}`;
     else history.push({ role: message.role, content: message.content });
   }
   return history;
+}
+export function draftMessages(messages: Parameters<typeof requestMessages>[0], text: string) {
+  if (text.trim()) return requestMessages([...messages, { role: 'user', content: text }]);
+  const history = requestMessages(messages);
+  return history.at(-1)?.role === 'user' ? history : [...history, { role: 'user', content: '' }];
 }
 export function validateSampling(value: { temperature: number; top_p: number; top_k: number; max_tokens: number; seed: number | null }): string | null {
   if (!Number.isFinite(value.temperature) || value.temperature < 0 || value.temperature > 2) return 'Temperature 必須介於 0 與 2';

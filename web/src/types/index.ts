@@ -7,6 +7,7 @@ export interface Message {
   id: string; role: 'user' | 'assistant'; content: string; created: number;
   usage?: Usage; phase?: Phase; requestId?: string; finishReason?: string; durationSeconds?: number;
   decodeTokensPerSecond?: number | null;
+  contextExcluded?: boolean; error?: string;
 }
 export interface Conversation { id: string; title: string; created: number; updated: number; messages: Message[] }
 export interface Preferences { sampling: Sampling; theme: 'light' | 'dark'; selectedId: string | null }
@@ -96,3 +97,9 @@ export interface About {
   cpu_topology?: CPUTopology | null;
 }
 export interface MonitorSnapshot { status: EngineStatus | null; metrics: Metrics | null; requests: RequestSummary[]; about: About | null; error: string | null; lastUpdated: number | null; samples: Metrics[] }
+
+export interface TokenBudget {
+  model: string; tokenizer: string; prompt_tokens: number; max_tokens: number;
+  max_context: number; total_tokens: number; remaining_tokens: number;
+  excess_tokens: number; fits: boolean;
+}

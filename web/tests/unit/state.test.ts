@@ -22,10 +22,10 @@ describe('generation state', () => {
     expect(generationReducer(error, { type: 'start' })).toEqual({ phase: 'requesting', requestId: null, error: null });
   });
   it('omits blank and failed assistant messages from API history', () => {
-    expect(requestMessages([{ role: 'user', content: 'hello' }, { role: 'assistant', content: ' ', phase: 'stopped' }, { role: 'assistant', content: 'partial', phase: 'error' }])).toEqual([{ role: 'user', content: 'hello' }]);
+    expect(requestMessages([{ role: 'user', content: 'hello' }, { role: 'assistant', content: ' ', phase: 'stopped' }, { role: 'assistant', content: 'partial', phase: 'error', requestId: 'accepted' }])).toEqual([{ role: 'user', content: 'hello' }]);
   });
   it('merges consecutive user turns after a failed request without inventing an answer', () => {
-    expect(requestMessages([{ role: 'user', content: 'first' }, { role: 'assistant', content: 'partial', phase: 'error' }, { role: 'user', content: 'second' }])).toEqual([{ role: 'user', content: 'first\n\nsecond' }]);
+    expect(requestMessages([{ role: 'user', content: 'first' }, { role: 'assistant', content: 'partial', phase: 'error', requestId: 'accepted' }, { role: 'user', content: 'second' }])).toEqual([{ role: 'user', content: 'first\n\nsecond' }]);
   });
 });
 describe('validation and telemetry', () => {

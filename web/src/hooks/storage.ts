@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Conversation, Message, Preferences, Sampling } from '../types';
 import { isGenerating } from './generation';
+import { backupJson, parseBackup, withoutTurn } from './conversations';
 
 export const defaultSampling: Sampling = { temperature: 0.6, top_p: 0.95, top_k: 20, max_tokens: 256, seed: null };
 export function newConversation(): Conversation {
@@ -32,13 +33,14 @@ async function loadSaved(): Promise<{ conversations: Conversation[]; preferences
     });
   } finally { db.close(); }
 }
-async function persist(conversations: Conversation[], preferences: Preferences): Promise<void> {
+async function persist(conversations: Conversation[], preferences: Preferences, deletedIds: string[]): Promise<void> {
   const db = await openDatabase();
   try {
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction(['conversations', 'preferences'], 'readwrite');
       const store = transaction.objectStore('conversations');
       conversations.forEach(chat => store.put(chat));
+      deletedIds.forEach(id => store.delete(id));
       transaction.objectStore('preferences').put(preferences, 'current');
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
@@ -50,6 +52,8 @@ export function useConversations() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [preferences, setPreferences] = useState<Preferences>({ sampling: defaultSampling, theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', selectedId: null });
   const [ready, setReady] = useState(false);
+  const deletedIds = useRef(new Set<string>());
+  const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const [storageError, setStorageError] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
@@ -70,7 +74,12 @@ export function useConversations() {
   }, []);
   useEffect(() => {
     if (!ready) return;
-    const timer = setTimeout(() => { persist(conversations, preferences).catch(() => setStorageError('本機保存失敗，請匯出對話備份。')); }, 150);
+    const timer = setTimeout(() => {
+      const removed = [...deletedIds.current];
+      saveQueue.current = saveQueue.current.catch(() => undefined)
+        .then(() => persist(conversations, preferences, removed))
+        .catch(() => setStorageError('本機保存失敗，請匯出對話備份。'));
+    }, 150);
     return () => clearTimeout(timer);
   }, [conversations, preferences, ready]);
   useEffect(() => { document.documentElement.dataset.theme = preferences.theme; }, [preferences.theme]);
@@ -82,11 +91,39 @@ export function useConversations() {
   };
   const append = (id: string, messages: Message[]) => update(id, chat => ({ ...chat, title: chat.messages.length ? chat.title : messages[0].content.split('\n')[0].slice(0, 32) || '文字附件', messages: [...chat.messages, ...messages] }));
   const patchMessage = useCallback((conversationId: string, messageId: string, patch: Partial<Message> | ((message: Message) => Partial<Message>)) => update(conversationId, chat => ({ ...chat, messages: chat.messages.map(message => message.id === messageId ? { ...message, ...(typeof patch === 'function' ? patch(message) : patch) } : message) })), [update]);
-  return { conversations, preferences, setPreferences, selected: conversations.find(chat => chat.id === preferences.selectedId), ready, storageError, add, append, patchMessage };
+  const replaceMessages = (id: string, messages: Message[]) => update(id, chat => ({ ...chat, messages }));
+  const rename = (id: string, title: string) => {
+    const trimmed = title.trim();
+    if (!trimmed || trimmed.length > 120) throw new Error('對話名稱須為 1 至 120 個字元');
+    update(id, chat => ({ ...chat, title: trimmed }));
+  };
+  const remove = (id: string) => {
+    const remaining = conversations.filter(chat => chat.id !== id);
+    if (remaining.length === conversations.length) return;
+    deletedIds.current.add(id);
+    if (!remaining.length) remaining.push(newConversation());
+    setConversations(remaining);
+    setPreferences(current => ({ ...current, selectedId: current.selectedId === id ? remaining[0].id : current.selectedId }));
+  };
+  const removeTurn = (id: string, userId: string) => update(id, chat => ({ ...chat, messages: withoutTurn(chat, userId) }));
+  const importJson = (text: string) => {
+    const imported = parseBackup(text);
+    setConversations(current => [...imported, ...current]);
+    setPreferences(current => ({ ...current, selectedId: imported[0].id }));
+    return imported.length;
+  };
+  return { conversations, preferences, setPreferences, selected: conversations.find(chat => chat.id === preferences.selectedId), ready, storageError,
+    add, append, patchMessage, replaceMessages, rename, remove, removeTurn, importJson };
 }
 export function exportMarkdown(chat: Conversation) {
   const text = `# ${chat.title}\n\n` + chat.messages.map(message => `## ${message.role === 'user' ? '使用者' : 'LayerFerry'}\n\n${message.content}\n${message.phase === 'stopped' || message.phase === 'error' ? '\n> 回答未完成\n' : ''}`).join('\n');
   const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
   const link = document.createElement('a'); link.href = url; link.download = `LayerFerry-${chat.id.slice(0, 8)}.md`; link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function exportJson(chats: Conversation[]) {
+  const url = URL.createObjectURL(new Blob([backupJson(chats)], { type: 'application/json;charset=utf-8' }));
+  const link = document.createElement('a'); link.href = url; link.download = `LayerFerry-backup-${new Date().toISOString().slice(0, 10)}.json`; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
