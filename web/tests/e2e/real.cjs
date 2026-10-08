@@ -44,6 +44,14 @@ async function until(check, timeout = 120000) {
   await until(async () => (await page.getByLabel('Context 預算', { exact: true }).innerText()).includes('預留輸出 8'));
   report.preview = preview;
   report.checks.push({ name: 'actual_tokenizer_budget_display', passed: true });
+  const navigation = page.getByRole('navigation', { name: '主要導覽' });
+  for (const tab of ['監控', '關於']) {
+    await navigation.getByRole('button', { name: tab, exact: true }).click();
+    await navigation.getByRole('button', { name: '聊天', exact: true }).click();
+    assert.equal(await page.getByRole('textbox', { name: '輸入訊息', exact: true }).inputValue(), prompt);
+  }
+  await until(async () => (await page.getByLabel('Context 預算', { exact: true }).innerText()).includes('預留輸出 8'));
+  report.checks.push({ name: 'real_chat_draft_survives_monitor_and_about', passed: true });
   const responsePromise = page.waitForResponse(response => response.url().endsWith('/v1/chat/completions') && response.status() === 200);
   await page.getByRole('button', { name: '送出訊息', exact: true }).click();
   const response = await responsePromise;

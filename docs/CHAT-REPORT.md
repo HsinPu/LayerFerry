@@ -1,6 +1,6 @@
 # LayerFerry 0.2.0 聊天功能交付報告
 
-本頁保留 0.2.0 的交付紀錄。0.2.1 已修正後續審查重現的三項資料可靠性問題，現行行為與新驗證見 [CHAT-FIXES-0.2.1.md](CHAT-FIXES-0.2.1.md)。
+本頁保留 0.2.0 的交付紀錄。0.2.1 已修正三項資料可靠性問題；0.2.2 再完成 SSE 首事件與草稿導覽修正，現行行為與驗證見 [CHAT-FIXES-0.2.2.md](CHAT-FIXES-0.2.2.md)。
 
 2026-10-08，Asia/Taipei。專案：`C:\Users\win10\Desktop\LayerFerry`。本輪完成 Context 管理、失敗對話恢復、對話管理與自動回歸。CPU/GPU 計算模組和 configs 與原版本一致，沒有做速度優化。
 

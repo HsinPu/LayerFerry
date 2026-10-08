@@ -17,6 +17,7 @@ author: "Codex"
 - 對話區支援逐步串流、Markdown／程式碼、複製回答、生成 token 數與速度。
 - 支援新對話、瀏覽器本機對話保存／切換、Markdown 匯出；每個請求仍傳完整 messages，不假定後端已有 prefix cache。
 - 文字輸入支援 Enter 送出、Shift+Enter 換行、送出／停止、排隊／預填充／生成／錯誤狀態；串流中不誤觸重複送出。
+- 0.2.2：文字草稿、附件、讀檔狀態及輸入錯誤按對話 ID 保留在目前分頁。切換 Chat／Monitor／About 或其他對話不丟失草稿；送出前檢查失敗會恢復到原對話。刪除對話清除該草稿，已刪除對話的延遲讀檔結果不再套用。未送出的草稿不包含於 IndexedDB／JSON 備份，重新整理會清除。
 - Sampling 面板包含 temperature、top_p、top_k、輸出 token 上限、seed。候選產品預設為 0.6／0.95／20、輸出上限 256，並非 OLMoE 作者推薦設定。
 - Thinking 控制和可收合思考區依模型能力啟用；OLMoE 階段顯示未支援，不能把等待時間當作模型思考內容。
 - 文字附件在瀏覽器讀取為文字，再加入 messages；初始限制 1 MiB，超過 context 顯示錯誤。這不等於 OpenAI Files 或圖片 API。
@@ -117,6 +118,8 @@ web/tests/e2e/    網頁端到端測試
 ### SSE 串流
 
 Content-Type 為 text/event-stream，事件使用 `data: <JSON>` 和空白行分隔。所有 chunk 使用相同 id／model／created，object=chat.completion.chunk。先送 assistant role，再送 delta.content，結束 chunk 的 finish_reason 為 stop 或 length；請求 include_usage 時，附 choices=[] 的 usage chunk，最後 `data: [DONE]`。
+
+0.2.2 網頁按本引擎的文字 n=1 契約驗證事件：非 usage chunk 僅一個 index=0 choice，首事件必須是 assistant role，delta 僅接受 role／content（content 可為 null），finish_reason 僅 stop／length。有效首事件受理後才提交編輯／重試的歷史替換；usage-only 不能受理新請求，usage 只能在 finish 之後出現一次。結束後再送 content 或重複 usage 會拒絕。有效首事件後的中斷仍保留新的部分回答與未完成標記。
 
 客戶端須可以使用官方 SDK 解析 delta.content 和 usage，不能混入自定義 Monitor 事件或其他 JSON 形狀。stream=true 的非 usage chunk 可將 usage 留空；未正常完成的中斷，不偽造完整 usage 或 [DONE]。[OpenAI Python SDK 串流型別](https://github.com/openai/openai-python/blob/main/src/openai/types/chat/chat_completion_chunk.py)
 

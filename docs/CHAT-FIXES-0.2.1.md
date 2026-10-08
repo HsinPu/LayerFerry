@@ -1,5 +1,7 @@
 # LayerFerry 0.2.1 聊天可靠性修正報告
 
+本頁保留 0.2.1 的交付紀錄。後續覆審發現的 SSE 首事件與草稿導覽問題已於 0.2.2 修正，現行行為與驗證見 [CHAT-FIXES-0.2.2.md](CHAT-FIXES-0.2.2.md)。
+
 2026-10-08，Asia/Taipei。專案：C:/Users/win10/Desktop/LayerFerry。基準版本：0.2.0／4b801b0。三項修正對應本機審查報告 reports/REVIEW-0.2.0-20261008.md；原始失敗情境已在獨立 Chrome 與固定 HTTP 引擎重現。
 
 ## 已修正
