@@ -1,0 +1,54 @@
+model:
+  id: layerferry-qwen3-30b-a3b
+  source_repo: Qwen/Qwen3-30B-A3B-GGUF
+  local_path: models/Qwen/Qwen3-30B-A3B/quantized/Qwen/Q4_K_M/Qwen3-30B-A3B-Q4_K_M.gguf
+  tokenizer_path: models/Qwen/Qwen3-30B-A3B/quantized/Qwen/Q4_K_M/tokenizer
+  prepared_dir: models/Qwen/Qwen3-30B-A3B/quantized/Qwen/Q4_K_M/prepared
+  expected_sha256: 0d003f6662faee786ed5da3e31b29c978de5ae5d275c8794c606a7f3c01aa8f5
+  revision: e4d4bafdfb96a411a163846265362aceb0b9c63a
+  adapter: qwen3moe
+  weight_format: gguf
+  quantization_label: Q4_K_M
+  compute_dtype: float16
+runtime:
+  device: cuda:0
+  max_context: 2048
+  prefill_chunk_tokens: 128
+  active_requests: 1
+  cpu_threads: 8
+expert_cache:
+  storage: packed
+  capacity_gib: 2.0
+  policy: per_layer_lru
+transfer:
+  pinned_pool_mib: 64
+  async_copy: false
+serving:
+  host: 127.0.0.1
+  port: 8082
+  queue_depth: 4
+  request_history: 200
+  web_dist: web/dist
+sampling:
+  temperature: 0.6
+  top_p: 0.95
+  top_k: 20
+  max_tokens: 256
+  seed: null
+expert_execution:
+  mode: gpu_only
+  hybrid_phases:
+  - decode
+  miss_policy: fixed
+  fixed_cpu_miss_fraction: 0.5
+  overlap: false
+cpu_backend:
+  implementation: reference_fp32
+  native_threads: 8
+  max_inflight_jobs: 1
+  scratch_mib: 64
+  placement: system
+hybrid_buffers:
+  pinned_mib: 16
+  ring_slots: 2
+  gpu_workspace_mib: 64

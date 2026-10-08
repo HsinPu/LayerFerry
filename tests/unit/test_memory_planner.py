@@ -45,3 +45,21 @@ def test_extra_host_pool_budget_is_checked_before_load():
     assert check_host_ram(1024, 2 * 1024**3, extra)["host_ram_budget_bytes"] == 2 * 1024 + 1024**3 + extra
     with pytest.raises(RuntimeError, match="before GGUF copy"):
         check_host_ram(1024, 1024**3 + extra, extra)
+
+
+def test_qwen_kv_budget_uses_128_dim_and_includes_growth_and_logits():
+    from types import SimpleNamespace
+    from layerferry.config import EngineConfig
+    from layerferry.memory.planner import plan_memory
+    config = EngineConfig()
+    manifest = SimpleNamespace(n_embd=2048, n_ff=768, n_layers=48, n_experts_used=8,
+        n_heads=32, n_kv_heads=4, head_dim=128, vocab_size=151936)
+    store = SimpleNamespace(manifest=manifest, tensors={}, experts={0: SimpleNamespace(nbytes=1024)},
+                            expert_nbytes=1024)
+    plan = plan_memory(store, config, 22 * 1024**3, 22 * 1024**3)
+    assert plan["kv_max_bytes"] == 192 * 1024**2
+    assert plan["kv_growth_temporary_bytes"] == 4 * 1024**2
+    assert plan["fp16_expert_workspace_bytes"] == 2048 * 768 * 2 * 3
+    assert plan["logits_temporary_bytes"] == 128 * 151936 * 6
+    with pytest.raises(RuntimeError, match="Insufficient VRAM"):
+        plan_memory(store, config, plan["requested_budget_bytes"] - 1, 22 * 1024**3)

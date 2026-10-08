@@ -18,9 +18,9 @@ from .types import PackedExpert, PackedTensor, QUANT_LAYOUTS, packed_nbytes
 
 class GGUFModelStore:
     def __init__(self, path: str | Path, prepared_dir: str | Path | None = None,
-                 expected_sha256: str | None = None) -> None:
+                 expected_sha256: str | None = None, *, adapter=None) -> None:
         self.path = Path(path).resolve()
-        reader, self.metadata, self.manifest = read_gguf(self.path, expected_sha256)
+        reader, self.metadata, self.manifest = read_gguf(self.path, expected_sha256, adapter=adapter)
         self.tensors: dict[str, PackedTensor] = {}
         self.experts: dict[tuple[int, int], PackedExpert] = {}
         self._dense_cache: dict[str, torch.Tensor] = {}

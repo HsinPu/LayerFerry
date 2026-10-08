@@ -4,6 +4,8 @@
 
 已下載並驗證 OLMoE-1B-7B-0924-Instruct Q4_K_M（4.21 GB），實際載入與生成成功。模型數學、量化、快取、API 和網頁測試記錄見 [實作與測試報告](docs/IMPLEMENTATION.md)。第一版重點是驗證架構；目前 Torch 反量化尚未融合，速度仍有明顯優化空間。
 
+新增 Qwen3-30B-A3B 官方 Q4_K_M 支援：模型專屬 adapter、per-head Q/K norm、128 維 attention head、normalized top-k、GGUF / tokenizer 驗證與容量規劃。完整檔案已驗證並成功生成英文與繁體中文；新模型測試與使用方式見 [Qwen 實作報告](docs/QWEN3-MOE-IMPLEMENTATION.md)。原 OLMoE 設定保留。
+
 0.2.0 新增：實際 tokenizer 的 Context 預算與送出前檢查、失敗輪次恢復、對話改名／刪除、編輯／重試／重新生成、整輪 Context 排除與 JSON 備份還原。功能與驗證見 [聊天功能交付報告](docs/CHAT-REPORT.md)。CPU／GPU 執行與速度設定保留。
 
 0.2.1 修正：持續生成定期保存、錯誤串流保留原回答，以及 501 個以上對話／大型備份的完整還原。一般備份使用 JSON，超過 10 MiB 自動使用單一 JSONL 檔；兩種檔案都可直接匯入。修正與回歸證據見 [聊天可靠性修正報告](docs/CHAT-FIXES-0.2.1.md)。
@@ -19,6 +21,12 @@
 ## 啟動
 
 在此電腦雙擊根目錄 **start_layerferry.bat**。約 34 秒載入完成後，開啟 <http://127.0.0.1:8082/>；頁面包含 Chat、Monitor、About。終端按 Ctrl+C 停止並釋放 GPU。
+
+Qwen 使用 **start_qwen3_moe.bat**；CPU 混合 profile 使用 **start_qwen3_moe_cpu.bat**。兩者同樣使用 8082，擇一啟動。Qwen 預設 context 2048、packed 專家快取 2 GiB、非思考模式。此電腦完整載入約 2–3 分鐘，啟動終端顯示 Model ready 後再開網頁；按 Ctrl+C 卸載。新環境先完成一般 setup，再執行以下固定模型下載：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\download_model.py --model qwen3-30b-a3b-q4km
+```
 
 新環境先安裝 Python 3.12、Node.js 和支援 CUDA 12.4 的 NVIDIA 驅動，再執行 **setup_layerferry.bat**。腳本使用專案內 `.venv`、鎖定依賴、驗證 CUDA、下載固定 revision 模型並建置網頁。自動瀏覽器測試另外需要已安裝 Chrome（或以 LAYERFERRY_BROWSER_CHANNEL 指定已安裝的 Playwright browser）。
 
@@ -43,11 +51,11 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build_cpu_backend.ps1 -InstallCompiler
 ```
 
-Compiler 僅安裝在專案內；服務啟動時不編譯。建置細節見 [native CPU 說明](native/cpu/README.md)，速度、品質、容量與後續限制見 [CPU 測試報告](docs/CPU-REPORT.md)。目前 CPU 混合僅支援 OLMoE 的 B1 Decode；Prefill 維持 GPU，auto／NUMA placement 尚未啟用。
+Compiler 僅安裝在專案內；服務啟動時不編譯。建置細節見 [native CPU 說明](native/cpu/README.md)，速度、品質、容量與後續限制見 [CPU 測試報告](docs/CPU-REPORT.md)。CPU 混合支援 OLMoE 與 Qwen3 MoE 的 B1 Decode；Prefill 維持 GPU，auto／NUMA placement 尚未啟用。Qwen 原生 profile 在 `configs/qwen3-moe-hybrid.yaml`，使用 8 個 native threads、將半數未命中專家組交給 CPU，overlap 預設關閉；效能及數值結果以各模型的實測報告為準。
 
 ## API
 
-OpenAI base URL：`http://127.0.0.1:8082/v1`，model：`layerferry-olmoe`。僅綁定本機，客戶端 API key 可填任意佔位文字。
+OpenAI base URL：`http://127.0.0.1:8082/v1`，model：OLMoE profile 為 `layerferry-olmoe`，Qwen profile 為 `layerferry-qwen3-30b-a3b`；也可讀取 `/v1/models`。僅綁定本機，客戶端 API key 可填任意佔位文字。
 
 ```python
 from openai import OpenAI
@@ -60,13 +68,13 @@ reply = client.chat.completions.create(
 print(reply.choices[0].message.content)
 ```
 
-支援文字 Chat Completions、SSE、usage、stop、seed、temperature／top-p／top-k 和取消。工具、思考、圖片、Responses、MTP、DFlash、多 GPU、Flash-Next 尚未實作。任意 GGUF 不保證可載入；目前 adapter 僅 OLMoE，支持 F32／F16／Q4_K／Q6_K tensors。
+支援文字 Chat Completions、SSE、usage、stop、seed、temperature／top-p／top-k 和取消。工具、思考、圖片、Responses、MTP、DFlash、多 GPU、Flash-Next 尚未實作。任意 GGUF 不保證可載入；目前 adapter 為 `olmoe`、`qwen3moe`，支援 F32／F16／Q4_K／Q6_K tensors。Qwen 此輪明確使用非思考 chat template；不接受 `reasoning_effort`。
 
 ## 目錄
 
 | 位置 | 內容 |
 | --- | --- |
-| `src/layerferry/models` | OLMoE 注意力、路由及專家合併 |
+| `src/layerferry/models` | Adapter registry、OLMoE / Qwen3 MoE 注意力、路由與共用 KV state |
 | `src/layerferry/weights` | GGUF 索引、完整 RAM packed 專家、來源與 tokenizer 驗證 |
 | `src/layerferry/backends`、`native/cpu` | Torch GPU 反量化、有界 FP32 CPU reference、原生量化 CPU expert |
 | `src/layerferry/memory` | 容量計畫、GPU 專家快取、租約及 CUDA events |
@@ -74,7 +82,7 @@ print(reply.choices[0].message.content)
 | `src/layerferry/serving` | FastAPI、OpenAI 相容文字 API、有界單 worker 佇列 |
 | `src/layerferry/observability` | NVML／psutil 硬體與請求指標 |
 | `web` | React／TypeScript Chat、Monitor、About |
-| `models/allenai/OLMoE-1B-7B-0924-Instruct` | 模型、tokenizer、來源 manifest、prepared 索引 |
+| `models/allenai/OLMoE-1B-7B-0924-Instruct`、`models/Qwen/Qwen3-30B-A3B` | 各模型 GGUF、tokenizer、來源 manifest、prepared 索引 |
 | `scripts`、`tests` | 安裝、下載、實際驗證與回歸測試 |
 | `reports` | 本機 JSON 結果與截圖；不加入 Git |
 | `docs` | 架構、模型目錄與 API 規格 |

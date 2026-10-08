@@ -29,7 +29,6 @@ if str(ROOT) not in sys.path:
 import torch
 from layerferry.config import load_config
 from layerferry.memory.expert_cache import ExpertCache
-from layerferry.models.olmoe import KVState
 from layerferry.runtime.runner import Engine
 from layerferry.runtime.expert_dispatcher import GPUOnlyDispatcher
 
@@ -164,7 +163,7 @@ def run_decode(engine: Engine, messages: list[dict], output_tokens: int,
         engine.cache.clear()
     before_cache = engine.cache.snapshot()
     before_hybrid = engine.dispatcher.snapshot() if hasattr(engine.dispatcher, "snapshot") else {}
-    kv = KVState.empty(engine.store.manifest.n_layers)
+    kv = engine.model.create_state()
     actual_ids, predicted_ids = [], []
     started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats(engine.device)
@@ -215,8 +214,7 @@ def run_decode(engine: Engine, messages: list[dict], output_tokens: int,
         if drain:
             drain()
         torch.cuda.synchronize(engine.device)
-        kv.keys.clear()
-        kv.values.clear()
+        kv.clear()
 
 
 def seed_cache_gpu(engine: Engine, output_tokens: int, continuation_ids: list[int] | None = None) -> dict:

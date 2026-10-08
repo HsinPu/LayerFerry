@@ -16,7 +16,7 @@ LayerFerry 的第一版只支援 MoE。目標是把全部專家權重保留在 R
 - 使用者選擇先用小型 MoE 驗證，再支援 Qwen3.8-Flash-Next。
 - 使用者指定第一版支援 GGUF；取代先前以原始 Safetensors／完整 FP16 專家起步的規劃。
 - 專案位置：`C:\Users\win10\Desktop\LayerFerry`。
-- 第一版引擎／網頁已實作，OLMoE GGUF 已下載並實際載入、生成；目前能力與測試證據見 [IMPLEMENTATION.md](IMPLEMENTATION.md)。本文件保留規格與後續擴充目標。
+- 第一版引擎／網頁已實作，OLMoE GGUF 已下載並實際載入、生成；目前能力與測試證據見 [IMPLEMENTATION.md](IMPLEMENTATION.md)。Qwen3 MoE 已新增獨立 adapter，完整載入與支援邊界見 [QWEN3-MOE-IMPLEMENTATION.md](QWEN3-MOE-IMPLEMENTATION.md)。本文件保留規格與後續擴充目標。
 - 正式功能範圍包含 Chat、Monitor、About，以及 OpenAI 相容文字生成 API。
 - 初期採 Python、PyTorch 和 llama.cpp 專案的 `gguf` Python 讀檔套件；單張 NVIDIA GPU、單一運行中的請求。Transformers 的 OLMoE 實作只作模型運算／tokenizer 對照，不負責自動管理專家快取。
 - 第一個支援目標為 OLMoE 的 Q4_K_M GGUF。RAM 和 GPU 專家快取保留量化 block；計算時在有界 GPU 工作區反量化成 FP16，再執行矩陣運算。必要的 FP32 計算遵循模型參考實作。
@@ -58,7 +58,7 @@ LayerFerry 自行控制 RAM／GPU 專家快取與推理流程；llama.cpp 可作
 flowchart TD
     Client[CLI / Web Chat / OpenAI 相容 API] --> Queue[有界請求佇列]
     Queue --> Runner[推理執行器：Prefill / Decode]
-    Runner --> Adapter[OLMoE 模型適配器]
+    Runner --> Adapter[OLMoE / Qwen3 MoE 模型適配器]
     Adapter --> Resident[GPU 常駐：Embedding / Attention / Router / LM Head]
     Resident --> Routes[每層路由結果：專家 ID / 權重 / token 分組]
     Routes --> Dispatcher[專家調度器]
@@ -80,7 +80,9 @@ flowchart TD
 
 | 模組 | 責任 | 不持有的權限 |
 | --- | --- | --- |
-| `models/olmoe.py` | tokenizer／模型設定、層次執行、路由與合併規則 | 不自行決定淘汰策略 |
+| `models/adapters/` | Registry、GGUF schema、tokenizer / template policy、模型工廠與能力 | 不自行決定淘汰策略 |
+| `models/olmoe.py`、`models/qwen3_moe.py` | 架構專屬 attention、router、forward 與 state 建立 | 不處理 HTTP 或快取淘汰 |
+| `models/common.py`、`runtime/expert_merge.py` | 共用 RoPE / RMSNorm / KV 及依路由權重合併 | 不自行重新正規化路由權重 |
 | `weights/gguf_loader.py` | GGUF metadata、tensor types、專家切片與來源 manifest | 不把讀檔能力當作 kernel 支援 |
 | `weights/store.py` | CPU packed 專家權重與索引，來源權重不可變 | 不執行 GPU 計算 |
 | `backends/torch_quant.py` | 支援類型的 GPU 反量化、FP16 工作區與矩陣運算 | 不決定快取淘汰策略 |
@@ -114,7 +116,7 @@ GPU 預算需同時容納：非專家權重 + packed 專家快取 + packed 搬�
 
 ### 3.1.1 功能描述
 
-讀取指定 OLMoE GGUF，建立 RAM 量化專家來源、GPU 常駐非專家權重、有界 packed 快取與反量化工作區，並輸出容量計畫。
+讀取指定 OLMoE 或 Qwen3 MoE GGUF，建立 RAM 量化專家來源、GPU 常駐非專家權重、有界 packed 快取與反量化工作區，並輸出容量計畫。
 
 ### 3.1.2 功能用法
 
@@ -194,7 +196,7 @@ manifest 記錄基礎 model ID、GGUF repo／revision、檔案大小／SHA256、
 
 ### 4.1.2 程式處理邏輯
 
-1. 使用鎖定版本的 `gguf.GGUFReader` 讀取檔案，驗證 magic、version／endian、檔案長度、offset／alignment 與 tensor bounds。第一個目標為 v3 little-endian，`general.architecture=olmoe`。
+1. 使用鎖定版本的 `gguf.GGUFReader` 讀取檔案，驗證 magic、version／endian、檔案長度、offset／alignment 與 tensor bounds。目前接受 v3 little-endian，依 `general.architecture` 選擇已註冊的 `olmoe` / `qwen3moe` schema；設定指定的 adapter 必須一致。
 2. 掃描所有 tensor types，再和後端支援表比對。初始目標涵蓋 `F32`、`F16`、`Q4_K`、`Q6_K`；下載後仍須證明候選檔案的所有類型及必要 metadata 均被支援。其他類型明確拒絕，不重標或默默重新量化。
 3. 依 OLMoE 的實際 tensor 名稱、shape 和 GGML 維度順序建立 gate／up／down 專家索引。原生引擎以三維專家 tensor 存放各投影；切片須驗證專家軸、row block boundaries 和 byte stride，不能假設 Torch shape 或直接按參數數量除四。[OLMoE 原生模型實作](https://github.com/ggml-org/llama.cpp/blob/master/src/models/olmoe.cpp)
 4. 將專家 packed bytes 複製至自有不可變 RAM buffer；不把全部專家反量化成 FP16。非專家權重可逐 tensor 用已驗證反量化轉成 GPU FP16／FP32。載入時量測峰值 RAM，避免重複保留整份 dense state_dict。
@@ -220,7 +222,7 @@ manifest 記錄基礎 model ID、GGUF repo／revision、檔案大小／SHA256、
 
 **Decode 流程：**
 
-1. GPU 執行該層 attention 與 router，取得這一層實際 top-k 及權重。OLMoE checkpoint 的 `norm_topk_prob=false`；不得自行重新正規化。
+1. GPU 執行該層 attention 與 router，取得這一層實際 top-k 及權重。OLMoE checkpoint 的 `norm_topk_prob=false`；Qwen3 MoE adapter 則將 top-k 機率正規化。Dispatcher 僅使用模型提供的權重，不自行修改。
 2. 取得該層量化專家的快取租約；resident 命中可直接取得 packed bytes，pending 則等待已有搬移。
 3. miss 從 CPU 的 packed bytes 複製到 pinned 暫存，再搬到預先配置的 GPU packed slot。最初使用同步路徑驗證，之後啟用專用 copy stream。
 4. 計算 stream 等待 ready event，在有界 GPU 工作區反量化本次專家的投影成 FP16，執行 gate/up/down 與 activation，按原 token 位置及路由權重合併。每次只展開正在計算的一個專家或受限小組，工作區重用須等待計算完成。

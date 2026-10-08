@@ -42,7 +42,9 @@ def main() -> None:
     config.validate()
     if args.command == "inspect":
         from layerferry.weights.store import GGUFModelStore
-        store = GGUFModelStore(config.resolve(config.model.local_path), config.resolve(config.model.prepared_dir), config.model.expected_sha256)
+        from layerferry.models.adapters.registry import get_adapter
+        store = GGUFModelStore(config.resolve(config.model.local_path), config.resolve(config.model.prepared_dir),
+                               config.model.expected_sha256, adapter=get_adapter(config.model.adapter))
         summary = store.inspect()
         summary.pop("tensors", None)
         print(json.dumps(summary, indent=2, ensure_ascii=False))
@@ -68,6 +70,7 @@ def main() -> None:
                 summary = event
         print()
         report = {"config": config.to_dict(), "model": engine.about(), "prompt": messages,
+                  "request_options": {"max_tokens": args.max_tokens, "temperature": args.temperature, "seed": args.seed},
                   "output": text, "result": summary, "cache_total": engine.cache.snapshot()}
         if args.report:
             args.report.parent.mkdir(parents=True, exist_ok=True)

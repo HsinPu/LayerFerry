@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor, CancelledError
 
 import torch
 
-from layerferry.models.olmoe import merge_expert_output
+from layerferry.runtime.expert_merge import merge_expert_output
 from layerferry.runtime.route_plan import LayerRoutes, plan_fixed_routes
 from layerferry.memory.hybrid_buffers import HybridBuffers
 

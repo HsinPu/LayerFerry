@@ -1,7 +1,7 @@
 """Real GGUF fixed-route decode replay: isolate expert arithmetic from route drift.
 
 Run explicitly after the optional native DLL is built. This captures one GPU-only
-forward and replays its exact per-layer input and unnormalized routing weights.
+forward and replays its exact per-layer input and model-provided routing weights.
 It is a numerical integration gate, not a model quality or throughput benchmark.
 """
 from __future__ import annotations
@@ -26,7 +26,6 @@ import torch.nn.functional as F
 from layerferry.backends.cpu_reference import CPUReferenceBackend
 from layerferry.config import load_config
 from layerferry.memory.expert_cache import ExpertCache
-from layerferry.models.olmoe import KVState
 from layerferry.runtime.expert_dispatcher import GPUOnlyDispatcher, HybridExpertDispatcher
 from layerferry.runtime.route_plan import LayerRoutes
 from layerferry.runtime.runner import Engine
@@ -83,19 +82,20 @@ def compare_outputs(reference: torch.Tensor, candidate: torch.Tensor) -> dict:
             "relative_l2": relative, "reference_l2": denominator, "difference_l2": delta}
 
 
-def aggregate_layers(rows: list[dict]) -> dict:
-    expected = set(range(GATES["require_all_layers"]))
+def aggregate_layers(rows: list[dict], gates: dict | None = None) -> dict:
+    gates = GATES if gates is None else gates
+    expected = set(range(gates["require_all_layers"]))
     observed = [row["layer"] for row in rows]
     checks = {"all_layers": len(observed) == len(expected) and set(observed) == expected,
               "finite": bool(rows) and all(all(metric.get("finite") for metric in row["comparisons"].values()) for row in rows),
               "shape": bool(rows) and all(all(metric.get("shape_equal") for metric in row["comparisons"].values()) for row in rows),
               "native_vs_gpu_relative_l2": bool(rows) and all(
                   row["comparisons"]["native_vs_gpu"].get("relative_l2") is not None
-                  and row["comparisons"]["native_vs_gpu"]["relative_l2"] <= GATES["native_vs_gpu_relative_l2_max"]
+                  and row["comparisons"]["native_vs_gpu"]["relative_l2"] <= gates["native_vs_gpu_relative_l2_max"]
                   for row in rows),
               "unchanged_routes": bool(rows) and all(row.get("routes_unchanged", False) for row in rows),
               "bounded_workspace": bool(rows) and all(row.get("workspace_bounded", False) for row in rows)}
-    return {"passed": all(checks.values()), "checks": checks, "layers": len(rows), "predeclared_gates": dict(GATES)}
+    return {"passed": all(checks.values()), "checks": checks, "layers": len(rows), "predeclared_gates": dict(gates)}
 
 
 @dataclass(frozen=True)
@@ -220,7 +220,7 @@ def main(argv=None) -> int:
     cfg.validate()
     effective = config_identity(cfg)
     report = {"completed": False, "passed": False, "predeclared_gates": dict(GATES),
-        "scope": "One frozen-route decode forward across all 16 layers; isolates expert math, not model-level accuracy or throughput",
+        "scope": "One frozen-route decode forward across all verified model layers; isolates expert math, not model-level accuracy or throughput",
         "requested": requested, "effective": effective,
         "replay_policy": {"cache_capacity_gib": 0, "cpu_miss_fraction": 1,
                           "overlap": False, "routing_weights_renormalized": False},
@@ -229,15 +229,16 @@ def main(argv=None) -> int:
     write_report(args.output, report)
     try:
         engine.load()
-        if engine.store.manifest.n_layers != GATES["require_all_layers"]:
-            raise ValueError("Fixed-route gate targets the 16-layer OLMoE model")
+        report["predeclared_gates"]["require_all_layers"] = engine.store.manifest.n_layers
         original_dispatcher = engine.model.expert_layer_execute
         capture = CaptureDispatcher(engine._execute_expert)
         engine.model.expert_layer_execute = capture
         prompt = engine._prompt_tokens(MESSAGES)
-        if len(prompt) != 35:
-            raise ValueError(f"Expected the fixed 35-token prompt, found {len(prompt)}")
-        kv = KVState.empty(engine.store.manifest.n_layers)
+        if cfg.model.adapter == "olmoe" and len(prompt) != 35:
+            raise ValueError(f"Expected the fixed 35-token OLMoE prompt, found {len(prompt)}")
+        if not prompt or len(prompt) + 1 > cfg.runtime.max_context:
+            raise ValueError("Fixed-route prompt plus decode does not fit configured context")
+        kv = engine.model.create_state()
         with torch.inference_mode():
             logits = engine.model.forward(prompt, kv, "prefill")
             next_token = int(logits[0, -1].argmax().item())
@@ -247,7 +248,8 @@ def main(argv=None) -> int:
         report["prompt_ids"], report["decode_token"] = prompt, next_token
         report["model"] = {"sha256": engine.store.manifest.sha256,
             "revision": engine.store.manifest.revision, "architecture": engine.store.manifest.architecture,
-            "n_layers": engine.store.manifest.n_layers, "n_experts_used": engine.store.manifest.n_experts_used}
+             "n_layers": engine.store.manifest.n_layers, "n_experts_used": engine.store.manifest.n_experts_used,
+            "norm_topk_prob": engine.store.manifest.norm_topk_prob}
         reference = CPUReferenceBackend(cfg.cpu_backend.scratch_mib * 1024**2)
         oracle = Q8ActivationOracle()
         native = engine.cpu_backend
@@ -285,7 +287,7 @@ def main(argv=None) -> int:
                     "oracle_temporary_scope": "Diagnostic NumPy oracle overhead is not production CPU scratch"},
                 "replays": {"reference": reference_status, "native": native_status, "oracle": oracle_status}}
             report["layers"].append(row)
-            report["gate"] = aggregate_layers(report["layers"])
+            report["gate"] = aggregate_layers(report["layers"], report["predeclared_gates"])
             write_report(args.output, report)
             print(json.dumps({"layer": layer, "native_vs_gpu": row["comparisons"]["native_vs_gpu"],
                 "reference_vs_gpu": row["comparisons"]["reference_vs_gpu"]}), flush=True)
@@ -301,7 +303,7 @@ def main(argv=None) -> int:
         if engine.model is not None and original_dispatcher is not None:
             engine.model.expert_layer_execute = original_dispatcher
         if kv is not None:
-            kv.keys.clear(); kv.values.clear()
+            kv.clear()
         engine.unload()
 
 

@@ -1,61 +1,14 @@
 """OLMoE inference algebra, separate from packed expert placement policy."""
 from __future__ import annotations
 
-from dataclasses import dataclass
-import math
 from typing import Callable
 
 import torch
 import torch.nn.functional as F
 
-from layerferry.runtime.route_plan import ExpertRoute, build_layer_routes
-
-
-def rms_norm(value: torch.Tensor, weight: torch.Tensor, epsilon: float) -> torch.Tensor:
-    normalized = value.float() * torch.rsqrt(value.float().square().mean(-1, keepdim=True) + epsilon)
-    return normalized.to(value.dtype) * weight
-
-
-def rotate_half(value: torch.Tensor) -> torch.Tensor:
-    half = value.shape[-1] // 2
-    return torch.cat((-value[..., half:], value[..., :half]), dim=-1)
-
-
-def apply_rope(query: torch.Tensor, key: torch.Tensor, positions: torch.Tensor,
-               base: float) -> tuple[torch.Tensor, torch.Tensor]:
-    dim = query.shape[-1]
-    inv = base ** (-torch.arange(0, dim, 2, dtype=torch.float32, device=query.device) / dim)
-    frequencies = positions.float()[:, None] * inv[None, :]
-    angles = torch.cat((frequencies, frequencies), dim=-1)
-    cos, sin = angles.cos().to(query.dtype)[None, None, :, :], angles.sin().to(query.dtype)[None, None, :, :]
-    return query * cos + rotate_half(query) * sin, key * cos + rotate_half(key) * sin
-
-
-def merge_expert_output(output: torch.Tensor, route: ExpertRoute,
-                        routing_weights: torch.Tensor, expert_output: torch.Tensor) -> None:
-    """Preserve OLMoE's original dtype, unnormalized weights, and index-add."""
-    token_indices, topk_indices = route.indices(output.device)
-    if expert_output.shape != (route.rows, output.shape[1]):
-        raise ValueError("Invalid expert output shape")
-    if expert_output.device != output.device or expert_output.dtype != output.dtype:
-        raise ValueError("Expert output device and dtype must match model hidden states")
-    weighted = expert_output * routing_weights[token_indices, topk_indices, None]
-    output.index_add_(0, token_indices, weighted)
-
-
-@dataclass
-class KVState:
-    keys: list[torch.Tensor | None]
-    values: list[torch.Tensor | None]
-    length: int = 0
-
-    @classmethod
-    def empty(cls, n_layers: int) -> "KVState":
-        return cls([None] * n_layers, [None] * n_layers)
-
-    @property
-    def nbytes(self) -> int:
-        return sum(tensor.numel() * tensor.element_size() for tensor in self.keys + self.values if tensor is not None)
+from layerferry.runtime.route_plan import build_layer_routes
+from layerferry.models.common import KVState, apply_rope, rms_norm, rotate_half
+from layerferry.runtime.expert_merge import merge_expert_output
 
 
 class OlmoeModel:
@@ -67,6 +20,9 @@ class OlmoeModel:
         self.weights = {name: store.dense(name, device=device, dtype=dtype)
                         for name in store.tensors}
         self.resident_bytes = sum(value.numel() * value.element_size() for value in self.weights.values())
+
+    def create_state(self) -> KVState:
+        return KVState.empty(self.manifest.n_layers)
 
     @torch.inference_mode()
     def forward(self, token_ids: list[int], kv: KVState, phase: str, cancel=None,

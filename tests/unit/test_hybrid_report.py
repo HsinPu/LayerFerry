@@ -207,6 +207,10 @@ def test_decode_cache_policy_preserves_entry_and_prefill_states(monkeypatch, cle
     seen_decode_resident = []
 
     class Model:
+        def create_state(self):
+            # Opaque model-owned state: the benchmark must not reach into KV lists.
+            return SimpleNamespace(length=0, nbytes=0, clear=lambda: None)
+
         def forward(self, ids, kv, phase):
             if phase == "decode":
                 seen_decode_resident.append(cache.resident)

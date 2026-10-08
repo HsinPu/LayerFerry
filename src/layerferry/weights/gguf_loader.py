@@ -1,10 +1,9 @@
-"""Read and validate the supported OLMoE GGUF v3 layout."""
+"""Read GGUF v3 bytes with an explicitly selected model schema."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-import math
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +20,7 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def read_gguf(path: Path, expected_sha256: str | None = None) -> tuple[Any, dict[str, Any], ModelManifest]:
+def read_gguf(path: Path, expected_sha256: str | None = None, *, adapter=None) -> tuple[Any, dict[str, Any], ModelManifest]:
     file_size = path.stat().st_size
     with path.open("rb") as source:
         header = source.read(24)
@@ -60,31 +59,17 @@ def read_gguf(path: Path, expected_sha256: str | None = None) -> tuple[Any, dict
     if reader.endianess != gguf.GGUFEndian.LITTLE:
         raise ValueError("Only little-endian GGUF is supported")
     metadata = {key: field.contents() for key, field in reader.fields.items()}
-    if metadata.get("general.architecture") != "olmoe":
-        raise ValueError(f"Unsupported GGUF architecture: {metadata.get('general.architecture')!r}")
-
-    def positive_int(key: str) -> int:
-        value = metadata.get(key)
-        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            raise ValueError(f"Missing or invalid positive integer metadata: {key}")
-        return value
-
-    def positive_float(key: str, default: float | None = None) -> float:
-        value = metadata.get(key, default)
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
-            raise ValueError(f"Missing or invalid positive numeric metadata: {key}")
-        return float(value)
-
-    n_layers = positive_int("olmoe.block_count")
-    n_experts = positive_int("olmoe.expert_count")
-    n_experts_used = positive_int("olmoe.expert_used_count")
-    n_embd = positive_int("olmoe.embedding_length")
-    n_ff = positive_int("olmoe.feed_forward_length")
-    n_heads = positive_int("olmoe.attention.head_count")
-    n_kv_heads = positive_int("olmoe.attention.head_count_kv")
-    n_ctx = positive_int("olmoe.context_length")
-    if n_experts_used > n_experts or n_embd % n_heads or n_heads % n_kv_heads:
-        raise ValueError("Inconsistent OLMoE expert or attention dimensions")
+    architecture = metadata.get("general.architecture")
+    if adapter is None:
+        from layerferry.models.adapters.registry import get_adapter
+        try:
+            adapter = get_adapter(architecture)
+        except ValueError as exc:
+            raise ValueError(f"Unsupported GGUF architecture: {architecture!r}") from exc
+    elif adapter.architecture != architecture:
+        raise ValueError(f"Configured adapter {adapter.architecture!r} disagrees with GGUF architecture {architecture!r}")
+    dimensions = adapter.manifest_dimensions(metadata)
+    n_experts = dimensions["n_experts"]
     tokens = metadata.get("tokenizer.ggml.tokens")
     if not isinstance(tokens, list) or not tokens:
         raise ValueError("GGUF tokenizer.ggml.tokens is required to verify vocabulary size")
@@ -97,33 +82,12 @@ def read_gguf(path: Path, expected_sha256: str | None = None) -> tuple[Any, dict
     alignment = reader.alignment
     if alignment <= 0 or alignment & (alignment - 1):
         raise ValueError("GGUF tensor alignment must be a positive power of two")
-    kv_embd = n_embd // n_heads * n_kv_heads
-    expected = {
-        "token_embd.weight": (vocab_size, n_embd),
-        "output_norm.weight": (n_embd,),
-        "output.weight": (vocab_size, n_embd),
-    }
-    for layer in range(n_layers):
-        prefix = f"blk.{layer}."
-        expected.update({
-            prefix + "attn_norm.weight": (n_embd,),
-            prefix + "attn_q.weight": (n_embd, n_embd),
-            prefix + "attn_k.weight": (kv_embd, n_embd),
-            prefix + "attn_v.weight": (kv_embd, n_embd),
-            prefix + "attn_output.weight": (n_embd, n_embd),
-            prefix + "attn_q_norm.weight": (n_embd,),
-            prefix + "attn_k_norm.weight": (kv_embd,),
-            prefix + "ffn_norm.weight": (n_embd,),
-            prefix + "ffn_gate_inp.weight": (n_experts, n_embd),
-            prefix + "ffn_gate_exps.weight": (n_experts, n_ff, n_embd),
-            prefix + "ffn_up_exps.weight": (n_experts, n_ff, n_embd),
-            prefix + "ffn_down_exps.weight": (n_experts, n_embd, n_ff),
-        })
+    expected = adapter.tensor_shapes(dimensions, vocab_size)
     names = {tensor.name for tensor in reader.tensors}
     missing = set(expected) - names
     unexpected = names - set(expected)
     if missing or unexpected:
-        raise ValueError(f"Unsupported OLMoE tensor layout: missing={sorted(missing)}, unexpected={sorted(unexpected)}")
+        raise ValueError(f"Unsupported model tensor layout: missing={sorted(missing)}, unexpected={sorted(unexpected)}")
     tensor_info: list[dict[str, Any]] = []
     intervals: list[tuple[int, int, str]] = []
     quant_types: set[str] = set()
@@ -161,12 +125,7 @@ def read_gguf(path: Path, expected_sha256: str | None = None) -> tuple[Any, dict
     if any(previous[1] > current[0] for previous, current in zip(intervals, intervals[1:])):
         raise ValueError("Overlapping GGUF tensor byte ranges")
     manifest = ModelManifest(
-        architecture="olmoe", n_layers=n_layers, n_experts=n_experts, n_experts_used=n_experts_used,
-        n_embd=n_embd, n_ff=n_ff, n_heads=n_heads, n_kv_heads=n_kv_heads, n_ctx=n_ctx,
-        rope_base=positive_float("olmoe.rope.freq_base", 10000.0),
-        rms_eps=positive_float("olmoe.attention.layer_norm_rms_epsilon"),
-        vocab_size=vocab_size, eos_ids=eos_ids, quantization_types=tuple(sorted(quant_types)),
-        sha256=sha256, file_size=file_size, revision=revision, source_repo=source_repo,
-        tensors=tuple(tensor_info),
-    )
+        architecture=architecture, **dimensions, vocab_size=vocab_size, eos_ids=eos_ids,
+        quantization_types=tuple(sorted(quant_types)), sha256=sha256, file_size=file_size,
+        revision=revision, source_repo=source_repo, tensors=tuple(tensor_info))
     return reader, metadata, manifest

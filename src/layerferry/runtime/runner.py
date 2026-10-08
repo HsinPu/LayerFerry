@@ -24,7 +24,7 @@ from layerferry.config import EngineConfig
 from layerferry.memory.expert_cache import ExpertCache
 from layerferry.memory.planner import check_host_ram, plan_cpu_memory, plan_memory
 from layerferry.runtime.expert_dispatcher import GPUOnlyDispatcher, HybridExpertDispatcher
-from layerferry.models.olmoe import KVState, OlmoeModel
+from layerferry.models.adapters.registry import get_adapter
 from layerferry.runtime.cpu_topology import cpu_topology
 from layerferry.runtime.sampling import TextEmitter, sample_token
 from layerferry.runtime.context import ContextLengthExceeded
@@ -38,6 +38,7 @@ class Engine:
     def __init__(self, config: EngineConfig):
         config.validate()
         self.config, self.model_id = config, config.model.id
+        self.adapter = get_adapter(config.model.adapter)
         self.ready = False
         self.store = self.model = self.cache = self.tokenizer = None
         self.cpu_backend = self.dispatcher = None
@@ -80,6 +81,10 @@ class Engine:
         self._state = "Loading"
         started = time.perf_counter()
         try:
+            self.config.validate()
+            self.adapter = get_adapter(self.config.model.adapter)
+            self.model_id = self.config.model.id
+            self.device = torch.device(self.config.runtime.device)
             if not torch.cuda.is_available():
                 raise RuntimeError("CUDA is unavailable; install the pinned CUDA Torch environment")
             torch.cuda.set_device(self.device)
@@ -91,29 +96,18 @@ class Engine:
             LOGGER.info("Reading and verifying GGUF")
             self.store = GGUFModelStore(model_path,
                 prepared_dir=self.config.resolve(self.config.model.prepared_dir),
-                expected_sha256=self.config.model.expected_sha256)
+                expected_sha256=self.config.model.expected_sha256, adapter=self.adapter)
             manifest = self.store.manifest
             if self.config.runtime.max_context > manifest.n_ctx:
                 raise ValueError("Configured context exceeds the actual model native context")
             tokenizer_dir = self.config.resolve(self.config.model.tokenizer_path)
             self.tokenizer = AutoTokenizer.from_pretrained(tokenizer_dir, local_files_only=True,
                                                            trust_remote_code=False)
-            self.tokenizer_validation = validate_tokenizer_sidecar(self.store, self.tokenizer, tokenizer_dir)
+            self.tokenizer_validation = validate_tokenizer_sidecar(self.store, self.tokenizer, tokenizer_dir,
+                required_files=self.adapter.tokenizer_files)
             original_config = json.loads((tokenizer_dir / "config.json").read_text(encoding="utf-8"))
-            for key, expected in (("hidden_size", manifest.n_embd), ("num_hidden_layers", manifest.n_layers),
-                                  ("num_attention_heads", manifest.n_heads), ("num_experts", manifest.n_experts),
-                                  ("num_experts_per_tok", manifest.n_experts_used)):
-                if original_config.get(key) != expected:
-                    raise ValueError(f"Tokenizer sidecar model config disagrees with GGUF: {key}")
-            if original_config.get("norm_topk_prob", False):
-                raise ValueError("OLMoE normalized top-k variant is not implemented")
-            tokens = self.store.metadata.get("tokenizer.ggml.tokens", [])
-            for marker in ("<|endoftext|>",):
-                ids = self.tokenizer.encode(marker, add_special_tokens=False)
-                if len(ids) != 1 or ids[0] >= manifest.vocab_size or (tokens and tokens[ids[0]] != marker):
-                    raise ValueError(f"Tokenizer/GGUF special token mismatch: {marker}")
-            if not self.tokenizer.chat_template:
-                raise ValueError("Official tokenizer chat template is required")
+            self.adapter.validate_model_config(original_config, manifest)
+            self.adapter.validate_special_tokens(self.store, self.tokenizer)
             cache_bytes = int(self.config.expert_cache.capacity_gib * 1024 ** 3)
             free_bytes, total_bytes = torch.cuda.mem_get_info(self.device)
             self.memory_plan = plan_memory(self.store, self.config, free_bytes, total_bytes)
@@ -125,9 +119,8 @@ class Engine:
                               "down": torch.empty((manifest.n_embd, manifest.n_ff), dtype=torch.float16, device=self.device)}
             self._configure_expert_execution_locked()
             LOGGER.info("Loading nonexpert GPU weights")
-            self.model = OlmoeModel(self.store, self.device, self._execute_expert,
-                                    clip_qkv=original_config.get("clip_qkv"),
-                                    expert_layer_execute=self.dispatcher)
+            self.model = self.adapter.create_model(self.store, self.device, self._execute_expert,
+                original_config, expert_layer_execute=self.dispatcher)
             self.store.clear_dense_cache()
             torch.cuda.synchronize(self.device)
             self.ready, self._state = True, "Idle"
@@ -249,7 +242,7 @@ class Engine:
                 raise ValueError("Only text system/user/assistant messages are supported")
         if messages[-1]["role"] != "user":
             raise ValueError("The final message must be a user message")
-        ids = self.tokenizer.apply_chat_template(messages, tokenize=True, add_generation_prompt=True)
+        ids = self.adapter.format_prompt(self.tokenizer, messages)
         if any(token < 0 or token >= self.store.manifest.vocab_size for token in ids):
             raise ValueError("Tokenizer returned token IDs outside the GGUF vocabulary")
         return ids
@@ -297,7 +290,7 @@ class Engine:
         options = self._options(options)
         prompt = self._prompt_tokens(messages)
         with self._generation_lock, torch.inference_mode():
-            kv = KVState.empty(self.store.manifest.n_layers)
+            kv = self.model.create_state()
             generated: list[int] = []
             emitter = TextEmitter(options["stop"])
             generator = None
@@ -385,8 +378,7 @@ class Engine:
                     self.ready, self._state, self._error = False, "Error", str(cleanup_error)
                     raise
                 finally:
-                    kv.keys.clear()
-                    kv.values.clear()
+                    kv.clear()
                     self._request_id, self._context_used, self._kv_bytes = None, 0, 0
                     if self.ready:
                         self._state = "Idle"
@@ -429,9 +421,10 @@ class Engine:
         manifest = self.store.manifest if self.store else None
         return {"version": __version__, "model": {"id": self.model_id, "source_repo": self.config.model.source_repo,
             "revision": self.config.model.revision, "sha256": manifest.sha256 if manifest else None,
-            "adapter": "olmoe", "weight_format": "gguf", "quantization": self.config.model.quantization_label,
+            "adapter": self.adapter.architecture, "head_dim": manifest.head_dim if manifest else None,
+            "template_options": dict(self.adapter.template_kwargs), "weight_format": "gguf", "quantization": self.config.model.quantization_label,
             "compute_dtype": "float16", "max_context": self.config.runtime.max_context,
-            "native_context": manifest.n_ctx if manifest else 4096, "vocab_size": manifest.vocab_size if manifest else None,
+            "native_context": manifest.n_ctx if manifest else self.adapter.unloaded_native_context, "vocab_size": manifest.vocab_size if manifest else None,
             "tensor_types": list(manifest.quantization_types) if manifest else []},
             "runtime": asdict(self.config.runtime), "expert_cache": asdict(self.config.expert_cache),
             "transfer": asdict(self.config.transfer), "sampling": asdict(self.config.sampling),
@@ -443,8 +436,7 @@ class Engine:
             "hybrid_buffers": asdict(self.config.hybrid_buffers),
             "cpu_topology": self.cpu_topology,
             "tokenizer_validation": getattr(self, "tokenizer_validation", None),
-            "capabilities": {"chat": True, "streaming": True, "tool_calling": False, "reasoning": False,
-                             "vision": False, "responses": False, "mtp": False, "dflash": False}}
+            "capabilities": self.adapter.capabilities()}
 
     def _release_runtime(self) -> list[Exception]:
         # Join CPU work before dropping its packed weights, even if CUDA is poisoned.

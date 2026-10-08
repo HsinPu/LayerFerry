@@ -153,3 +153,13 @@ def test_oracle_uses_bounded_row_tiles_and_owned_outputs():
     torch.testing.assert_close(first,saved,rtol=0,atol=0)
     assert oracle.peak_tile_bytes <= 64 * 256 * 4
     assert oracle.about()["persistent_dense_expert_bytes"] == 0
+
+
+def test_verified_qwen_manifest_requires_all_48_layers_without_relaxing_precision():
+    gates = {**report.GATES, "require_all_layers": 48}
+    rows = layer_rows() * 3
+    rows = [{**row, "layer": index} for index, row in enumerate(rows)]
+    assert report.aggregate_layers(rows, gates)["passed"]
+    assert not report.aggregate_layers(rows[:16], gates)["passed"]
+    rows[-1]["comparisons"] = {**rows[-1]["comparisons"], "native_vs_gpu": metric(0.051)}
+    assert not report.aggregate_layers(rows, gates)["passed"]

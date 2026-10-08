@@ -151,8 +151,10 @@ class EngineConfig:
         if self.sampling.seed is not None and (type(self.sampling.seed) is not int or
                 not -(2 ** 63) <= self.sampling.seed < 2 ** 64):
             raise ValueError("seed must be a supported 64-bit integer")
-        if self.model.adapter != "olmoe" or self.model.weight_format != "gguf":
-            raise ValueError("First version supports only the OLMoE GGUF adapter")
+        from layerferry.models.adapters.registry import get_adapter
+        get_adapter(self.model.adapter)
+        if self.model.weight_format != "gguf":
+            raise ValueError("Only GGUF weights are supported")
         if self.model.compute_dtype != "float16":
             raise ValueError("Only float16 compute is implemented")
         if not self.runtime.device.startswith("cuda"):

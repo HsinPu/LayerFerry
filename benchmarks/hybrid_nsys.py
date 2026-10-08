@@ -22,7 +22,6 @@ if str(ROOT) not in sys.path:
 
 import torch
 from layerferry.config import load_config
-from layerferry.models.olmoe import KVState
 from layerferry.runtime.runner import Engine
 
 CPU_PREFIX = "LayerFerry CPU expert"
@@ -118,7 +117,7 @@ def main(argv=None):
         prompt = engine._prompt_tokens(MESSAGES)
         if len(prompt) != 35:
             raise ValueError(f"Expected the fixed 35-token prompt, found {len(prompt)}")
-        kv = KVState.empty(engine.store.manifest.n_layers)
+        kv = engine.model.create_state()
         with torch.inference_mode():
             logits = engine.model.forward(prompt, kv, "prefill")
             next_token = int(logits[0, -1].argmax().item())
@@ -148,7 +147,7 @@ def main(argv=None):
         raise
     finally:
         if kv is not None:
-            kv.keys.clear(); kv.values.clear()
+            kv.clear()
         engine.unload()
 
 

@@ -86,6 +86,17 @@ class ModelManifest:
     endian: str = "little"
     layout_version: int = 1
     tensors: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    head_dim: int | None = None
+    norm_topk_prob: bool = False
+    schema_version: int = 2
+
+    def __post_init__(self) -> None:
+        if self.head_dim is None:
+            if self.architecture != "olmoe" or self.n_embd % self.n_heads:
+                raise ValueError("This model requires an explicit attention head dimension")
+            object.__setattr__(self, "head_dim", self.n_embd // self.n_heads)
+        if type(self.head_dim) is not int or self.head_dim < 2 or self.head_dim % 2:
+            raise ValueError("Attention head dimension must be a positive even integer")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

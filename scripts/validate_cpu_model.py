@@ -21,7 +21,6 @@ import torch.nn.functional as F
 from benchmarks.hybrid_decode import (PROFILES, activate_profile, environment,
     numeric_delta, resolve_profiles, write_report)
 from layerferry.config import load_config
-from layerferry.models.olmoe import KVState
 from layerferry.runtime.runner import Engine
 
 
@@ -115,7 +114,7 @@ def collect_case(engine: Engine, case: dict, positions: int, targets: list[int] 
     if len(prompt) + positions > engine.config.runtime.max_context:
         raise ValueError("Quality case exceeds configured context")
     engine.cache.clear()
-    kv = KVState.empty(engine.store.manifest.n_layers)
+    kv = engine.model.create_state()
     collected_logits, collected_routes, ids = [], [], []
     before = engine.dispatcher.snapshot() if hasattr(engine.dispatcher, "snapshot") else {}
     try:
@@ -142,8 +141,7 @@ def collect_case(engine: Engine, case: dict, positions: int, targets: list[int] 
         if drain:
             drain()
         torch.cuda.synchronize(engine.device)
-        kv.keys.clear()
-        kv.values.clear()
+        kv.clear()
 
 
 def main(argv=None) -> int:

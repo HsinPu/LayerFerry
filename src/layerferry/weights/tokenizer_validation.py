@@ -1,4 +1,4 @@
-"""Validate local OLMoE tokenizer assets against the loaded GGUF identity."""
+"""Validate local tokenizer assets against the loaded GGUF identity and adapter policy."""
 
 from __future__ import annotations
 
@@ -40,7 +40,8 @@ def _normalize_merges(values: Any, label: str) -> list[str]:
 
 
 def validate_tokenizer_sidecar(store: GGUFModelStore, tokenizer: Any,
-                               tokenizer_dir: str | Path) -> dict[str, Any]:
+                               tokenizer_dir: str | Path, *,
+                               required_files: frozenset[str] | None = None) -> dict[str, Any]:
     """Verify source hashes, complete vocabulary IDs and ordered BPE merges.
 
     Call after loading the fast tokenizer and before accepting any requests.
@@ -79,7 +80,8 @@ def validate_tokenizer_sidecar(store: GGUFModelStore, tokenizer: Any,
             raise ValueError(f"Tokenizer SHA256 mismatch: {name}")
         filenames.add(name)
         verified_files.append({"file": name, "sha256": actual, "size": path.stat().st_size})
-    required = {"config.json", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json"}
+    required = ({"config.json", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json"}
+                if required_files is None else required_files)
     missing = required - filenames
     if missing:
         raise ValueError(f"Tokenizer download manifest omits required assets: {sorted(missing)}")
@@ -119,7 +121,7 @@ def validate_tokenizer_sidecar(store: GGUFModelStore, tokenizer: Any,
     raw = _read_json(directory / "tokenizer.json", "tokenizer")
     raw_model = raw.get("model")
     if not isinstance(raw_model, dict) or raw_model.get("type") != "BPE":
-        raise ValueError("Only the OLMoE BPE tokenizer layout is supported")
+        raise ValueError("Only BPE tokenizer layouts are supported")
     backend = getattr(tokenizer, "backend_tokenizer", None)
     if backend is None or not callable(getattr(backend, "to_str", None)):
         raise ValueError("Tokenizer validation requires the loaded fast tokenizer backend")

@@ -10,7 +10,7 @@ author: "Codex"
 
 # LayerFerry 網頁與 API
 
-本文件補充 ARCHITECTURE.md 的 3.4／4.4。文字功能已實作並完成真實 API／網頁驗證；具體限制及證據見 [實作報告](IMPLEMENTATION.md)。入口 `http://127.0.0.1:8082/`，OpenAI base URL `http://127.0.0.1:8082/v1`。
+本文件補充 ARCHITECTURE.md 的 3.4／4.4。文字功能已實作並完成真實 API／網頁驗證；具體限制及證據見 [實作報告](IMPLEMENTATION.md)。OLMoE 與 Qwen profile 共用此契約，Qwen 的 template / 能力與驗證見 [Qwen 報告](QWEN3-MOE-IMPLEMENTATION.md)。入口 `http://127.0.0.1:8082/`，OpenAI base URL `http://127.0.0.1:8082/v1`。
 
 ## Chat
 
@@ -20,7 +20,7 @@ author: "Codex"
 - 0.2.2：文字草稿、附件、讀檔狀態及輸入錯誤按對話 ID 保留在目前分頁。切換 Chat／Monitor／About 或其他對話不丟失草稿；送出前檢查失敗會恢復到原對話。刪除對話清除該草稿，已刪除對話的延遲讀檔結果不再套用。未送出的草稿不包含於 IndexedDB／JSON 備份，重新整理會清除。
 - Context 預覽包含服務 instance ID 與模型設定作為有效範圍。重啟後即使 model ID、草稿及輸出上限不變，也會取消舊預覽並重新計算；舊回應或錯誤不再覆蓋新結果。沒有 instance ID 的舊服務，在 About 更新模型 metadata 後重新計算；仍依原本的 30 秒 About 刷新週期。這不影響送出前另做的即時 preflight 檢查。
 - Sampling 面板包含 temperature、top_p、top_k、輸出 token 上限、seed。候選產品預設為 0.6／0.95／20、輸出上限 256，並非 OLMoE 作者推薦設定。
-- Thinking 控制和可收合思考區依模型能力啟用；OLMoE 階段顯示未支援，不能把等待時間當作模型思考內容。
+- Thinking 控制和可收合思考區依模型能力啟用；目前 OLMoE 與 Qwen 非思考 profile 均顯示未支援，不能把等待時間當作模型思考內容。
 - 文字附件在瀏覽器讀取為文字，再加入 messages；初始限制 1 MiB，超過 context 顯示錯誤。這不等於 OpenAI Files 或圖片 API。
 - 瀏覽器保存對話與個人 sampling；單次請求欄位優先於引擎預設，網頁修改不自動影響其他 API 客戶端。
 - Markdown 不執行模型產生的 HTML。串流解析須處理跨封包 UTF-8／SSE 分界和網路中斷；停止用 AbortController，後端必須釋放該請求 KV。
@@ -45,7 +45,7 @@ author: "Codex"
 
 顯示 LayerFerry 版本、模型 ID／revision、adapter、dtype／量化、有效 context、KV、專家快取設定、GPU／CPU／RAM 和能力表。提供 OpenAI base URL、model ID 複製，以及最小 curl／SDK 接入範例。
 
-區分啟動時設定與可逐請求調整的 sampling。MTP、DFlash、工具、思考、圖片、Responses 等能力依真正後端支援顯示；初期 OLMoE 只宣告文字 chat 和 streaming。API key 若日後啟用，不由 About 回傳明文；網頁輸入只保存在目前會話記憶體。
+區分啟動時設定與可逐請求調整的 sampling。MTP、DFlash、工具、思考、圖片、Responses 等能力依真正後端支援顯示；目前 OLMoE 與 Qwen3 MoE profile 只宣告文字 chat 和 streaming。Qwen 在 token budget 和生成時共用 enable_thinking=False 模板，不提供 high / medium / low 思考控制。API key 若日後啟用，不由 About 回傳明文；網頁輸入只保存在目前會話記憶體。
 
 ## 前後端分工與目錄
 

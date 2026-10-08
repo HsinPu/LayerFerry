@@ -120,3 +120,16 @@ def test_main_uses_only_pinned_urls_and_verified_hashes(downloader, tmp_path, mo
     assert manifest["tokenizer_files"] == [
         {"file": filename, "sha256": digest} for filename, digest in tokenizer_hashes.items()
     ]
+
+
+def test_qwen_catalog_pins_all_assets(downloader):
+    catalog = downloader.load_catalog("qwen3-30b-a3b-q4km")
+    assert catalog["adapter"] == "qwen3moe" and catalog["size"] == 18556685824
+    assert "special_tokens_map.json" not in catalog["tokenizer_files"]
+    assert len(catalog["tokenizer_files"]) == 6
+    assert catalog["revision"] == "e4d4bafdfb96a411a163846265362aceb0b9c63a"
+
+@pytest.mark.parametrize("name", ["../qwen", "Qwen", "qwen/model", "", ".."])
+def test_catalog_id_cannot_escape_directory(downloader, name):
+    with pytest.raises(ValueError, match="safe lowercase"):
+        downloader.load_catalog(name)

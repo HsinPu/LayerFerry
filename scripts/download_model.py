@@ -1,10 +1,13 @@
-"""Download the pinned public OLMoE GGUF and small official tokenizer sidecars."""
+"""Download a pinned public GGUF and tokenizer assets from a local model catalog."""
 from __future__ import annotations
+import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import time
+import sys
+import re
 import urllib.error
 import urllib.request
 
@@ -82,16 +85,66 @@ def download(url: str, target: Path, expected_size: int | None = None, expected_
     os.replace(part, target)
     print(f'Verified {target.name}: {actual_hash}', flush=True)
 
-def main() -> None:
-    download(f'https://huggingface.co/{REPO}/resolve/{REVISION}/{FILE}?download=true', MODEL_DIR / FILE, SIZE, SHA256)
+def load_catalog(catalog_id: str) -> dict:
+    if not isinstance(catalog_id, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", catalog_id):
+        raise ValueError("Catalog ID must be a safe lowercase identifier")
+    path = ROOT / "configs/model-catalog" / (catalog_id + ".json")
+    catalog = json.loads(path.read_text(encoding="utf-8"))
+    if catalog.get("id") != catalog_id:
+        raise ValueError("Catalog ID does not match its file")
+    for key in ("revision", "tokenizer_revision"):
+        if not re.fullmatch(r"[0-9a-f]{40}", catalog.get(key, "")):
+            raise ValueError("Catalog requires pinned revision hashes")
+    for key in ("source_repo", "tokenizer_source_repo"):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", catalog.get(key, "")):
+            raise ValueError("Invalid catalog repository")
+    filename = catalog.get("file", "")
+    if not filename or Path(filename).name != filename or any(c in filename for c in "/\\:"):
+        raise ValueError("Catalog model file must be a safe basename")
+    model_dir = catalog.get("model_dir", "")
+    if (not isinstance(model_dir, str) or not model_dir.startswith("models/")
+            or "\\" in model_dir or ":" in model_dir or ".." in Path(model_dir).parts
+            or not (ROOT / model_dir).resolve().is_relative_to((ROOT / "models").resolve())):
+        raise ValueError("Catalog model directory must stay inside project models")
+    if type(catalog.get("size")) is not int or catalog["size"] < 1:
+        raise ValueError("Catalog file size must be positive")
+    hashes = [catalog.get("sha256", "")]
+    tokenizer_files = catalog.get("tokenizer_files")
+    if not isinstance(tokenizer_files, dict) or not tokenizer_files:
+        raise ValueError("Catalog requires tokenizer file hashes")
+    for filename, digest in tokenizer_files.items():
+        if not filename or filename in {".", ".."} or any(c in filename for c in "/\\:"):
+            raise ValueError("Tokenizer file must be a safe basename")
+        hashes.append(digest)
+    if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for value in hashes):
+        raise ValueError("Catalog requires pinned SHA256 digests")
+    return catalog
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", default="olmoe-q4km", help="ID in configs/model-catalog")
+    args = parser.parse_args([] if argv is None else argv)
+    catalog = load_catalog(args.model)
+    # Retain the public OLMoE constants and override points used by earlier scripts.
+    model_dir = MODEL_DIR if args.model == "olmoe-q4km" else ROOT / catalog["model_dir"]
+    tokenizer_dir = TOKENIZER_DIR if args.model == "olmoe-q4km" else model_dir / "tokenizer"
+    repo, revision, filename = catalog["source_repo"], catalog["revision"], catalog["file"]
+    download(f'https://huggingface.co/{repo}/resolve/{revision}/{filename}?download=true',
+             model_dir / filename, catalog["size"], catalog["sha256"])
     sidecars = []
-    for filename, expected_hash in TOKENIZER_SHA256.items():
-        download(f'https://huggingface.co/{TOKENIZER_REPO}/resolve/{TOKENIZER_REVISION}/{filename}',
-                 TOKENIZER_DIR / filename, expected_hash=expected_hash)
-        sidecars.append({'file': filename, 'sha256': expected_hash})
-    manifest = {'source_repo': REPO, 'revision': REVISION, 'file': FILE, 'sha256': SHA256, 'size': SIZE, 'verified': True, 'tokenizer_source_repo': TOKENIZER_REPO, 'tokenizer_revision': TOKENIZER_REVISION, 'tokenizer_files': sidecars}
-    (MODEL_DIR / 'download-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+    for filename, expected_hash in catalog["tokenizer_files"].items():
+        download(f'https://huggingface.co/{catalog["tokenizer_source_repo"]}/resolve/{catalog["tokenizer_revision"]}/{filename}',
+                 tokenizer_dir / filename, expected_hash=expected_hash)
+        sidecars.append({"file": filename, "sha256": expected_hash})
+    manifest = {key: catalog[key] for key in ("source_repo", "revision", "file", "sha256", "size",
+                                             "tokenizer_source_repo", "tokenizer_revision")}
+    manifest.update(verified=True, tokenizer_files=sidecars)
+    model_dir.mkdir(parents=True, exist_ok=True)
+    target = model_dir / "download-manifest.json"
+    temporary = target.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(target)
     print(json.dumps(manifest, indent=2), flush=True)
 
-if __name__ == '__main__':
-    main()
+if __name__ == "__main__":
+    main(sys.argv[1:])

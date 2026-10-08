@@ -20,6 +20,7 @@ import tempfile
 import time
 
 from transformers import AutoTokenizer
+from layerferry.models.adapters.registry import get_adapter
 
 
 DEFAULT_LLAMA_DIR = Path(
@@ -50,6 +51,19 @@ def run(command: list[str], timeout: float, records: list[dict]) -> subprocess.C
     if result.returncode:
         raise RuntimeError(f"Native command failed with exit code {result.returncode}")
     return result
+
+
+def completion_text(stdout: str) -> tuple[str, bool]:
+    """Remove the noninteractive completion CLI's terminal EOG decoration.
+
+    Native completion.cpp emits this literal separately from sampled token
+    pieces (7fe450e19, lines 839-841). Raw stdout remains in the receipt.
+    Do not remove interior markers or any model-content spaces.
+    """
+    text = stdout.strip("\r\n")
+    marker = " [end of text]"
+    removed = text.endswith(marker)
+    return (text[:-len(marker)] if removed else text), removed
 
 
 def first_difference(left: list[int], right: list[int]) -> dict | None:
@@ -83,7 +97,7 @@ def main() -> int:
             "One short greedy prompt does not establish full model or numerical equivalence.",
             "llama.cpp uses native quantized kernels; LayerFerry dequantizes into FP16 before Torch matmul.",
             "Completion token IDs are re-encoded with the official tokenizer, not exposed by the completion CLI.",
-            "CLI display newlines are removed for text comparison; raw stdout is retained.",
+            "CLI display newlines and its terminal [end of text] decoration are removed; raw stdout is retained.",
         ],
     }
     try:
@@ -107,9 +121,11 @@ def main() -> int:
         tokenizer = AutoTokenizer.from_pretrained(
             tokenizer_path, local_files_only=True, trust_remote_code=False,
         )
-        prompt = tokenizer.apply_chat_template(
-            source["prompt"], tokenize=False, add_generation_prompt=True,
-        )
+        prompt = get_adapter(model_setting["adapter"]).format_prompt(
+            tokenizer, source["prompt"], tokenize=False)
+        output_limit = source.get("request_options", {}).get("max_tokens", source["result"]["completion_tokens"])
+        if type(output_limit) is not int or output_limit < 1:
+            raise ValueError("Source output token limit must be positive")
         official_ids = tokenizer.encode(prompt, add_special_tokens=False)
         report.update({
             "model": {"path": str(model_path.resolve()), "sha256": fingerprint,
@@ -119,7 +135,7 @@ def main() -> int:
                          "rendered_prompt": prompt, "official_prompt_ids": official_ids,
                          "official_prompt_tokens": len(official_ids),
                          "layerferry_prompt_tokens": source["result"]["prompt_tokens"]},
-            "parameters": {"temperature": 0, "max_tokens": 8, "seed": 42,
+            "parameters": {"temperature": 0, "max_tokens": output_limit, "seed": 42,
                            "context": source["config"]["runtime"]["max_context"],
                            "gpu_layers": args.gpu_layers, "threads": args.threads,
                            "kv_dtype": "f16", "flash_attention": False},
@@ -151,7 +167,7 @@ def main() -> int:
                 # Text --file strips the final newline in this native build.
                 str(completion), "--model", str(model_path), "--binary-file", str(prompt_file),
                 "--no-conversation", "--no-display-prompt", "--simple-io", "--no-escape",
-                "--samplers", "temperature", "--temp", "0", "--seed", "42", "--predict", "8",
+                "--samplers", "temperature", "--temp", "0", "--seed", "42", "--predict", str(output_limit),
                 "--ctx-size", str(source["config"]["runtime"]["max_context"]),
                 "--batch-size", "128", "--ubatch-size", "128", "--threads", str(args.threads),
                 "--gpu-layers", str(args.gpu_layers), "--device", "none" if args.gpu_layers == 0 else "CUDA0",
@@ -172,19 +188,22 @@ def main() -> int:
         )
         if generation_ids != official_ids:
             raise RuntimeError("Native generation transformed the prompt; token IDs differ from the official template")
-        output = reference.stdout.strip("\r\n")
+        output, eog_marker_removed = completion_text(reference.stdout)
         output_ids = tokenizer.encode(output, add_special_tokens=False)
         layerferry_ids = tokenizer.encode(source["output"], add_special_tokens=False)
         report["native"] = {"output": output, "output_ids_reencoded": output_ids,
                             "output_tokens_reencoded": len(output_ids),
-                            "backend": "CPU" if args.gpu_layers == 0 else "CUDA"}
+                            "backend": "CPU" if args.gpu_layers == 0 else "CUDA",
+                            "cli_eog_marker_removed": eog_marker_removed,
+                            "cli_eog_marker_source": "https://github.com/ggml-org/llama.cpp/blob/7fe450e19/tools/completion/completion.cpp#L839-L841"}
         report["comparison"] = {"text_exact_match": output == source["output"],
                                 "reencoded_output_ids_match": output_ids == layerferry_ids,
                                 "layerferry_output_ids_reencoded": layerferry_ids,
-                                "requested_output_limit_matches_source_count": source["result"]["completion_tokens"] == 8}
+                                "requested_output_limit": output_limit,
+                                "source_completion_within_limit": 0 < source["result"]["completion_tokens"] <= output_limit}
         report["status"] = "pass" if (
             report["comparison"]["text_exact_match"] and report["comparison"]["reencoded_output_ids_match"]
-            and report["comparison"]["requested_output_limit_matches_source_count"]
+            and report["comparison"]["source_completion_within_limit"]
         ) else "mismatch"
     except Exception as exc:
         report["error"] = f"{type(exc).__name__}: {exc}"

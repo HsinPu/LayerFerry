@@ -1,104 +1,93 @@
 ---
 title: "LayerFerry 模型資料目錄"
 documentType: "Reference"
-version: "V0.2"
+version: "V0.3"
 createdDate: "2026-10-07"
-lastUpdated: "2026-10-07"
-status: "第一版已實作"
+lastUpdated: "2026-10-08"
+status: "OLMoE 與 Qwen3 MoE 已載入驗證"
 author: "Codex"
 ---
 
 # 模型專屬目錄
 
-第一版依使用者要求以 GGUF 為輸入。每個基礎模型有獨立的 `models/<基礎模型發布者>/<模型名稱>/`，量化版本再依量化發布者／量化標籤分開，避免把官方 checkpoint 和第三方 GGUF 來源混淆。
+每個模型使用 `models/<基礎模型發布者>/<模型名稱>/`，量化檔案依量化發布者及配方分開。模型 alias 由 profile 指定，不由資料夾名稱決定。權重、tokenizer、prepared 索引及本機 reports 不加入 Git。
 
-目前目錄如下，均尚無權重或生成的 manifest：
+目前兩份完整 GGUF 都已下載、通過整檔 hash 並實際生成。OLMoE 是第三方 bartowski 量化；Qwen 是 Qwen 官方 GGUF repo。各模型的 sidecar 分開驗證，避免混用 tokenizer。
 
 ```text
 models/
-  allenai/
-    OLMoE-1B-7B-0924-Instruct/
-      checkpoint/             可選官方原始權重，第一版不要求下載
-      prepared/               GGUF 來源 manifest／專家 tensor 索引
-      quantized/
-        bartowski/
-          Q4_K_M/             第一版候選 GGUF，資料夾已建立
+  allenai/OLMoE-1B-7B-0924-Instruct/
+    prepared/
+    quantized/bartowski/Q4_K_M/
+      OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf
+      tokenizer/
+      download-manifest.json
+  Qwen/Qwen3-30B-A3B/
+    quantized/Qwen/Q4_K_M/
+      Qwen3-30B-A3B-Q4_K_M.gguf
+      tokenizer/
+      prepared/
+      download-manifest.json
 ```
 
-部署 model alias 仍由 configs 指定，不直接由資料夾名稱決定。未確認 revision 的手動下載不可自行填入假的來源 SHA。
+`checkpoint/` 可保留官方原始權重供另行品質評估，執行此版本不要求下載 BF16 / Safetensors。若有不同 revision，應指定獨立 local_path，不覆寫已確認來源。
 
-## 第一版候選模型
+# 固定下載與設定
 
-基礎模型是 `allenai/OLMoE-1B-7B-0924-Instruct`；量化來源是 `bartowski/OLMoE-1B-7B-0924-Instruct-GGUF`。此第三方模型卡說明使用 llama.cpp b3772 和 imatrix。第一版建議檔案：
+| 模型 | GGUF 來源 | Profile / adapter |
+|---|---|---|
+| OLMoE-1B-7B-0924-Instruct | [bartowski GGUF](https://huggingface.co/bartowski/OLMoE-1B-7B-0924-Instruct-GGUF) | default.yaml / hybrid-native.yaml；olmoe |
+| Qwen3-30B-A3B | [Qwen 官方 GGUF](https://huggingface.co/Qwen/Qwen3-30B-A3B-GGUF) | qwen3-moe-gpu.yaml / qwen3-moe-hybrid.yaml；qwen3moe |
 
-[OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf](https://huggingface.co/bartowski/OLMoE-1B-7B-0924-Instruct-GGUF/blob/main/OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf)
+在專案根目錄執行：
 
-發布頁標示 4.21 GB、單一檔案。這是檔案大小，不代表整個程序用量；非專家展開、KV、工作區和快取另算。[量化模型卡](https://huggingface.co/bartowski/OLMoE-1B-7B-0924-Instruct-GGUF)
-
-手動下載後放入：
-
-```text
-C:\Users\win10\Desktop\LayerFerry\models\allenai\OLMoE-1B-7B-0924-Instruct\quantized\bartowski\Q4_K_M\
-  OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf
+```powershell
+.\.venv\Scripts\python.exe scripts\download_model.py
+.\.venv\Scripts\python.exe scripts\download_model.py --model qwen3-30b-a3b-q4km
 ```
 
-目前只查證候選檔案存在，沒有下載或測試。GGUF 通常包含模型 metadata 和 tokenizer 資料；實際檔案的必要欄位、token IDs、special tokens 與 chat template 須在階段 A 檢查。若缺少模板或 tokenizer 配套，再加入經驗證且記錄來源的 sidecar，不任意混用其他模型檔案。第一版執行不要求先下載三個官方 Safetensors 分片。
+`configs/model-catalog/` 固定 repo、revision、檔名、大小、SHA256 和 tokenizer 資產。Downloader 保留 .part 續傳，驗證整檔與 sidecar 後才原子寫入 download-manifest.json。原 OLMoE 預設下載維持相容。
 
-## 原始檔、索引與執行格式
+Qwen GGUF 為 18,556,685,824 bytes（17.28 GiB），revision `e4d4bafdfb96a411a163846265362aceb0b9c63a`，實際 SHA256 `0d003f6662faee786ed5da3e31b29c978de5ae5d275c8794c606a7f3c01aa8f5`。官方 tokenizer 使用 `ad44e777bcd18fa416d9da3bd8f70d33ebb85d39`；資產 hash 均保存在 catalog。
 
-| 項目 | 責任 |
-| --- | --- |
-| checkpoint | 可選官方原始權重、設定與 tokenizer；用於另行品質對照或未來自行量化 |
-| quantized/bartowski/Q4_K_M | 原始 GGUF 及必要 sidecar；來源檔案不修改 |
-| prepared | 檢查後的來源指紋、metadata、tensor types、expert byte slices 和 layout version |
-| RAM ExpertStore | 執行時的完整 packed 專家；不把整份專家權重展開成 FP16 |
-| GPU ExpertCache | 有界 packed slots；計算時在獨立且有界的 FP16 工作區展開 |
+# 索引、RAM 與 GPU 的責任
 
-prepared 不預設再保存一整份 FP16 模型。將來若持久保存重排後 blocks，輸出識別須包含檔案 SHA256、量化類型和 layout version，來源不符不得重用。不同來源、量化類型和 revision 不混放；必要時增加 revision 子目錄並明確設定 local_path。
+| 項目 | 內容與生命週期 |
+|---|---|
+| GGUF / tokenizer | 不可變來源檔案，各自保存來源與指紋 |
+| prepared manifest | 驗證後的 metadata、shape / type / bytes、expert slice 和 layout；可重新產生 |
+| RAM ExpertStore | 完整 packed experts 的自有不可變 buffer，生成不依賴 SSD 按需讀取 |
+| GPU Model | 非專家 FP16 權重；按模型載入 / 卸載 |
+| GPU ExpertCache | 有界 packed slots，依事件及租約防止覆寫使用中的專家 |
+| GPU 工作區 | 有界 FP16 反量化與 expert 計算暫存 |
+| CPU backend | 逐 tile reference 或原生量化運算，有界 scratch；不保存整份 FP32 experts |
+| KV state | 每個請求獨立，結束、取消、失敗後清理 |
 
-## 格式支援邊界
+prepared schema_version 為 2，新增明確 head_dim 與 norm_topk_prob；expert byte layout_version 仍為 1。模型識別包含實際 GGUF SHA256、量化資訊、layout version 與計算 dtype。不同模型不可沿用舊 cache slots。
 
-GGUF 是檔案容器；模型 adapter 和量化運算後端分別決定能否執行。第一個目標是 OLMoE Q4_K_M，並非所有 `.gguf` 都能直接使用。
+容量不只看 GGUF 大小：另計非專家展開、host 複製峰值、packed cache / scratch、KV 舊新張量共存、GQA / attention / logits 暫存、CPU / pinned buffers 與安全餘量。Qwen KV 按 head_dim=128 計算，不能用 hidden_size / num_heads=64 代替。
 
-Q4_K_M 是模型量化配方，不是唯一的 tensor type。初期計畫支援 F32、F16、Q4_K、Q6_K，但仍須下載後掃描全部 tensors；若檔案含其他類型，必須補齊並驗證後端或明確拒絕。不得只看檔名把所有投影當 Q4_K。
+# 格式與 tokenizer 支援邊界
 
-官方 `gguf` Python 套件提供讀檔及 NumPy 反量化參考；LayerFerry 另實作 GPU 反量化和專家計算。[官方 gguf 套件](https://github.com/ggml-org/llama.cpp/tree/master/gguf-py)
+GGUF 是容器。Registry 目前僅接受 olmoe、qwen3moe，profile adapter 與檔案 architecture 必須一致。Loader 檢查 GGUF v3 little-endian、全部 tensor 名稱 / shapes / types、offset / bounds / alignment 及完整 hash。
 
-## 實際設定
+已實作 F32、F16、Q4_K、Q6_K tensors；本次 Qwen 實際出現 F32 / Q4_K / Q6_K。Q4_K_M 是混合量化配方，不能把全部 tensor 當作 Q4_K。其餘量化與架構明確拒絕。
 
-下列設定已實作；完整檔案在 configs/default.yaml。local_path 是單一 GGUF 檔案，路徑相對於專案根目錄解析：
+兩個 adapter 共用 vocabulary、BPE merges、padding 和 EOS 比對，再套各自政策：
 
-```yaml
-model:
-  id: layerferry-olmoe
-  source_repo: bartowski/OLMoE-1B-7B-0924-Instruct-GGUF
-  local_path: models/allenai/OLMoE-1B-7B-0924-Instruct/quantized/bartowski/Q4_K_M/OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf
-  prepared_dir: models/allenai/OLMoE-1B-7B-0924-Instruct/prepared
-  revision: 7448e4317d367a3d6838fe367fe996758da6fc6e
-  weight_format: gguf
-  quantization_label: Q4_K_M
-  adapter: olmoe
-  compute_dtype: float16
-expert_cache:
-  storage: packed
-  capacity_gib: 2
-```
+- OLMoE 保留既有 special_tokens_map.json 與不重新正規化的 top-k 路由。
+- Qwen 需要 config.json、tokenizer.json、tokenizer_config.json、merges.txt、vocab.json；官方未提供 special_tokens_map.json，所以不虛構此檔。
+- Qwen budget 與生成共用 enable_thinking=False chat template，並驗證 im_start / im_end / think 等 token。
+- Sidecar 必須與 GGUF 的 head dimension、expert width、GQA、RoPE、norm 和模型設定一致；目前不支援 scaled RoPE、sliding window 或 dense MLP 層變體。
 
-manifest 同時保存基礎模型 ID 與實際 GGUF repo／revision、本機 SHA256、檔案大小、metadata、tensor 的 type／shape／offset／bytes，以及 tokenizer／template 來源。發布頁聲稱的 hash 和實際驗證結果分開保存；手動下載但缺少可信 revision 時，標記來源未確認。
+`src/layerferry/models/` 是程式；根目錄 `models/` 是模型資料。GGUF reader 使用 [官方 gguf Python 套件](https://github.com/ggml-org/llama.cpp/tree/master/gguf-py)，模型 forward 與專家計算由 LayerFerry / PyTorch / optional native CPU backend 執行。
 
-GPU ModelIdentity 還包含 layout version、量化資訊與 compute dtype；切換模型或轉換版本不可沿用舊 slot。
+完整結果與限制见 [Qwen 支援報告](QWEN3-MOE-IMPLEMENTATION.md)；原版本證據見 [IMPLEMENTATION.md](IMPLEMENTATION.md)。
 
-## 程式和資料的差別
-
-- 根目錄 `models/` 放下載模型資料，已被 .gitignore 排除。
-- `src/layerferry/models/` 放模型適配程式。
-- `src/layerferry/weights/` 放 GGUF loader 和 RAM store。
-- `src/layerferry/backends/` 放量化運算後端。
-- `configs/` 放部署與執行設定，`reports/` 放 benchmark 產物。
-
-## 變更記錄
+# 變更記錄
 
 | 版本 | 日期 | 說明 |
-| --- | --- | --- |
-| V0.1 | 2026-10-07 | 建立每模型獨立的 checkpoint／prepared／quantized 目錄與 OLMoE 放置規則。 |
-| V0.2 | 2026-10-07 | 改為 GGUF 優先；建立 bartowski/Q4_K_M 目錄，區分基礎模型與量化來源、packed 儲存與計算 dtype。 |
+|---|---|---|
+| V0.1 | 2026-10-07 | 每模型獨立的 checkpoint / prepared / quantized 目錄 |
+| V0.2 | 2026-10-07 | GGUF 優先與 packed 儲存 |
+| V0.3 | 2026-10-08 | 固定 model catalog、Qwen 獨立資產與 adapter、schema v2、明確 head dimension 容量 |
