@@ -1,8 +1,10 @@
 # 自動聊天回歸與真實引擎 smoke
 
-0.2.3：先 `npm.cmd ci`、`npm.cmd run build`，再 `npm.cmd run test:ui`。預設使用已安裝 Chrome；可用 LAYERFERRY_BROWSER_CHANNEL 指定其他已安裝的 Playwright browser，Python 預設專案 `.venv`。根目錄 test_layerferry.bat 已包含這項檢查。
+0.2.4：先 `npm.cmd ci`、`npm.cmd run build`，再 `npm.cmd run test:ui`。預設使用已安裝 Chrome；可用 LAYERFERRY_BROWSER_CHANNEL 指定其他已安裝的 Playwright browser，Python 預設專案 `.venv`。根目錄 test_layerferry.bat 已包含這項檢查。
 
-現有 23 個自動流程包含原本 21 項聊天回歸：草稿／附件跨頁面與對話保留、導覽後 preflight 失敗恢復、延遲附件保持原對話、刪除後忽略延遲附件，以及串流 checkpoint、不合規串流保留原回答／後續訊息、501 個對話及 12 MB JSONL 備份還原。首事件錯誤涵蓋 usage-only／錯誤 role／錯誤 index／空 delta／未知 finish_reason。新增兩項保留瀏覽器頁面的真實 HTTP fixture 重啟流程：3 筆舊紀錄轉 1 筆新請求、205 筆舊紀錄轉 150 筆新請求；包含短暫 503 保留紀錄、重啟後第二頁載入、About 即時刷新與草稿保留。restart.cjs 僅停止自己建立的 fixture 程序樹。證據見 docs/MONITOR-FIXES-0.2.3.md。
+現有 27 個自動流程包含原本 21 項聊天回歸：草稿／附件跨頁面與對話保留、導覽後 preflight 失敗恢復、延遲附件保持原對話、刪除後忽略延遲附件，以及串流 checkpoint、不合規串流保留原回答／後續訊息、501 個對話及 12 MB JSONL 備份還原。首事件錯誤涵蓋 usage-only／錯誤 role／錯誤 index／空 delta／未知 finish_reason。兩項保留瀏覽器頁面的真實 HTTP fixture 重啟流程包含 3 筆舊紀錄轉 1 筆新請求、205 筆舊紀錄轉 150 筆新請求，以及短暫 503 保留紀錄、重啟後第二頁載入、About 即時刷新與草稿保留。證據見 docs/MONITOR-FIXES-0.2.3.md。
+
+0.2.4 的四項 history.cjs 流程在同一服務新增 150 筆 API 請求，驗證小量／滿 200 筆列表的斷線恢復、隱藏後恢復，以及只讓第二頁失敗後重試。逐項比較完整 ID 與順序，確認零缺漏、零過期紀錄、保留草稿，失敗期間保留前一份完整列表。隱藏案例使用受控 document.hidden／visibilitychange 模擬，檢查暫停輪詢與恢復 handler，不宣稱已測試 OS 最小化或所有瀏覽器的背景節流。restart.cjs 與 history.cjs 僅停止自己建立的 fixture 程序樹。證據見 docs/MONITOR-FIXES-0.2.4.md。
 
 真實模型網頁 smoke 另驗證草稿跨 Monitor／About。執行 `npm.cmd run test:ui:real`，可用 LAYERFERRY_UI_REPORT 指定報告絕對路徑，截圖依實際版本命名。
 
