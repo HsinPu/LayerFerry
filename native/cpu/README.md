@@ -1,3 +1,5 @@
+> 歷史開發參考：第一版僅支援 Qwen3.8-Flash-Next，尚未啟用 Q2_0 CPU expert hybrid。此處保留 Q4_K／Q6_K 原生核心的建置與測試紀錄，不是本版安裝步驟。現行範圍见 [README](../../README.md)。
+
 # LayerFerry 原生 CPU 專家後端
 
 本目錄提供已實作的 Windows x86_64 CPU 專家計算：直接讀取 RAM 中的 Q4_K／Q6_K packed 權重，執行 gate／up、SiLU、down，回傳未加路由權重的 FP32 結果。LayerFerry 的模型 adapter、GPU、KV、路由與服務仍由自己的 Python 引擎管理。

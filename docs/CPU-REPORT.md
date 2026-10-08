@@ -1,3 +1,5 @@
+> 歷史記錄：本文件保存先前 OLMoE／Qwen3／CPU 的設計或交付證據。第一版目前僅支援 Qwen3.8-Flash-Next；舊模型與 CPU hybrid 未啟用。現行範圍見 [README](../README.md) 與 [第一版驗收](FLASH-NEXT-V1.md)。
+
 # LayerFerry CPU／GPU 混合推理實測
 
 日期：2026-10-07。這份報告記錄本機 OLMoE Q4_K_M 的 CPU expert 實作與驗證，原始 JSON、trace、API 證據保存在專案 `reports/`；執行產物不加入 Git。

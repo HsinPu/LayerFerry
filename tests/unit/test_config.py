@@ -37,11 +37,10 @@ def test_chunk_requires_integer(value):
         config.validate()
 
 
-def test_hybrid_defaults_preserve_gpu_only_and_roundtrip(tmp_path):
+def test_flash_gpu_defaults_and_roundtrip(tmp_path):
     import yaml
     config = EngineConfig()
     assert config.expert_execution.mode == "gpu_only"
-    config.expert_execution.mode = "hybrid"
     config.expert_execution.fixed_cpu_miss_fraction = 0.25
     config.cpu_backend.implementation = "ggml_quant"
     config.validate()
@@ -78,7 +77,6 @@ def test_reject_invalid_cpu_backend(field, value):
 @pytest.mark.parametrize("threads,valid", [(72, True), (73, False)])
 def test_native_thread_limit_matches_backend(threads, valid):
     config = EngineConfig()
-    config.expert_execution.mode = "hybrid"
     config.cpu_backend.implementation = "ggml_quant"
     config.cpu_backend.native_threads = threads
     if valid:

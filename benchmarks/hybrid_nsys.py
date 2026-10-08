@@ -152,4 +152,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit("Historical profiler only; Flash-Next CPU hybrid is not supported in this release.")

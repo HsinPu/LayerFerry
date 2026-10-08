@@ -9,24 +9,24 @@ import yaml
 
 @dataclass
 class ModelConfig:
-    id: str = "layerferry-olmoe"
-    source_repo: str = "bartowski/OLMoE-1B-7B-0924-Instruct-GGUF"
-    local_path: str = "models/allenai/OLMoE-1B-7B-0924-Instruct/quantized/bartowski/Q4_K_M/OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf"
-    tokenizer_path: str = "models/allenai/OLMoE-1B-7B-0924-Instruct/quantized/bartowski/Q4_K_M/tokenizer"
-    prepared_dir: str = "models/allenai/OLMoE-1B-7B-0924-Instruct/prepared"
-    expected_sha256: str = "3bd9ec48045f526508956ef663c5c11dbb3ef791a06f4e10a6be88379c40e1fe"
-    revision: str = "7448e4317d367a3d6838fe367fe996758da6fc6e"
-    adapter: str = "olmoe"
-    weight_format: str = "gguf"
-    quantization_label: str = "Q4_K_M"
-    compute_dtype: str = "float16"
+    id: str = 'layerferry-qwen38-flash-next-q2'
+    source_repo: str = 'ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF'
+    local_path: str = 'models/Qwen/Qwen3.8-Flash-Next/quantized/ISTA-DASLab/Q2_0/Qwen3.8-Flash-Next-GSQ-RCO-Q2_0-00001-of-00002.gguf'
+    tokenizer_path: str = 'models/Qwen/Qwen3.8-Flash-Next/quantized/ISTA-DASLab/Q2_0/tokenizer'
+    prepared_dir: str = 'models/Qwen/Qwen3.8-Flash-Next/quantized/ISTA-DASLab/Q2_0/prepared'
+    expected_sha256: str = '69820c02ec7d0b45ef2ebb19d6620299db749fe2aded7f39f93c6b88b199b720'
+    revision: str = 'ed59f92082b1e93c0e96d60a8b11aab089b52f09'
+    adapter: str = 'qwen4exp'
+    weight_format: str = 'gguf'
+    quantization_label: str = 'GSQ-RCO-Q2_0'
+    compute_dtype: str = 'float32'
 
 
 @dataclass
 class RuntimeConfig:
     device: str = "cuda:0"
-    max_context: int = 2048
-    prefill_chunk_tokens: int = 128
+    max_context: int = 512
+    prefill_chunk_tokens: int = 8
     active_requests: int = 1
     cpu_threads: int = 8
 
@@ -34,7 +34,7 @@ class RuntimeConfig:
 @dataclass
 class CacheConfig:
     storage: str = "packed"
-    capacity_gib: float = 2.0
+    capacity_gib: float = 0.5
     policy: str = "per_layer_lru"
 
 
@@ -72,7 +72,7 @@ class HybridBufferConfig:
 @dataclass
 class ServingConfig:
     host: str = "127.0.0.1"
-    port: int = 8082
+    port: int = 8083
     queue_depth: int = 4
     request_history: int = 200
     web_dist: str = "web/dist"
@@ -83,7 +83,7 @@ class SamplingConfig:
     temperature: float = 0.6
     top_p: float = 0.95
     top_k: int = 20
-    max_tokens: int = 256
+    max_tokens: int = 128
     seed: int | None = None
 
 
@@ -160,8 +160,6 @@ class EngineConfig:
                 raise ValueError("Experimental Flash-Next reference compute requires float32")
             if self.expert_execution.mode != "gpu_only":
                 raise ValueError("Flash-Next Q2_0 hybrid CPU dispatch is not implemented")
-        elif self.model.compute_dtype != "float16":
-            raise ValueError("Only float16 compute is implemented for OLMoE and Qwen3")
         if not self.runtime.device.startswith("cuda"):
             raise ValueError("A CUDA device is required for inference")
         if not 1 <= self.runtime.max_context <= 4096:

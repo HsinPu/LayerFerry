@@ -35,23 +35,21 @@ def test_profile_activation_replaces_cache_before_rebinding_and_rolls_back(monke
     monkeypatch.setattr(module.torch.cuda, "synchronize", lambda device: log.append("sync"))
     monkeypatch.setattr(module.torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(module, "ExpertCache", lambda *args: new_cache)
-
     def configure():
         assert engine.cache is new_cache
-        assert engine.config.expert_execution.mode == "hybrid"
+        assert engine.config.model.adapter == "qwen4exp"
+        assert engine.config.expert_execution.mode == "gpu_only"
         log.append("configure")
-        if fails:
-            raise RuntimeError("configure failed")
-
+        if fails: raise RuntimeError("configure failed")
     engine.configure_expert_execution = configure
     if fails:
         with pytest.raises(RuntimeError, match="configure failed"):
-            activate_profile(engine, PROFILES["native8-overlap"])
+            activate_profile(engine, PROFILES["gpu"])
         assert engine.cache is old_cache and engine.config is config
     else:
-        details = activate_profile(engine, PROFILES["native8-overlap"])
+        details = activate_profile(engine, PROFILES["gpu"])
         assert engine.cache is new_cache
-        assert details["requested"]["native_threads"] == 8
+        assert details["effective"]["execution"]["mode"] == "gpu_only"
     assert log == ["drain", "sync", "configure"]
 
 

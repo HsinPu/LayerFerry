@@ -82,52 +82,34 @@ def test_download_without_pinned_hash_is_rejected(downloader, tmp_path):
                             expected_size=target.stat().st_size)
 
 
-def test_main_uses_only_pinned_urls_and_verified_hashes(downloader, tmp_path, monkeypatch):
-    tokenizer_repo = "allenai/OLMoE-1B-7B-0924-Instruct"
-    tokenizer_revision = "7f1c97f440f06ce36705e4f2b843edb5925f4498"
-    tokenizer_hashes = {
-        "config.json": "42ea6f5fe31e9243290ba3c348a4ad615b88a6fbc6e10544e21a87b6dff5da6c",
-        "tokenizer.json": "b1fb1517c84c6d516ff43adcebe7a1986ce7ed3e2533dc2c22b40337d2d24167",
-        "tokenizer_config.json": "d3079f9c26a02fd28ee8d9bdfea4e96da7f5e803e06707ec8d1511acaaac7864",
-        "special_tokens_map.json": "cf22141a130514760f6280166b8d1c9a56610578188aad0790eb6eaf6ea1eb08",
-        "generation_config.json": "77cf3f0caaa5e6d6972d910c70ca03f64fc47eccb4374082bdc8fc7b2c524a45",
-    }
+def test_default_download_is_flash_and_binds_all_pinned_assets(downloader, tmp_path, monkeypatch):
+    catalog = downloader.load_catalog("qwen38-flash-next-gsq-q2")
     calls = []
-    monkeypatch.setattr(downloader, "MODEL_DIR", tmp_path)
-    monkeypatch.setattr(downloader, "TOKENIZER_DIR", tmp_path / "tokenizer")
-
-    def download(url, target, expected_size=None, expected_hash=None):
-        calls.append((url, target, expected_size, expected_hash))
-
-    def forbidden_request(*args, **kwargs):
-        pytest.fail("main must not discover a revision from the remote main branch")
-
-    monkeypatch.setattr(downloader, "download", download)
-    monkeypatch.setattr(downloader, "request", forbidden_request)
+    monkeypatch.setattr(downloader, "ROOT", tmp_path)
+    monkeypatch.setattr(downloader, "load_catalog", lambda name: catalog if name == catalog["id"] else pytest.fail(name))
+    monkeypatch.setattr(downloader, "download", lambda *args, **kwargs: calls.append((args, kwargs)))
+    monkeypatch.setattr(downloader, "request", lambda *args, **kwargs: pytest.fail("No remote revision discovery"))
     downloader.main()
-    assert calls[0] == (
-        f"https://huggingface.co/{downloader.REPO}/resolve/{downloader.REVISION}/{downloader.FILE}?download=true",
-        tmp_path / downloader.FILE, downloader.SIZE, downloader.SHA256,
-    )
-    assert calls[1:] == [
-        (f"https://huggingface.co/{tokenizer_repo}/resolve/{tokenizer_revision}/{filename}",
-         tmp_path / "tokenizer" / filename, None, digest)
-        for filename, digest in tokenizer_hashes.items()
-    ]
-    manifest = json.loads((tmp_path / "download-manifest.json").read_text(encoding="utf-8"))
-    assert manifest["tokenizer_source_repo"] == tokenizer_repo
-    assert manifest["tokenizer_revision"] == tokenizer_revision
-    assert manifest["tokenizer_files"] == [
-        {"file": filename, "sha256": digest} for filename, digest in tokenizer_hashes.items()
-    ]
+    assert len(calls) == 2 + len(catalog["tokenizer_files"])
+    assert all("/resolve/ed59f92082b1e93c0e96d60a8b11aab089b52f09/Q2_0/" in c[0][0] for c in calls[:2])
+    directory = tmp_path / catalog["model_dir"]
+    for call, (name, digest) in zip(calls[2:], catalog["tokenizer_files"].items()):
+        assert call[0] == (f"https://huggingface.co/Qwen/Qwen3.8-Flash-Next/resolve/{catalog['tokenizer_revision']}/{name}",
+                           directory / "tokenizer" / name)
+        assert call[1] == {"expected_hash": digest}
+    receipt = json.loads((directory / "download-manifest.json").read_text())
+    assert receipt["all_sha256_verified"] and receipt["files"] == catalog["files"]
 
 
-def test_qwen_catalog_pins_all_assets(downloader):
-    catalog = downloader.load_catalog("qwen3-30b-a3b-q4km")
-    assert catalog["adapter"] == "qwen3moe" and catalog["size"] == 18556685824
-    assert "special_tokens_map.json" not in catalog["tokenizer_files"]
-    assert len(catalog["tokenizer_files"]) == 6
-    assert catalog["revision"] == "e4d4bafdfb96a411a163846265362aceb0b9c63a"
+@pytest.mark.parametrize("name", ["olmoe-q4km", "qwen3-30b-a3b-q4km"])
+def test_legacy_download_is_rejected_before_network_or_file_write(downloader, tmp_path, monkeypatch, name):
+    monkeypatch.setattr(downloader, "ROOT", tmp_path)
+    monkeypatch.setattr(downloader, "download", lambda *a, **k: pytest.fail("Unsupported download must not run"))
+    with pytest.raises(ValueError, match="only Qwen3.8-Flash-Next"):
+        downloader.load_catalog(name)
+    with pytest.raises(SystemExit): downloader.main(["--model", name])
+    assert not list(tmp_path.iterdir())
+
 
 @pytest.mark.parametrize("name", ["../qwen", "Qwen", "qwen/model", "", ".."])
 def test_catalog_id_cannot_escape_directory(downloader, name):

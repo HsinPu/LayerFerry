@@ -7,6 +7,8 @@ status: "CPU 後端與固定混合 decode 已實作；進階調校範圍見 CPU-
 author: "Codex"
 ---
 
+> 歷史記錄：本文件保存先前 OLMoE／Qwen3／CPU 的設計或交付證據。第一版目前僅支援 Qwen3.8-Flash-Next；舊模型與 CPU hybrid 未啟用。現行範圍見 [README](../README.md) 與 [第一版驗收](FLASH-NEXT-V1.md)。
+
 # 1. 概覽
 
 本規格加入的是 **CPU 專家矩陣計算**。完整 GGUF 量化專家仍保存在 RAM；GPU 常駐 embedding、attention、router、LM head 與 KV。Decode 時，GPU 執行已快取專家以及適合搬入 GPU 的專家，CPU 從 RAM 直接計算部分未命中專家；兩路結果回到 GPU，依模型原有路由權重合併。

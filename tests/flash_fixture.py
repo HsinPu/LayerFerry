@@ -33,7 +33,7 @@ def write_shard(path,metadata,tensors):
     Path(path).write_bytes(header+data)
 
 
-def make_flash(tmp_path, *, experts_q2=False):
+def make_flash(tmp_path, *, experts_q2=False, missing=None, bad_shape=None):
     a=Qwen4ExpAdapter(); p="qwen4exp."
     meta={"general.architecture": "qwen4exp",
         p+"block_count":2,p+"expert_count":4,p+"expert_used_count":2,
@@ -55,7 +55,8 @@ def make_flash(tmp_path, *, experts_q2=False):
     rng=np.random.default_rng(832)
     weights={}; tensors=[]
     for name,shape in shapes.items():
-        if name=="per_layer_token_embd.weight": continue
+        if name=="per_layer_token_embd.weight" or name==missing: continue
+        if name==bad_shape: shape=(*shape[:-1],shape[-1]*2)
         scale=.12/np.sqrt(shape[-1])
         w=rng.normal(0,scale,shape).astype(np.float32)
         if "norm" in name: w.fill(1.)

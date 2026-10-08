@@ -25,6 +25,9 @@ def discover_shards(path):
 
 
 def read_flash_gguf(path, expected_sha256=None, *, adapter=None):
+    from layerferry.models.adapters.registry import get_adapter
+    if adapter is not None:
+        adapter = get_adapter(adapter.architecture)
     paths=discover_shards(path)
     readers,tensors,identities=[],[],[]
     names=set()
@@ -71,7 +74,12 @@ def read_flash_gguf(path, expected_sha256=None, *, adapter=None):
                 if key in metadata and key not in {"split.no"} and metadata[key] != value:
                     raise ValueError(f"GGUF shard metadata mismatch: {key}")
     from layerferry.models.adapters.registry import get_adapter
-    adapter=adapter or get_adapter(metadata.get("general.architecture"))
+    architecture = metadata.get("general.architecture")
+    try:
+        actual_adapter = get_adapter(architecture)
+    except ValueError as error:
+        raise ValueError(f"Unsupported GGUF architecture: {architecture!r}; only Qwen3.8-Flash-Next is supported") from error
+    adapter = adapter or actual_adapter
     if adapter.architecture != "qwen4exp" or metadata.get("general.architecture") != adapter.architecture:
         raise ValueError("Configured adapter disagrees with GGUF architecture")
     dimensions=adapter.manifest_dimensions(metadata)

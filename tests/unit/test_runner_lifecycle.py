@@ -37,17 +37,13 @@ def engine(monkeypatch):
 
 def test_failed_candidate_preserves_live_dispatch_and_effective_config(engine, monkeypatch):
     old = Owner()
-    engine.dispatcher = old
-    engine.model.expert_layer_execute = old
-    engine._effective_execution = tuple(deepcopy(getattr(engine.config, key)) for key in
-        ('expert_execution', 'cpu_backend', 'hybrid_buffers'))
-    candidate = Owner()
-    monkeypatch.setattr('layerferry.backends.cpu_reference.CPUReferenceBackend', lambda *_: candidate)
-    monkeypatch.setattr(runner, 'HybridExpertDispatcher', lambda *a, **k: (_ for _ in ()).throw(ValueError('candidate failed')))
-    engine.config.expert_execution.mode = 'hybrid'
+    engine.dispatcher = engine.model.expert_layer_execute = old
+    def fail(*_):
+        raise ValueError('candidate failed')
+    monkeypatch.setattr(runner, 'GPUOnlyDispatcher', fail)
     with pytest.raises(ValueError, match='candidate failed'):
         engine.configure_expert_execution()
-    assert old.closed == 0 and candidate.closed == 1
+    assert old.closed == 0
     assert engine.dispatcher is old and engine.model.expert_layer_execute is old
     assert engine.ready and engine.config.expert_execution.mode == 'gpu_only'
 
@@ -172,7 +168,7 @@ def test_hybrid_enable_capacity_failure_rolls_back_before_backend_allocation(eng
     def unexpected_backend(*_):
         pytest.fail("Insufficient capacity must be rejected before constructing a backend")
     monkeypatch.setattr('layerferry.backends.cpu_reference.CPUReferenceBackend', unexpected_backend)
-    with pytest.raises(RuntimeError, match=f'Insufficient {resource}'):
+    with pytest.raises(ValueError, match='hybrid CPU'):
         engine.configure_expert_execution()
     assert engine.config.expert_execution.mode == 'gpu_only'
     assert engine.ready and engine.status()['state'] == 'Idle'
@@ -180,31 +176,18 @@ def test_hybrid_enable_capacity_failure_rolls_back_before_backend_allocation(eng
     assert engine.cpu_backend is None and engine.runtime_cpu_plan == before_runtime
 
 
-def test_same_budget_hybrid_enable_checks_only_extra_capacity_and_preserves_load_plan(engine, monkeypatch):
-    old, backend, hybrid, gpu = Owner(), Owner(), Owner(), Owner()
+def test_same_budget_hybrid_is_rejected_and_preserves_load_plan(engine, monkeypatch):
+    old = Owner()
     engine.dispatcher = engine.model.expert_layer_execute = old
     engine.memory_plan = {"requested_budget_bytes": 2 << 30, "cpu_expert_enabled": False}
     startup_plan = deepcopy(engine.memory_plan)
     engine.config.expert_execution.mode = 'hybrid'
-    expected = runner.plan_cpu_memory(engine.store.manifest, engine.config)
-    monkeypatch.setattr(runner.psutil, 'virtual_memory', lambda: SimpleNamespace(
-        available=expected['hybrid_host_extra_budget_bytes']))
-    monkeypatch.setattr(runner.torch.cuda, 'mem_get_info', lambda *_: (
-        expected['hybrid_gpu_workspace_bytes'], expected['hybrid_gpu_workspace_bytes']))
-    monkeypatch.setattr('layerferry.backends.cpu_reference.CPUReferenceBackend', lambda *_: backend)
-    monkeypatch.setattr(runner, 'HybridExpertDispatcher', lambda *a, **k: hybrid)
-    monkeypatch.setattr(runner, 'GPUOnlyDispatcher', lambda *_: gpu)
-    monkeypatch.setattr(runner, 'plan_memory', lambda *_: pytest.fail('Resident model must not be budgeted twice'))
-    engine.configure_expert_execution()
-    assert old.closed == 1 and engine.ready
-    assert engine.dispatcher is engine.model.expert_layer_execute is hybrid
-    assert engine.cpu_backend is backend and engine.runtime_cpu_plan == expected
-    assert engine.metrics()['runtime_cpu_plan'] == expected
-    assert engine.memory_plan == startup_plan
-    engine.config.expert_execution.mode = 'gpu_only'
-    engine.configure_expert_execution()
-    assert hybrid.closed == backend.closed == 1
-    assert engine.dispatcher is gpu and engine.runtime_cpu_plan['cpu_expert_enabled'] is False
+    monkeypatch.setattr(runner, 'HybridExpertDispatcher', lambda *a, **k: pytest.fail('Unsupported hybrid must not construct'))
+    with pytest.raises(ValueError, match='hybrid CPU'):
+        engine.configure_expert_execution()
+    assert old.closed == 0 and engine.ready
+    assert engine.dispatcher is engine.model.expert_layer_execute is old
+    assert engine.cpu_backend is None and engine.config.expert_execution.mode == 'gpu_only'
     assert engine.memory_plan == startup_plan
 
 

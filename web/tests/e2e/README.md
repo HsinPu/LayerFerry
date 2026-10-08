@@ -16,7 +16,7 @@ run.cjs 每個流程建立獨立 browser context、IndexedDB 與本機隨機 por
 
 # 真實引擎網頁 smoke
 
-在實際引擎啟動後，開啟 `http://127.0.0.1:8082/`。此流程使用真實模型，沒有模擬回答。
+在實際引擎啟動後，開啟 `http://127.0.0.1:8083/`。此流程使用真實模型，沒有模擬回答。
 
 1. 確認 Chat、Monitor、About 都可以用 Tab / Enter 操作；模型未就緒時送出停用，斷線有明確提示。
 2. About 核對 model ID、GGUF 量化、revision、有效 context、GPU / RAM 和 capability；複製 URL / ID。
@@ -27,7 +27,7 @@ run.cjs 每個流程建立獨立 browser context、IndexedDB 與本機隨機 por
 7. Monitor 與同時執行的 API 請求核對 web / api 來源、排隊、速度、訪問分母與權重快取；無感測值顯示 N/A。
 8. 桌面、窄螢幕和兩種主題檢查；隱藏分頁後確認輪詢暫停，回到分頁後繼續。
 
-自動單元檢查：`npm.cmd test`。正式建置：`npm.cmd run build`。開發代理：`npm.cmd run dev`，指向本機 8082。
+自動單元檢查：`npm.cmd test`。正式建置：`npm.cmd run build`。開發代理：`npm.cmd run dev`，指向本機 8083。
 
 實作階段已用背景瀏覽器檢查桌面 / 行動 breakpoint、淺深主題、Shift+Enter、未就緒、N/A 與 API 斷線狀態。
 

@@ -1,3 +1,7 @@
+# Historical OLMoE quantization helper; retired from the first-release CLI.
+if __name__ == "__main__":
+    raise SystemExit("Use the Flash-Next Q2_0 checks: pytest tests/unit/test_flash_weights.py")
+
 import json
 import sys
 import time

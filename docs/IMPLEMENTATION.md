@@ -1,3 +1,5 @@
+> 歷史記錄：本文件保存先前 OLMoE／Qwen3／CPU 的設計或交付證據。第一版目前僅支援 Qwen3.8-Flash-Next；舊模型與 CPU hybrid 未啟用。現行範圍見 [README](../README.md) 與 [第一版驗收](FLASH-NEXT-V1.md)。
+
 # LayerFerry 0.1.0 實作與測試報告
 
 2026-10-07。使用者授權建立引擎、下載模型、實際載入及推理。程式在 `C:\Users\win10\Desktop\LayerFerry`，使用獨立 `.venv`；模型與測試產物保存在專案內。

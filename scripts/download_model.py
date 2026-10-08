@@ -12,22 +12,7 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
-REPO = 'bartowski/OLMoE-1B-7B-0924-Instruct-GGUF'
-REVISION = '7448e4317d367a3d6838fe367fe996758da6fc6e'
-FILE = 'OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf'
-SHA256 = '3bd9ec48045f526508956ef663c5c11dbb3ef791a06f4e10a6be88379c40e1fe'
-SIZE = 4213513024
-TOKENIZER_REPO = 'allenai/OLMoE-1B-7B-0924-Instruct'
-TOKENIZER_REVISION = '7f1c97f440f06ce36705e4f2b843edb5925f4498'
-TOKENIZER_SHA256 = {
-    'config.json': '42ea6f5fe31e9243290ba3c348a4ad615b88a6fbc6e10544e21a87b6dff5da6c',
-    'tokenizer.json': 'b1fb1517c84c6d516ff43adcebe7a1986ce7ed3e2533dc2c22b40337d2d24167',
-    'tokenizer_config.json': 'd3079f9c26a02fd28ee8d9bdfea4e96da7f5e803e06707ec8d1511acaaac7864',
-    'special_tokens_map.json': 'cf22141a130514760f6280166b8d1c9a56610578188aad0790eb6eaf6ea1eb08',
-    'generation_config.json': '77cf3f0caaa5e6d6972d910c70ca03f64fc47eccb4374082bdc8fc7b2c524a45',
-}
-MODEL_DIR = ROOT / 'models/allenai/OLMoE-1B-7B-0924-Instruct/quantized/bartowski/Q4_K_M'
-TOKENIZER_DIR = MODEL_DIR / 'tokenizer'
+DEFAULT_MODEL = "qwen38-flash-next-gsq-q2"
 
 def request(url: str, headers: dict | None = None):
     return urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'LayerFerry/0.1.0', **(headers or {})}), timeout=60)
@@ -88,10 +73,14 @@ def download(url: str, target: Path, expected_size: int | None = None, expected_
 def load_catalog(catalog_id: str) -> dict:
     if not isinstance(catalog_id, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", catalog_id):
         raise ValueError("Catalog ID must be a safe lowercase identifier")
+    if catalog_id != DEFAULT_MODEL:
+        raise ValueError("This release downloads only Qwen3.8-Flash-Next; use qwen38-flash-next-gsq-q2")
     path = ROOT / "configs/model-catalog" / (catalog_id + ".json")
     catalog = json.loads(path.read_text(encoding="utf-8"))
     if catalog.get("id") != catalog_id:
         raise ValueError("Catalog ID does not match its file")
+    if catalog.get("adapter") != "qwen4exp":
+        raise ValueError("Catalog must use the Flash-Next qwen4exp adapter")
     for key in ("revision", "tokenizer_revision"):
         if not re.fullmatch(r"[0-9a-f]{40}", catalog.get(key, "")):
             raise ValueError("Catalog requires pinned revision hashes")
@@ -141,12 +130,11 @@ def load_catalog(catalog_id: str) -> dict:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", default="olmoe-q4km", help="ID in configs/model-catalog")
+    parser.add_argument("--model", default=DEFAULT_MODEL, choices=[DEFAULT_MODEL], help="Supported Flash-Next catalog")
     args = parser.parse_args([] if argv is None else argv)
     catalog = load_catalog(args.model)
-    # Retain the public OLMoE constants and override points used by earlier scripts.
-    model_dir = MODEL_DIR if args.model == "olmoe-q4km" else ROOT / catalog["model_dir"]
-    tokenizer_dir = TOKENIZER_DIR if args.model == "olmoe-q4km" else model_dir / "tokenizer"
+    model_dir = ROOT / catalog["model_dir"]
+    tokenizer_dir = model_dir / "tokenizer"
     repo, revision, filename = catalog["source_repo"], catalog["revision"], catalog["file"]
     model_files = catalog.get("files") or [{"file": filename, "remote": filename,
                                            "size": catalog["size"], "sha256": catalog["sha256"]}]

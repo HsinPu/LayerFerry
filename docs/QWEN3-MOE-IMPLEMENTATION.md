@@ -1,3 +1,5 @@
+> 歷史記錄：本文件保存先前 OLMoE／Qwen3／CPU 的設計或交付證據。第一版目前僅支援 Qwen3.8-Flash-Next；舊模型與 CPU hybrid 未啟用。現行範圍見 [README](../README.md) 與 [第一版驗收](FLASH-NEXT-V1.md)。
+
 # Qwen3 MoE 實作與測試報告
 
 Qwen3-30B-A3B 官方 Q4_K_M 已完成 adapter、GGUF / tokenizer / 容量規則、GPU 推理、CPU 混合分派與既有服務整合。原 OLMoE 保留並通過真實推理回歸。本次完成核准規劃的 A–F；沒有進行速度優化、commit 或 push。

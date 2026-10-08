@@ -1,3 +1,4 @@
+# Historical profile: unsupported in the Flash-Next-only first release.
 model:
   id: layerferry-qwen3-30b-a3b
   source_repo: Qwen/Qwen3-30B-A3B-GGUF

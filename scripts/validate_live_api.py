@@ -251,7 +251,7 @@ def run(base_url: str, report_path: Path, timeout: float) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base-url", default="http://127.0.0.1:8082")
+    parser.add_argument("--base-url", default="http://127.0.0.1:8083")
     parser.add_argument("--report", type=Path, default=Path(__file__).resolve().parents[1] / "reports" / "live-api.json")
     parser.add_argument("--timeout", type=float, default=900.0, help="Read timeout for slow real inference")
     args = parser.parse_args()

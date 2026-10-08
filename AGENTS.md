@@ -5,26 +5,22 @@
 ## 專案與架構
 
 - Python 3.12、PyTorch CUDA、FastAPI；網頁為 React／TypeScript，包含 Chat、Monitor、About。依賴與版本以 `pyproject.toml`、鎖檔和 `web/package.json` 為準。
-- LayerFerry 執行自己的模型 forward 和專家計算。Python 管理模型、路由、快取與 API；optional native CPU backend 負責量化 expert 計算。
+- LayerFerry 執行自己的模型 forward 和專家計算。Python 管理模型、路由、快取與 API；optional native CPU backend 只保留為開發參考，本版未啟用。
 - 完整 routed experts 保存在自有、不可變的 packed RAM buffer；GPU 快取部分 packed experts，使用有界反量化工作區。不得把整份專家展開成 FP16／FP32 常駐 RAM 或 GPU。
 - GPU 非專家權重與工作區 dtype 依 model profile 決定，不能硬寫成 FP16。Flash-Next 的 PLE 表使用獨立唯讀 mapping、按需解碼列，不能展開整張表。
 - 快取槽使用租約和 CUDA events 管理生命週期；取消、錯誤與卸載須等待未完成計算、回收工作區及關閉 mapping，避免覆寫仍在使用的專家。
 - 每個請求獨立持有 KV／recurrent state，結束、取消和失敗後清理。目前一個 active GPU 請求配有界等待佇列，尚未實作跨請求 prefix cache。
 
-## 支援模型
+## 第一版唯一支援模型
 
-| 模型 | Adapter | 已驗證權重 | 計算與執行 |
-| --- | --- | --- | --- |
-| OLMoE-1B-7B-0924-Instruct | `olmoe` | bartowski Q4_K_M | FP16；GPU 或 CPU 混合 Decode |
-| Qwen3-30B-A3B | `qwen3moe` | Qwen 官方 Q4_K_M | FP16；GPU 或 CPU 混合 Decode |
-| Qwen3.8-Flash-Next | `qwen4exp` | ISTA-DASLab GSQ＋RCO Q2_0，完整兩分片 | FP32 參考實作；GPU-only，實驗支援 |
-
-- OLMoE／Qwen3 支援 F32／F16／Q4_K／Q6_K tensors。Flash-Next routed experts 後端接受 Q2_0／F16／F32；實際完整模型僅驗證上述 Q2_0 配方，IQ3_S expert 尚未實作。
-- Flash-Next 已實作 Gated Residual、GDN、gated QSA／indexer、PLE n-gram 與 shared expert。量化檔仍是混合配方；FP32 指運算精度。
-- Flash-Next profile 目前 context 512、GPU cache 0.5 GiB；runtime 上限 4096。原模型 metadata 的 262144 context 不代表已支援或驗證 256K。短算術與中文 SSE 通過，只能作為初步正確性證據。
-- CPU 混合目前針對 OLMoE／Qwen3 的 B1 Decode；Prefill 使用 GPU。Flash-Next CPU Q2_0 hybrid 尚未實作。
-- OpenAI 文字 Chat Completions、SSE、usage、sampling 與取消可用。Tool calling、思考控制／reasoning_effort、圖片、Responses、MTP、DFlash、多 GPU 尚未實作。
-- 新增模型須實作／驗證 adapter geometry、forward、實際量化後端、tokenizer、容量計畫、profile 及 catalog。同步更新 README 支援表。僅能讀 metadata、改 architecture 標籤或接上第三方推理服務，不算模型推理支援。
+- **Qwen3.8-Flash-Next**，adapter `qwen4exp`，ISTA-DASLab GSQ＋RCO Q2_0 完整兩分片，共 66.42 GB。
+- FP32 參考計算、GPU-only、非思考文字生成。Routed experts 支援 Q2_0／F16／F32；完整模型僅驗證此 Q2_0 配方。IQ3_S 尚未實作。
+- HC／Gated Residual、GDN、gated QSA／indexer、PLE n-gram、shared expert 已實作；FP32 是運算精度。
+- 預設 context 512、cache 0.5 GiB、prefill chunk 8、8083；EngineConfig、default.yaml 與 Flash profile 保持一致。Runtime 上限 4096，native metadata 262144 不代表已驗證 256K。
+- CPU 管理 tokenizer、檔案、路由與 H2D；Q2_0 CPU expert hybrid 未實作，不得啟用或宣告。
+- OpenAI 文字 Chat Completions、SSE、usage、sampling、取消可用。Tool calling、思考控制／reasoning_effort、圖片、Responses、MTP、DFlash、多 GPU 未實作。
+- OLMoE／Qwen3 的程式、fixtures、profile、catalog 和報告保留為歷史／開發參考；不註冊、不自動 fallback。所有公開模型選擇與 loader 都要拒絕，明確傳入舊 adapter 也不能繞過。
+- 新增其他模型屬於後續版本的明確範圍變更；需新的 adapter、forward、量化、tokenizer、容量與完整模型生成驗證。不要自行恢復已退出支援的模型。
 
 ## 程式與資料位置
 
@@ -44,14 +40,14 @@
 
 ## 命令與驗證
 
-在專案根目錄使用專案內 `.venv`。新環境 setup 見 [README](README.md)；native CPU 建置見 [native/cpu/README.md](native/cpu/README.md)。
+在專案根目錄使用專案內 `.venv`。新環境 setup 見 [README](README.md)。[native CPU 建置](native/cpu/README.md) 為歷史開發參考，不是本版安裝步驟。
 
 ```powershell
 # Python 單元與契約測試
 .venv/Scripts/python.exe -m pytest -q --tb=short
 # 按修改範圍先執行對應測試
 .venv/Scripts/python.exe -m pytest -q tests/unit/test_flash_ops.py tests/unit/test_flash_weights.py
-# OLMoE 實際模型一致性驗證
+# 預設 Flash-Next 真實模型／HTTP／SSE 驗證
 .venv/Scripts/python.exe scripts/validate_model.py
 # Flash-Next 真實載入、OpenAI HTTP／SSE；完成後自動卸載
 .venv/Scripts/python.exe scripts/validate_flash_model.py
@@ -71,11 +67,9 @@ git diff --check
 
 ## 手動啟動
 
-- OLMoE：`start_layerferry.bat`／`start_layerferry_cpu.bat`。
-- Qwen3：`start_qwen3_moe.bat`／`start_qwen3_moe_cpu.bat`。
-- 前兩者使用 8082，擇一啟動。模型 ID 與 profile 詳見 README。
-- Flash-Next：`start_qwen38_flash_next.bat`，使用 `configs/qwen38-flash-next-gpu.yaml`、8083，model ID `layerferry-qwen38-flash-next-q2`。
-- `Model ready` 後再發請求；Ctrl+C 停止與卸載。保留使用者正在運行的其他服務，先確認埠與容量。
+- `start_layerferry.bat` 與 `start_qwen38_flash_next.bat` 均啟動唯一 Flash-Next profile，8083，model ID `layerferry-qwen38-flash-next-q2`。
+- 預設 CLI／安裝／下载全部使用 Flash-Next。舊模型與 CPU 啟動檔只回報退出支援，不能繼續啟動。
+- `Model ready` 後再發請求；Ctrl+C 停止與卸載。保留使用者的本機模型資料及正在運行的其他服務，先確認埠與容量。
 
 ## Git 與來源
 
@@ -88,4 +82,4 @@ git diff --check
 
 若 CodeGraph MCP 可用，結構、架構及 flow 問題優先 `codegraph_explore`；symbol 定位用 `codegraph_search`，呼叫關係用 callers／callees，影響分析用 impact，單一完整定義用 node。使用回傳 source；pending sync 的檔案直接讀取核對。Literal、註解及日誌用 `rg`；工具未提供或未覆蓋細節時再直接讀檔／搜尋。若回報未初始化，提出 Windows 命令 `codegraph.cmd init -i`，不要使用可能被 execution policy 阻擋的 `.ps1` shim。
 
-相關文件：[模型與啟動](README.md)、[模型儲存](docs/MODEL-STORAGE.md)、[Flash-Next](docs/FLASH-NEXT.md)、[CPU 狀態](docs/CPU-STATUS.md)、[網頁／API](docs/WEB-API.md)。
+相關文件：[模型與啟動](README.md)、[模型儲存](docs/MODEL-STORAGE.md)、[Flash-Next](docs/FLASH-NEXT.md)、[歷史 CPU 狀態](docs/CPU-STATUS.md)、[網頁／API](docs/WEB-API.md)。

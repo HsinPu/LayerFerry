@@ -47,7 +47,7 @@ def test_extra_host_pool_budget_is_checked_before_load():
         check_host_ram(1024, 1024**3 + extra, extra)
 
 
-def test_qwen_kv_budget_uses_128_dim_and_includes_growth_and_logits():
+def test_fp32_kv_budget_uses_head_dim_and_includes_growth_and_logits():
     from types import SimpleNamespace
     from layerferry.config import EngineConfig
     from layerferry.memory.planner import plan_memory
@@ -57,9 +57,10 @@ def test_qwen_kv_budget_uses_128_dim_and_includes_growth_and_logits():
     store = SimpleNamespace(manifest=manifest, tensors={}, experts={0: SimpleNamespace(nbytes=1024)},
                             expert_nbytes=1024)
     plan = plan_memory(store, config, 22 * 1024**3, 22 * 1024**3)
-    assert plan["kv_max_bytes"] == 192 * 1024**2
-    assert plan["kv_growth_temporary_bytes"] == 4 * 1024**2
-    assert plan["fp16_expert_workspace_bytes"] == 2048 * 768 * 2 * 3
-    assert plan["logits_temporary_bytes"] == 128 * 151936 * 6
+    assert plan["kv_max_bytes"] == 96 * 1024**2
+    assert plan["kv_growth_temporary_bytes"] == 2 * 1024**2
+    assert plan["fp16_expert_workspace_bytes"] == 0
+    assert plan["fp32_expert_workspace_bytes"] == 2048 * 768 * 4 * 3
+    assert plan["logits_temporary_bytes"] == 8 * 151936 * 8
     with pytest.raises(RuntimeError, match="Insufficient VRAM"):
         plan_memory(store, config, plan["requested_budget_bytes"] - 1, 22 * 1024**3)

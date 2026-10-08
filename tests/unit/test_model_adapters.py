@@ -15,12 +15,12 @@ def test_registry_fails_without_olmoe_fallback():
     with pytest.raises(ValueError, match="Unsupported model adapter"):
         config.validate()
 
-def test_olmoe_template_keeps_original_arguments():
+def test_flash_template_disables_thinking():
     calls = []
     tokenizer = SimpleNamespace(apply_chat_template=lambda *args, **kw: calls.append((args, kw)) or [2])
     messages = [{"role": "user", "content": "hello"}]
-    assert get_adapter("olmoe").format_prompt(tokenizer, messages) == [2]
-    assert calls == [((messages,), {"tokenize": True, "add_generation_prompt": True})]
+    assert get_adapter("qwen4exp").format_prompt(tokenizer, messages) == [2]
+    assert calls == [((messages,), {"tokenize": True, "add_generation_prompt": True, "enable_thinking": False})]
 
 def test_state_clear_and_legacy_import_are_compatible():
     assert LegacyState is KVState
@@ -42,8 +42,8 @@ def test_reload_resolves_current_model_adapter_before_reading_weights(monkeypatc
     with pytest.raises(RuntimeError, match="CUDA is unavailable"):
         engine.load()
     # A failed or unloaded engine may be retried with a different model profile.
-    config.model.adapter = "qwen3moe"
-    config.model.id = "qwen-retry"
+    config.model.adapter = "qwen4exp"
+    config.model.id = "flash-retry"
     model_path = tmp_path / "weights.gguf"
     model_path.write_bytes(b"fixture")
     config.model.local_path = str(model_path)
@@ -57,6 +57,6 @@ def test_reload_resolves_current_model_adapter_before_reading_weights(monkeypatc
     monkeypatch.setattr(runner, "GGUFModelStore", read_store)
     with pytest.raises(ValueError, match="stop at store boundary"):
         engine.load()
-    assert calls == [(model_path, "qwen3moe")]
-    assert engine.adapter.architecture == "qwen3moe" and engine.model_id == "qwen-retry"
+    assert calls == [(model_path, "qwen4exp")]
+    assert engine.adapter.architecture == "qwen4exp" and engine.model_id == "flash-retry"
     assert engine.status()["state"] == "Error" and not engine.ready

@@ -1,3 +1,5 @@
+> 歷史記錄：本文件保存先前 OLMoE／Qwen3／CPU 的設計或交付證據。第一版目前僅支援 Qwen3.8-Flash-Next；舊模型與 CPU hybrid 未啟用。現行範圍見 [README](../README.md) 與 [第一版驗收](FLASH-NEXT-V1.md)。
+
 # CPU expert implementation status
 
 設計見 [CPU-HYBRID.md](CPU-HYBRID.md)，實際範圍、數據和限制見 [CPU-REPORT.md](CPU-REPORT.md)。GPU-only 預設保留；CPU 可由 `start_layerferry_cpu.bat` 啟動。

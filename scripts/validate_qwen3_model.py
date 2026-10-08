@@ -129,4 +129,4 @@ def main(argv=None):
     return 0 if report["passed"] else 1
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit("Historical helper only. Use scripts/validate_flash_model.py for the supported Flash-Next model.")

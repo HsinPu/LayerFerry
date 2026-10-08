@@ -15,7 +15,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Dependencies installation failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'LayerFerry installation failed.' }
 & $taskPython -c "import torch; assert torch.__version__ == '2.6.0+cu124' and torch.cuda.is_available(), 'CUDA 12.4 Torch or GPU unavailable'; print(torch.__version__, torch.cuda.get_device_name(0))"
 if ($LASTEXITCODE -ne 0) { throw 'CUDA runtime validation failed.' }
-& $taskPython scripts/download_model.py
+& $taskPython scripts/download_model.py --model qwen38-flash-next-gsq-q2
 if ($LASTEXITCODE -ne 0) { throw 'Model download/verification failed.' }
 Push-Location -LiteralPath web
 try {

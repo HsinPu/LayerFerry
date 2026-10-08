@@ -1,3 +1,4 @@
+# Historical profile: unsupported in the Flash-Next-only first release.
 # Measured short OLMoE decode profile: native8, 75% of cache misses on CPU.
 # Cold/seeded scope and quality limitations: docs/CPU-REPORT.md.
 model:

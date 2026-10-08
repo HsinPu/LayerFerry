@@ -1,4 +1,4 @@
-# Qwen3.8-Flash-Next 實驗支援
+# 第一版唯一支援：Qwen3.8-Flash-Next
 
 來源：[ISTA-DASLab GSQ-RCO GGUF](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF)，選用 Q2_0。主分片 37,623,740,192 bytes、查表分片 28,800,138,432 bytes，共 66,423,878,624 bytes。對照完整原版的量化，這比 Unsloth UD-IQ1_S 三分片約 72.55 GB 小。未以裁切專家或特定 coding 的衍生版代替原版。
 
@@ -13,7 +13,7 @@
 .venv\Scripts\python.exe -m layerferry --config configs\qwen38-flash-next-gpu.yaml infer --prompt "1+1=? Reply only the number." --max-tokens 4 --report reports\flash-next-support\manual-infer.json
 ```
 
-網頁：執行 `start_qwen38_flash_next.bat`，Model ready 後開啟 `http://127.0.0.1:8083`。OpenAI base URL 為 `http://127.0.0.1:8083/v1`，model ID 為 `layerferry-qwen38-flash-next-q2`。Ctrl+C 結束服務並釋放資源。
+網頁：執行 `start_layerferry.bat` 或 `start_qwen38_flash_next.bat`，Model ready 後開啟 `http://127.0.0.1:8083`。OpenAI base URL 為 `http://127.0.0.1:8083/v1`，model ID 為 `layerferry-qwen38-flash-next-q2`。Ctrl+C 結束服務並釋放資源。
 
 重跑實際模型／API smoke test：
 
@@ -33,4 +33,6 @@ FP32 是目前的正確性參考路徑。Prefill 逐 token 推進，確保不同
 
 ## 驗證依據
 
-Q2_0 CPU／CUDA 對照 scalar byte oracle；N-gram 使用獨立公開向量；HC、GDN、convolution、partial RoPE 對照數學參考；完整小型 GGUF forward 驗證跨 GDN／PLE／QSA 的 chunk 一致性、取消與清理；完整舊模型／API Python 回歸。實際模型的下載雜湊、推理回答、API／SSE、耗時與記憶體結果以本機 report 為準。
+Q2_0 CPU／CUDA 對照 scalar byte oracle；N-gram 使用獨立公開向量；HC、GDN、convolution、partial RoPE 對照數學參考；完整小型 GGUF forward 驗證跨 GDN／PLE／QSA 的 chunk 一致性、取消與清理；Flash-Next 載入及共用 runtime／API Python 回歸。實際模型的下載雜湊、推理回答、API／SSE、耗時與記憶體結果以本機 report 為準。
+
+第一版的無參數安裝、下載、CLI、一般啟動和 `validate_model.py` 都使用此模型。舊模型已退出支援；[第一版範圍](FLASH-NEXT-V1.md) 記錄本次驗收。

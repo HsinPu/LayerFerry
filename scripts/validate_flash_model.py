@@ -27,7 +27,7 @@ def configure_console_encoding():
 def main(argv=None):
     configure_console_encoding()
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config",type=Path,default=ROOT/"configs/qwen38-flash-next-gpu.yaml")
+    parser.add_argument("--config",type=Path,default=ROOT/"configs/default.yaml")
     parser.add_argument("--report",type=Path,default=ROOT/"reports/flash-next-support/real-model.json")
     parser.add_argument("--timeout",type=float,default=1800.)
     parser.add_argument("--case",choices=("all","arithmetic","greeting"),default="all")
@@ -71,7 +71,17 @@ def main(argv=None):
                 response=client.get(route);response.raise_for_status()
                 report["http_checks"][route]=response.status_code
             models=client.get("/v1/models").json()
-            if engine.model_id not in [item["id"] for item in models["data"]]: raise RuntimeError("Model missing from /v1/models")
+            report["model_ids"] = [item["id"] for item in models["data"]]
+            if report["model_ids"] != [engine.model_id]:
+                raise RuntimeError("Only the supported Flash-Next model may be exposed")
+            report["unsupported_model_checks"] = {}
+            for legacy_id in ("layerferry-olmoe", "layerferry-qwen3-30b-a3b"):
+                rejected = client.post("/v1/chat/completions", json={
+                    "model": legacy_id, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1})
+                if rejected.status_code != 404:
+                    raise RuntimeError(f"Unsupported model was not rejected: {legacy_id}")
+                report["unsupported_model_checks"][legacy_id] = rejected.status_code
+
             cases=[("arithmetic","1+1=? Reply only the number.",4,False),("greeting","你好",8,True)]
             if args.case != "all": cases=[case for case in cases if case[0]==args.case]
             for label,prompt,limit,stream in cases:

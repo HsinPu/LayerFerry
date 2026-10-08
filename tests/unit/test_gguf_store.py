@@ -1,144 +1,83 @@
-"""Synthetic complete OLMoE GGUFs prove layout, ownership and rejection paths."""
-
+"""Complete Flash-Next fixtures prove ownership, manifests and rejection paths."""
 import hashlib
 import json
 import struct
 from types import SimpleNamespace
-
 import gguf
 import numpy as np
 import pytest
 import torch
-
+from tests.flash_fixture import make_flash
 from layerferry.weights.store import GGUFModelStore
 from layerferry.weights.types import PackedTensor
+from layerferry.weights.extended_reader import ExtendedGGUFReader
 from layerferry.weights.tokenizer_validation import validate_tokenizer_sidecar
 
 
-def make_model(path, *, missing=None, bad_shape=None, architecture="olmoe", output_q8=False):
-    writer = gguf.GGUFWriter(path, architecture)
-    integers = {
-        "block_count": 1, "expert_count": 2, "expert_used_count": 1,
-        "embedding_length": 256, "feed_forward_length": 512,
-        "attention.head_count": 4, "attention.head_count_kv": 4, "context_length": 64,
-    }
-    for name, value in integers.items():
-        writer.add_uint32(f"olmoe.{name}", value)
-    writer.add_float32("olmoe.attention.layer_norm_rms_epsilon", 1e-5)
-    writer.add_float32("olmoe.rope.freq_base", 10000)
-    writer.add_array("tokenizer.ggml.tokens", ["a", "b", "c", "eos"])
-    writer.add_uint32("tokenizer.ggml.eos_token_id", 3)
-    shapes = {
-        "token_embd.weight": (4, 256), "output_norm.weight": (256,), "output.weight": (4, 256),
-        "blk.0.attn_norm.weight": (256,), "blk.0.attn_q.weight": (256, 256),
-        "blk.0.attn_k.weight": (256, 256), "blk.0.attn_v.weight": (256, 256),
-        "blk.0.attn_output.weight": (256, 256), "blk.0.attn_q_norm.weight": (256,),
-        "blk.0.attn_k_norm.weight": (256,), "blk.0.ffn_norm.weight": (256,),
-        "blk.0.ffn_gate_inp.weight": (2, 256), "blk.0.ffn_gate_exps.weight": (2, 512, 256),
-        "blk.0.ffn_up_exps.weight": (2, 512, 256), "blk.0.ffn_down_exps.weight": (2, 256, 512),
-    }
-    originals = {}
-    rng = np.random.default_rng(912)
-    for name, shape in shapes.items():
-        if name == missing:
-            continue
-        if name == bad_shape:
-            shape = (*shape[:-1], shape[-1] * 2)
-        if "_exps" in name:
-            quant_type = "Q6_K" if "down" in name else "Q4_K"
-            size = 210 if quant_type == "Q6_K" else 144
-            data = rng.integers(0, 256, (*shape[:-1], shape[-1] // 256 * size), dtype=np.uint8)
-            blocks = data.reshape(-1, size)
-            if quant_type == "Q4_K":
-                blocks[:, :4] = np.array([[0.001, 0.002]], dtype=np.float16).view(np.uint8)
-            else:
-                blocks[:, 208:] = np.array([[0.001]], dtype=np.float16).view(np.uint8)
-            writer.add_tensor(name, data, raw_dtype=gguf.GGMLQuantizationType[quant_type])
-        else:
-            data = rng.normal(0, 0.05, shape).astype(np.float32 if len(shape) == 1 else np.float16)
-            if name == "output.weight" and output_q8:
-                data = gguf.quants.quantize(data, gguf.GGMLQuantizationType.Q8_0)
-                writer.add_tensor(name, data, raw_dtype=gguf.GGMLQuantizationType.Q8_0)
-            else:
-                writer.add_tensor(name, data)
-        originals[name] = data
-    writer.write_header_to_file()
-    writer.write_kv_data_to_file()
-    writer.write_tensors_to_file()
-    writer.close()
-    return originals
-
-
 def test_complete_model_exact_slices_owned_bytes_and_manifest(tmp_path):
-    path = tmp_path / "tiny.gguf"
-    originals = make_model(path)
-    expected_hash = hashlib.sha256(path.read_bytes()).hexdigest()
-    store = GGUFModelStore(path, tmp_path / "prepared", expected_hash)
-    assert store.manifest.quantization_types == ("F16", "F32", "Q4_K", "Q6_K")
+    first, second, originals, _ = make_flash(tmp_path, experts_q2=True)
+    expected_hash = hashlib.sha256(first.read_bytes()).hexdigest()
+    store = GGUFModelStore(first, tmp_path / "prepared", expected_hash)
+    assert store.manifest.quantization_types == ("F32", "Q2_0")
     assert store.manifest.sha256 == expected_hash
-    assert store.manifest.n_layers == 1 and store.manifest.n_experts == 2
+    assert store.manifest.n_layers == 2 and store.manifest.n_experts == 4
     assert store.manifest.eos_ids == (3,)
-    assert len(store.experts) == 2
-    for expert_id in (0, 1):
-        expert = store.experts[0, expert_id]
-        assert expert.gate.shape == (512, 256)
-        assert expert.down.shape == (256, 512)
-        for projection in ("gate", "up", "down"):
-            packed = getattr(expert, projection)
-            expected = originals[f"blk.0.ffn_{projection}_exps.weight"][expert_id].ravel()
-            np.testing.assert_array_equal(packed.data, expected)
-            assert packed.data.flags.owndata and packed.data.flags.c_contiguous
-            assert not packed.data.flags.writeable
-            with pytest.raises(ValueError):
-                packed.data[0] = 1
-    manifest_path = tmp_path / "prepared" / f"manifest-{expected_hash}.json"
-    saved = json.loads(manifest_path.read_text())
-    down_info = next(tensor for tensor in saved["tensors"] if "down_exps" in tensor["name"])
-    assert down_info["ggml_shape"] == [512, 256, 2]
-    assert down_info["expert_slices"][1]["data_offset"] == down_info["data_offset"] + 256 * 420
-    assert store.inspect()["expert_packed_bytes"] == sum(expert.nbytes for expert in store.experts.values())
-    # Windows deletion also proves the reader's mmap is no longer retained.
-    path.unlink()
-    np.testing.assert_array_equal(store.experts[0, 1].gate.data, originals["blk.0.ffn_gate_exps.weight"][1].ravel())
+    assert len(store.experts) == 8
+    for layer in range(2):
+        for expert_id in range(4):
+            expert = store.experts[layer, expert_id]
+            assert expert.gate.shape == (64, 128) and expert.down.shape == (128, 64)
+            for projection in ("gate", "up", "down"):
+                packed = getattr(expert, projection)
+                blocks = originals[f"blk.{layer}.ffn_{projection}_exps.weight"].reshape(4, -1)
+                np.testing.assert_array_equal(packed.data, blocks[expert_id])
+                assert packed.data.flags.owndata and packed.data.flags.c_contiguous
+                assert not packed.data.flags.writeable
+                with pytest.raises(ValueError):
+                    packed.data[0] = 1
+    saved = json.loads((tmp_path / "prepared" / f"manifest-{expected_hash}.json").read_text())
+    down_info = next(t for t in saved["tensors"] if "down_exps" in t["name"])
+    assert down_info["ggml_shape"] == [64, 128, 4]
+    assert len(saved["shards"]) == 2
+    assert store.inspect()["expert_packed_bytes"] == sum(e.nbytes for e in store.experts.values())
+    expected = store.experts[0, 1].gate.data.copy()
+    # The owned first shard may be deleted while the separate PLE mapping stays live.
+    first.unlink()
+    np.testing.assert_array_equal(store.experts[0, 1].gate.data, expected)
+    store.close()
+    second.unlink()
 
 
 def test_dense_cpu_oracle_runs_once_for_nonexperts(tmp_path, monkeypatch):
-    path = tmp_path / "tiny.gguf"
-    originals = make_model(path)
-    store = GGUFModelStore(path)
+    first, _, originals, _ = make_flash(tmp_path)
+    store = GGUFModelStore(first)
     calls = []
     original_dequantize = gguf.quants.dequantize
-
     def counted(*args, **kwargs):
         calls.append(1)
         return original_dequantize(*args, **kwargs)
-
     monkeypatch.setattr(gguf.quants, "dequantize", counted)
     name = "token_embd.weight"
     actual = store.dense(name, dtype=torch.float32)
-    np.testing.assert_array_equal(actual.numpy(), originals[name].astype(np.float32))
+    np.testing.assert_array_equal(actual.numpy(), originals[name])
     store.dense(name, dtype=torch.float16)
     assert len(calls) == 1
-    assert store.inspect()["dense_cpu_cache_bytes"] == 4 * 256 * 4
+    assert store.inspect()["dense_cpu_cache_bytes"] == 64 * 128 * 4
     store.clear_dense_cache()
     assert store.inspect()["dense_cpu_cache_bytes"] == 0
     store.dense(name, dtype=torch.float32)
     assert len(calls) == 2
-    with pytest.raises(KeyError):
-        store.dense("blk.0.ffn_gate_exps.weight")
+    with pytest.raises(KeyError): store.dense("blk.0.ffn_gate_exps.weight")
+    store.close()
 
 
 @pytest.mark.parametrize("kwargs,match", [
     ({"missing": "blk.0.ffn_up_exps.weight"}, "missing"),
     ({"bad_shape": "blk.0.ffn_down_exps.weight"}, "expected Torch shape"),
-    ({"architecture": "llama"}, "Unsupported GGUF architecture"),
-    ({"output_q8": True}, "unsupported GGML tensor type Q8_0"),
 ])
 def test_rejects_unsupported_model_layout(tmp_path, kwargs, match):
-    path = tmp_path / "bad.gguf"
-    make_model(path, **kwargs)
-    with pytest.raises(ValueError, match=match):
-        GGUFModelStore(path)
+    first, _, _, _ = make_flash(tmp_path, **kwargs)
+    with pytest.raises(ValueError, match=match): GGUFModelStore(first)
 
 
 @pytest.mark.parametrize("header", [b"bad!" + struct.pack("<I", 3), b"GGUF" + struct.pack("<I", 2),
@@ -151,52 +90,46 @@ def test_rejects_magic_version_and_endian(tmp_path, header):
 
 
 def test_rejects_hash_truncation_and_overlapping_offsets(tmp_path):
-    path = tmp_path / "tiny.gguf"
-    make_model(path)
+    first, _, _, _ = make_flash(tmp_path)
     with pytest.raises(ValueError, match="SHA256 mismatch"):
-        GGUFModelStore(path, expected_sha256="0" * 64)
-    original = path.read_bytes()
-    reader = gguf.GGUFReader(path)
+        GGUFModelStore(first, expected_sha256="0" * 64)
+    original = first.read_bytes()
+    reader = ExtendedGGUFReader(first)
     tensor = reader.tensors[-1]
     offset_field = tensor.field.offset + sum(part.nbytes for part in tensor.field.parts[:-1])
     del tensor, reader
-    with path.open("r+b") as target:
+    with first.open("r+b") as target:
         target.seek(offset_field)
         target.write(struct.pack("<Q", 0))
-    with pytest.raises(ValueError, match="Overlapping"):
-        GGUFModelStore(path)
-    path.write_bytes(original[:-256])
-    with pytest.raises(ValueError, match="Invalid GGUF structure|bounds"):
-        GGUFModelStore(path)
+    with pytest.raises(ValueError, match="Overlapping"): GGUFModelStore(first)
+    first.write_bytes(original[:-256])
+    with pytest.raises(ValueError, match="Invalid GGUF structure|bounds"): GGUFModelStore(first)
 
 
 def test_packed_tensor_copies_source_and_enforces_block_size():
-    source = np.zeros(144, dtype=np.uint8)
-    packed = PackedTensor("example", (256,), "Q4_K", source)
+    source = np.zeros(18, dtype=np.uint8)
+    packed = PackedTensor("example", (64,), "Q2_0", source)
     source[0] = 42
     assert packed.data[0] == 0
-    with pytest.raises(ValueError, match="row width"):
-        PackedTensor("bad", (255,), "Q4_K", source)
+    with pytest.raises(ValueError, match="row width"): PackedTensor("bad", (63,), "Q2_0", source)
     with pytest.raises(ValueError, match="raw uint8"):
-        PackedTensor("bad", (256,), "Q4_K", np.zeros(144, dtype=np.int8))
+        PackedTensor("bad", (64,), "Q2_0", np.zeros(18, dtype=np.int8))
 
 
 def test_source_revision_is_bound_to_verified_bytes(tmp_path):
-    path = tmp_path / "tiny.gguf"
-    make_model(path)
-    provenance = {
-        "file": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-        "size": path.stat().st_size, "revision": "a" * 40, "source_repo": "test/model",
-    }
+    first, second, _, _ = make_flash(tmp_path)
+    files = [{"file": p.name, "sha256": hashlib.sha256(p.read_bytes()).hexdigest(), "size": p.stat().st_size}
+             for p in (first, second)]
+    provenance = {"files": files, "total_size": sum(f["size"] for f in files),
+                  "revision": "a" * 40, "source_repo": "test/model"}
     sidecar = tmp_path / "download-manifest.json"
     sidecar.write_text(json.dumps(provenance))
-    store = GGUFModelStore(path)
-    assert store.manifest.revision == "a" * 40
-    assert store.manifest.source_repo == "test/model"
-    provenance["sha256"] = "0" * 64
+    store = GGUFModelStore(first)
+    assert store.manifest.revision == "a" * 40 and store.manifest.source_repo == "test/model"
+    store.close()
+    provenance["files"][0]["sha256"] = "0" * 64
     sidecar.write_text(json.dumps(provenance))
-    with pytest.raises(ValueError, match="sidecar does not match"):
-        GGUFModelStore(path)
+    with pytest.raises(ValueError, match="sidecar does not match"): GGUFModelStore(first)
 
 
 @pytest.fixture

@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '../../..');
-const base = process.env.LAYERFERRY_URL || 'http://127.0.0.1:8082';
+const base = process.env.LAYERFERRY_URL || 'http://127.0.0.1:8083';
 const reportPath = process.env.LAYERFERRY_UI_REPORT || path.join(root, 'reports/chat-live-ui.json');
 const report = { checks: [], passed: false, base_url: base, started_at: new Date().toISOString() };
 let browser;
