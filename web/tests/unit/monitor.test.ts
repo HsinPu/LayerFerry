@@ -66,7 +66,7 @@ describe('monitor service lifetime', () => {
   it('accepts a coherent legacy backend without instance metadata', () => {
     const before = { ...previous(), instanceId: undefined };
     const result = mergeMonitorSnapshot(before, { status: status(), metrics: metrics(),
-      requests: page(undefined, [row('legacy-new', 4)]), about: about(), error: null }, 10);
+      requests: page(undefined, [row('legacy-new', 4), ...before.requests]), about: about(), error: null }, 10);
     expect(result.requests.map(item => item.id)).toEqual(['legacy-new', 'old-3', 'old-2', 'old-1']);
   });
   it('clears an identified lifetime when reconnecting to a legacy service', () => {
@@ -78,37 +78,74 @@ describe('monitor service lifetime', () => {
   it('retains bounded samples and request status updates within one instance', () => {
     const before = previous(); before.samples = Array.from({ length: 120 }, () => metrics('old'));
     const updated = { ...before.requests[0], status: 'cancelled' };
-    const result = mergeMonitorSnapshot(before, { requests: page('old', [updated]), metrics: metrics('old'), error: null }, 10);
+    const result = mergeMonitorSnapshot(before, { requests: page('old', [updated, ...before.requests.slice(1)]), metrics: metrics('old'), error: null }, 10);
     expect(result.samples).toHaveLength(120); expect(result.requests).toHaveLength(3);
     expect(result.requests[0].status).toBe('cancelled');
   });
 });
 
-describe('monitor hydration', () => {
+describe('monitor recent request snapshots', () => {
+  it.each([3, 205])('restores the exact recent window after %i old requests and 150 missed requests', async count => {
+    const before = previous(count);
+    const expected = Array.from({ length: Math.min(200, count + 150) }, (_, index) =>
+      row('old-' + (count + 150 - index), count + 150 - index));
+    const first = expected.slice(0, 100), second = expected.slice(100);
+    vi.mocked(getJson).mockResolvedValueOnce(page('old', first, first.at(-1)!.sequence))
+      .mockResolvedValueOnce(page('old', second));
+    const loaded = await loadMonitorRequests(new AbortController().signal);
+    const result = mergeMonitorSnapshot(before, { requests: loaded, error: null }, 10);
+    expect(result.requests).toEqual(expected);
+  });
+  it('uses an empty successful recent snapshot instead of retained rows', () => {
+    const result = mergeMonitorSnapshot(previous(), { requests: page('old', []), error: null }, 10);
+    expect(result.requests).toEqual([]);
+  });
   it('fetches the second page again after a restart', async () => {
     vi.mocked(getJson).mockResolvedValueOnce(page('new', [row('new-150', 150)], 51))
       .mockResolvedValueOnce(page('new', [row('new-50', 50)]));
-    const result = await loadMonitorRequests(new AbortController().signal, true, 'old');
+    const result = await loadMonitorRequests(new AbortController().signal);
     expect(result.data.map(item => item.id)).toEqual(['new-150', 'new-50']);
     expect(vi.mocked(getJson).mock.calls[1][0]).toBe('/api/requests?limit=100&cursor=51');
   });
   it('fetches both pages for initial hydration', async () => {
     vi.mocked(getJson).mockResolvedValueOnce(page('new', [row('new-150', 150)], 51))
       .mockResolvedValueOnce(page('new', [row('new-50', 50)]));
-    expect((await loadMonitorRequests(new AbortController().signal, false)).data).toHaveLength(2);
+    expect((await loadMonitorRequests(new AbortController().signal)).data).toHaveLength(2);
   });
-  it('does not refetch a second page on normal same-instance polls', async () => {
-    vi.mocked(getJson).mockResolvedValueOnce(page('old', [row('old-200', 200)], 101));
-    await loadMonitorRequests(new AbortController().signal, true, 'old');
+  it.each([0, 99, 100])('reads only one page when all %i rows fit', async count => {
+    const rows = Array.from({ length: count }, (_, index) => row('old-' + (count - index), count - index));
+    vi.mocked(getJson).mockResolvedValueOnce(page('old', rows));
+    const result = await loadMonitorRequests(new AbortController().signal);
+    expect(result.data).toEqual(rows);
     expect(getJson).toHaveBeenCalledTimes(1);
+  });
+  it('does not return a partial window when the second page fails and reloads on retry', async () => {
+    const first = page('old', [row('old-150', 150)], 51), second = page('old', [row('old-50', 50)]);
+    vi.mocked(getJson).mockResolvedValueOnce(first).mockRejectedValueOnce(new Error('temporary failure'));
+    await expect(loadMonitorRequests(new AbortController().signal)).rejects.toThrow('temporary failure');
+    vi.mocked(getJson).mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    const result = await loadMonitorRequests(new AbortController().signal);
+    expect(result.data).toEqual([...first.data, ...second.data]);
+    expect(result.next_cursor).toBeNull();
+  });
+  it('loads both pages from a coherent legacy service', async () => {
+    vi.mocked(getJson).mockResolvedValueOnce(page(undefined, [row('legacy-150', 150)], 51))
+      .mockResolvedValueOnce(page(undefined, [row('legacy-50', 50)]));
+    const result = await loadMonitorRequests(new AbortController().signal);
+    expect(result.data.map(item => item.id)).toEqual(['legacy-150', 'legacy-50']);
+  });
+  it.each([[undefined, 'new'], ['old', undefined]])('rejects mixed legacy and identified pagination (%s / %s)', async (firstId, secondId) => {
+    vi.mocked(getJson).mockResolvedValueOnce(page(firstId, [row('first', 150)], 51))
+      .mockResolvedValueOnce(page(secondId, [row('second', 50)]));
+    await expect(loadMonitorRequests(new AbortController().signal)).rejects.toThrow('分頁');
   });
   it('rejects pagination spanning a restart and rehydrates on retry', async () => {
     vi.mocked(getJson).mockResolvedValueOnce(page('old', [row('old-200', 200)], 101))
       .mockResolvedValueOnce(page('new', [row('new-100', 100)]));
-    await expect(loadMonitorRequests(new AbortController().signal, false)).rejects.toThrow('分頁');
+    await expect(loadMonitorRequests(new AbortController().signal)).rejects.toThrow('分頁');
     vi.mocked(getJson).mockResolvedValueOnce(page('new', [row('new-200', 200)], 101))
       .mockResolvedValueOnce(page('new', [row('new-100', 100)]));
-    const result = await loadMonitorRequests(new AbortController().signal, false);
+    const result = await loadMonitorRequests(new AbortController().signal);
     expect(result.instance_id).toBe('new');
     expect(result.data.map(item => item.id)).toEqual(['new-200', 'new-100']);
   });

@@ -460,6 +460,7 @@ async function caseRun(name, url, check, viewport = { width: 1366, height: 1000 
     await page.getByRole('button', { name: '取消', exact: true }).click();
   }, { width: 390, height: 844 });
   await require('./restart.cjs')({ root, caseRun, freePort, until, pause, report });
+  await require('./history.cjs')({ root, caseRun, freePort, until, pause, report });
   report.passed = report.checks.every(check => check.passed);
 })().catch(error => { report.error = error.stack; process.exitCode = 1; console.error(error); }).finally(async () => {
   await browser?.close();

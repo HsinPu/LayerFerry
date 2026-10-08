@@ -8,6 +8,7 @@ export function mergeRequests(previous: RequestSummary[], current: RequestSummar
   return [...byId.values()].sort((a, b) => b.sequence - a.sequence).slice(0, limit);
 }
 
+/** Requests contain the complete recent window, not an incremental page. */
 export interface MonitorPoll {
   status?: EngineStatus; metrics?: Metrics; requests?: RequestPage; about?: About;
   error: string | null;
@@ -30,7 +31,7 @@ export function mergeMonitorSnapshot(previous: MonitorSnapshot, poll: MonitorPol
     instanceId: identity.present ? identity.id : previous.instanceId,
     status: poll.status ?? base.status,
     metrics: poll.metrics ?? base.metrics,
-    requests: poll.requests ? mergeRequests(base.requests, poll.requests.data) : base.requests,
+    requests: poll.requests ? mergeRequests([], poll.requests.data) : base.requests,
     about: poll.about ?? base.about,
     samples: poll.metrics ? [...base.samples, poll.metrics].slice(-120) : base.samples,
     error: poll.error,
@@ -38,12 +39,13 @@ export function mergeMonitorSnapshot(previous: MonitorSnapshot, poll: MonitorPol
   };
 }
 
-export async function loadMonitorRequests(signal: AbortSignal, hydrated: boolean, instanceId?: string): Promise<RequestPage> {
+/** Refresh at most two pages on every poll, including after missed updates. */
+export async function loadMonitorRequests(signal: AbortSignal): Promise<RequestPage> {
   const first = await getJson<RequestPage>('/api/requests?limit=100', signal);
-  if ((!hydrated || first.instance_id !== instanceId) && first.next_cursor !== null) {
+  if (first.next_cursor !== null) {
     const second = await getJson<RequestPage>(`/api/requests?limit=100&cursor=${first.next_cursor}`, signal);
     if (second.instance_id !== first.instance_id) throw new Error('服務已重新啟動，請求分頁需要重新載入');
-    return { ...first, data: [...first.data, ...second.data] };
+    return { ...first, data: [...first.data, ...second.data], next_cursor: second.next_cursor };
   }
   return first;
 }
@@ -56,7 +58,6 @@ export function useMonitor(): MonitorSnapshot {
     let controller: AbortController | null = null;
     let lastAbout = 0;
     let running = false;
-    let hydratedRequests = false;
     let instanceId: string | undefined;
     async function poll() {
       if (!alive || document.hidden || running) return;
@@ -70,7 +71,7 @@ export function useMonitor(): MonitorSnapshot {
         const results = await Promise.allSettled([
           getJson<EngineStatus>('/api/status', signal),
           getJson<Metrics>('/api/metrics', signal),
-          loadMonitorRequests(signal, hydratedRequests, instanceId),
+          loadMonitorRequests(signal),
           needsAbout ? getJson<About>('/api/about', signal) : Promise.resolve(null),
         ]);
         if (!alive || document.hidden) return;
@@ -91,11 +92,8 @@ export function useMonitor(): MonitorSnapshot {
         }
         if (!alive || document.hidden) return;
         const acceptedIdentity = pollIdentity(update);
-        if (acceptedIdentity.present && acceptedIdentity.id !== instanceId) {
-          hydratedRequests = false; lastAbout = 0;
-        }
+        if (acceptedIdentity.present && acceptedIdentity.id !== instanceId) lastAbout = 0;
         if (acceptedIdentity.present) instanceId = acceptedIdentity.id;
-        if (update.requests) hydratedRequests = true;
         if (update.about) lastAbout = Date.now();
         setSnapshot(previous => mergeMonitorSnapshot(previous, update, Date.now()));
       } catch (error) {
