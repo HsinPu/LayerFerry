@@ -300,15 +300,26 @@ async function caseRun(name, url, check, viewport = { width: 1366, height: 1000 
     const answers = await page.getByLabel('模型回答', { exact: true }).allTextContents();
     page.on('dialog', dialog => dialog.accept());
     let mode = 'html';
+    const invalidEvents = {
+      malformed: 'data: {no}\n\n',
+      'usage-only': 'data: {"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":0,"total_tokens":9}}\n\ndata: [DONE]\n\n',
+      'wrong-role': 'data: {"choices":[{"index":0,"delta":{"role":"user"}}]}\n\ndata: [DONE]\n\n',
+      'wrong-index': 'data: {"choices":[{"index":1,"delta":{"role":"assistant"}}]}\n\ndata: [DONE]\n\n',
+      'empty-delta': 'data: {"choices":[{"index":0,"delta":{}}]}\n\ndata: [DONE]\n\n',
+      'bad-finish': 'data: {"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":"unexpected"}]}\n\ndata: [DONE]\n\n',
+    };
     await page.route('**/v1/chat/completions', route => route.fulfill({ status: 200,
       contentType: mode === 'html' ? 'text/html' : mode === 'json' ? 'application/json' : 'text/event-stream',
-      body: mode === 'html' ? '<html>Proxy response</html>' : mode === 'json' ? '{}' : 'data: {no}\n\n',
+      body: mode === 'html' ? '<html>Proxy response</html>' : mode === 'json' ? '{}' : invalidEvents[mode],
     }));
-    for (const scenario of ['html', 'json', 'malformed']) {
+    for (const scenario of ['html', 'json', ...Object.keys(invalidEvents)]) {
       mode = scenario;
       const button = scenario === 'json' ? page.getByRole('button', { name: '重試', exact: true }).first() : page.getByRole('button', { name: '重新生成', exact: true }).first();
+      const response = page.waitForResponse(response => response.url().endsWith('/v1/chat/completions'));
       await button.click();
+      await response;
       await until(async () => await page.getByRole('alert').count() > 0 && await button.isEnabled());
+      await pause(200);
       assert.deepEqual(await page.getByLabel('模型回答', { exact: true }).allTextContents(), answers);
       assert.deepEqual((await savedChats(page))[0].messages.map(({ role, content }) => ({ role, content })), original);
     }

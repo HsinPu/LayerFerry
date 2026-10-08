@@ -35,34 +35,52 @@ export interface StreamCallbacks {
   onUsage: (usage: Usage) => void;
   onFinish: (reason: string) => void;
 }
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+function streamUsage(value: unknown): Usage | null {
+  if (value == null) return null;
+  if (!record(value) || !['prompt_tokens', 'completion_tokens', 'total_tokens'].every(key => Number.isSafeInteger(value[key]) && Number(value[key]) >= 0) ||
+      Number(value.prompt_tokens) + Number(value.completion_tokens) !== value.total_tokens) throw new ApiError('串流事件格式錯誤');
+  return { prompt_tokens: Number(value.prompt_tokens), completion_tokens: Number(value.completion_tokens), total_tokens: Number(value.total_tokens) };
+}
 export async function consumeSSE(body: ReadableStream<Uint8Array>, callbacks: Omit<StreamCallbacks, 'onResponse'> & { onAccepted?: () => void }, signal?: AbortSignal): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let done = false;
   let accepted = false;
   let finished = false;
+  let usageReceived = false;
   const parser = new SSEParser(data => {
     if (done) return;
     if (data === '[DONE]') {
       if (!accepted || !finished) throw new ApiError('連線已中斷，回答可能不完整。可以重新送出。');
       done = true; return;
     }
-    let chunk: { error?: unknown; choices?: { delta?: { content?: string }; finish_reason?: string | null }[]; usage?: Usage | null };
+    let chunk: unknown;
     try { chunk = JSON.parse(data); } catch { throw new ApiError('串流事件格式錯誤'); }
-    if (!chunk || typeof chunk !== 'object' || Array.isArray(chunk)) throw new ApiError('串流事件格式錯誤');
+    if (!record(chunk)) throw new ApiError('串流事件格式錯誤');
     if (chunk.error) throw new ApiError(errorMessage(chunk, '引擎在生成時發生錯誤'));
-    if (!Array.isArray(chunk.choices) || !chunk.choices.every(choice => choice && typeof choice === 'object' && choice.delta && typeof choice.delta === 'object' && !Array.isArray(choice.delta) &&
-      (choice.delta.content === undefined || typeof choice.delta.content === 'string') &&
-      (choice.finish_reason == null || typeof choice.finish_reason === 'string'))) throw new ApiError('串流事件格式錯誤');
-    if (chunk.usage && (!['prompt_tokens', 'completion_tokens', 'total_tokens'].every(key => Number.isSafeInteger(chunk.usage![key as keyof Usage]) && chunk.usage![key as keyof Usage] >= 0) ||
-      chunk.usage.prompt_tokens + chunk.usage.completion_tokens !== chunk.usage.total_tokens)) throw new ApiError('串流事件格式錯誤');
-    if (!chunk.choices.length && !chunk.usage) throw new ApiError('串流事件格式錯誤');
-    if (!accepted) { accepted = true; callbacks.onAccepted?.(); }
-    for (const choice of chunk.choices) {
-      if (typeof choice.delta?.content === 'string') callbacks.onContent(choice.delta.content);
-      if (choice.finish_reason) { finished = true; callbacks.onFinish(choice.finish_reason); }
+    if (!Array.isArray(chunk.choices)) throw new ApiError('串流事件格式錯誤');
+    const usage = streamUsage(chunk.usage);
+    if (!chunk.choices.length) {
+      // Usage is terminal metadata; it cannot accept a new retry or start generation.
+      if (!accepted || !finished || !usage || usageReceived) throw new ApiError('串流事件格式錯誤');
+      usageReceived = true; callbacks.onUsage(usage); return;
     }
-    if (chunk.usage) callbacks.onUsage(chunk.usage);
+    if (chunk.choices.length !== 1 || finished || usage) throw new ApiError('串流事件格式錯誤');
+    const choice: unknown = chunk.choices[0];
+    if (!record(choice) || choice.index !== 0 || !record(choice.delta)) throw new ApiError('串流事件格式錯誤');
+    const delta = choice.delta;
+    if (Object.keys(delta).some(key => key !== 'role' && key !== 'content') ||
+        (delta.role !== undefined && delta.role !== 'assistant') ||
+        (delta.content != null && typeof delta.content !== 'string') ||
+        (choice.finish_reason != null && choice.finish_reason !== 'stop' && choice.finish_reason !== 'length') ||
+        (!accepted && delta.role !== 'assistant')) throw new ApiError('串流事件格式錯誤');
+    // Validate the whole first assistant choice before it may replace saved history.
+    if (!accepted) { accepted = true; callbacks.onAccepted?.(); }
+    if (typeof delta.content === 'string') callbacks.onContent(delta.content);
+    if (choice.finish_reason === 'stop' || choice.finish_reason === 'length') { finished = true; callbacks.onFinish(choice.finish_reason); }
   });
   try {
     while (!done) {
