@@ -155,8 +155,13 @@ class EngineConfig:
         get_adapter(self.model.adapter)
         if self.model.weight_format != "gguf":
             raise ValueError("Only GGUF weights are supported")
-        if self.model.compute_dtype != "float16":
-            raise ValueError("Only float16 compute is implemented")
+        if self.model.adapter == "qwen4exp":
+            if self.model.compute_dtype != "float32":
+                raise ValueError("Experimental Flash-Next reference compute requires float32")
+            if self.expert_execution.mode != "gpu_only":
+                raise ValueError("Flash-Next Q2_0 hybrid CPU dispatch is not implemented")
+        elif self.model.compute_dtype != "float16":
+            raise ValueError("Only float16 compute is implemented for OLMoE and Qwen3")
         if not self.runtime.device.startswith("cuda"):
             raise ValueError("A CUDA device is required for inference")
         if not 1 <= self.runtime.max_context <= 4096:

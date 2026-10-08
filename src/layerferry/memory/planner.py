@@ -37,19 +37,31 @@ def plan_cpu_memory(manifest, config) -> dict:
 
 def plan_memory(store, config, free_bytes: int, total_bytes: int) -> dict:
     manifest = store.manifest
-    nonexpert = sum(math.prod(value.shape) * 2 for value in store.tensors.values())
+    compute_dtype = getattr(config.model, "compute_dtype", "float16")
+    element_bytes = 4 if compute_dtype == "float32" else 2
+    nonexpert = sum(math.prod(value.shape) * element_bytes for value in store.tensors.values())
     cache = int(config.expert_cache.capacity_gib * 1024**3)
     scratch = max(value.nbytes for value in store.experts.values())
     head_dim = manifest.head_dim
-    layer_kv = 2 * config.runtime.max_context * manifest.n_kv_heads * head_dim * 2
+    layer_kv = 2 * config.runtime.max_context * manifest.n_kv_heads * head_dim * element_bytes
     kv = manifest.n_layers * layer_kv
+    state_cache = indexer_cache = 0
+    if getattr(manifest, "architecture", None) == "qwen4exp":
+        p = manifest.architecture_params
+        recurrent = sum(ratio == 0 for ratio in p["compress_ratios"])
+        attention_layers = manifest.n_layers - recurrent
+        s, nk, nv = p["ssm_state_size"], p["ssm_key_heads"], p["ssm_value_heads"]
+        state_cache = recurrent * (nv*s*s + s*(2*nk+nv)*(p["ssm_conv_kernel"]-1))*4
+        state_cache += len(p["ple_layers"])*manifest.n_embd*p["hc_count"]*(p["ple_conv_kernel"]-1)*p["ple_ngram_size"]*4
+        indexer_cache = attention_layers*config.runtime.max_context*p["indexer_dim"]*4
+        kv = attention_layers*layer_kv + state_cache + indexer_cache
     # torch.cat grows one layer while its old KV buffers still exist.
     kv_growth = layer_kv
-    workspace = manifest.n_embd * manifest.n_ff * 2 * 3
+    workspace = manifest.n_embd * manifest.n_ff * element_bytes * 3
     chunk = config.runtime.prefill_chunk_tokens
     attention = (chunk * manifest.n_heads * config.runtime.max_context * 4
-                 + 2 * config.runtime.max_context * manifest.n_heads * head_dim * 2)
-    logits = chunk * manifest.vocab_size * 6  # FP16 projection plus FP32 returned logits
+                 + 2 * config.runtime.max_context * manifest.n_heads * head_dim * element_bytes)
+    logits = chunk * manifest.vocab_size * (element_bytes+4)
     temporary = 64 * 1024**2 + attention + logits
     safety = 1024**3
     cpu_plan = plan_cpu_memory(manifest, config)
@@ -61,5 +73,10 @@ def plan_memory(store, config, free_bytes: int, total_bytes: int) -> dict:
             "cache_budget_bytes": cache, "packed_scratch_bytes": scratch, "kv_max_bytes": kv,
             "kv_growth_temporary_bytes": kv_growth, "attention_temporary_bytes": attention,
             "logits_temporary_bytes": logits,
-            "fp16_expert_workspace_bytes": workspace, "dequant_temporary_budget_bytes": temporary,
+            "expert_workspace_bytes": workspace, "expert_compute_dtype": compute_dtype,
+            "fp16_expert_workspace_bytes": workspace if element_bytes == 2 else 0,
+            "fp32_expert_workspace_bytes": workspace if element_bytes == 4 else 0,
+            "recurrent_state_max_bytes": state_cache, "indexer_kv_max_bytes": indexer_cache,
+            "mapped_row_table_bytes": sum(t.nbytes for t in getattr(store, "row_tables", {}).values()),
+            "dequant_temporary_budget_bytes": temporary,
             "framework_safety_bytes": safety, "requested_budget_bytes": requested}

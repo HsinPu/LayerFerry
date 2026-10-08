@@ -54,8 +54,18 @@ def validate_tokenizer_sidecar(store: GGUFModelStore, tokenizer: Any,
     directory = Path(tokenizer_dir).resolve()
     manifest_path = store.path.parent / "download-manifest.json"
     source = _read_json(manifest_path, "download manifest")
-    if (source.get("file") != store.path.name or source.get("sha256") != store.manifest.sha256
-            or source.get("size") != store.manifest.file_size):
+    shards = getattr(store.manifest, "shards", ())
+    if shards:
+        files = source.get("files")
+        if not isinstance(files, list) or any(not isinstance(entry, dict) for entry in files):
+            raise ValueError("Tokenizer download manifest requires a valid complete shard list")
+        claims = [{k: entry.get(k) for k in ("file", "size", "sha256")}
+                  for entry in files]
+        matches = claims == list(shards) and source.get("total_size") == store.manifest.file_size
+    else:
+        matches = (source.get("file") == store.path.name and source.get("sha256") == store.manifest.sha256
+                   and source.get("size") == store.manifest.file_size)
+    if not matches:
         raise ValueError("Tokenizer download manifest does not match the loaded GGUF file/hash/size")
     entries = source.get("tokenizer_files")
     if not isinstance(entries, list) or not entries:

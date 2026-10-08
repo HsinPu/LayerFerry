@@ -109,6 +109,25 @@ def load_catalog(catalog_id: str) -> dict:
     if type(catalog.get("size")) is not int or catalog["size"] < 1:
         raise ValueError("Catalog file size must be positive")
     hashes = [catalog.get("sha256", "")]
+    if "files" in catalog:
+        files = catalog["files"]
+        if not isinstance(files, list) or not 1 <= len(files) <= 64:
+            raise ValueError("Catalog shard list must contain 1..64 files")
+        names = set()
+        for entry in files:
+            if not isinstance(entry, dict):
+                raise ValueError("Invalid catalog shard")
+            name, remote = entry.get("file", ""), entry.get("remote", "")
+            if (not name or name in {".", ".."} or any(c in name for c in "/\\:") or name in names
+                    or not isinstance(remote, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", remote)
+                    or any(part in {".", ".."} for part in remote.split("/")) or remote.split("/")[-1] != name):
+                raise ValueError("Catalog shard paths must be unique safe relative paths")
+            if type(entry.get("size")) is not int or entry["size"] < 1:
+                raise ValueError("Catalog shard size must be positive")
+            names.add(name)
+            hashes.append(entry.get("sha256", ""))
+        if any(files[0].get(k) != catalog.get(k) for k in ("file", "size", "sha256")):
+            raise ValueError("Catalog first shard must match the primary file")
     tokenizer_files = catalog.get("tokenizer_files")
     if not isinstance(tokenizer_files, dict) or not tokenizer_files:
         raise ValueError("Catalog requires tokenizer file hashes")
@@ -129,8 +148,11 @@ def main(argv: list[str] | None = None) -> None:
     model_dir = MODEL_DIR if args.model == "olmoe-q4km" else ROOT / catalog["model_dir"]
     tokenizer_dir = TOKENIZER_DIR if args.model == "olmoe-q4km" else model_dir / "tokenizer"
     repo, revision, filename = catalog["source_repo"], catalog["revision"], catalog["file"]
-    download(f'https://huggingface.co/{repo}/resolve/{revision}/{filename}?download=true',
-             model_dir / filename, catalog["size"], catalog["sha256"])
+    model_files = catalog.get("files") or [{"file": filename, "remote": filename,
+                                           "size": catalog["size"], "sha256": catalog["sha256"]}]
+    for entry in model_files:
+        download(f'https://huggingface.co/{repo}/resolve/{revision}/{entry["remote"]}?download=true',
+                 model_dir / entry["file"], entry["size"], entry["sha256"])
     sidecars = []
     for filename, expected_hash in catalog["tokenizer_files"].items():
         download(f'https://huggingface.co/{catalog["tokenizer_source_repo"]}/resolve/{catalog["tokenizer_revision"]}/{filename}',
@@ -139,6 +161,9 @@ def main(argv: list[str] | None = None) -> None:
     manifest = {key: catalog[key] for key in ("source_repo", "revision", "file", "sha256", "size",
                                              "tokenizer_source_repo", "tokenizer_revision")}
     manifest.update(verified=True, tokenizer_files=sidecars)
+    if "files" in catalog:
+        manifest.update(files=model_files, total_size=sum(entry["size"] for entry in model_files),
+                        all_sha256_verified=True)
     model_dir.mkdir(parents=True, exist_ok=True)
     target = model_dir / "download-manifest.json"
     temporary = target.with_suffix(".json.tmp")

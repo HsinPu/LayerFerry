@@ -114,9 +114,10 @@ class Engine:
             self.memory_plan.update(host_plan)
             self.cache = ExpertCache(self.store.experts, self.device, cache_bytes,
                 self.config.transfer.pinned_pool_mib * 1024 ** 2, self.config.transfer.async_copy)
-            self.workspace = {"gate": torch.empty((manifest.n_ff, manifest.n_embd), dtype=torch.float16, device=self.device),
-                              "up": torch.empty((manifest.n_ff, manifest.n_embd), dtype=torch.float16, device=self.device),
-                              "down": torch.empty((manifest.n_embd, manifest.n_ff), dtype=torch.float16, device=self.device)}
+            expert_dtype = torch.float32 if self.config.model.compute_dtype == "float32" else torch.float16
+            self.workspace = {"gate": torch.empty((manifest.n_ff, manifest.n_embd), dtype=expert_dtype, device=self.device),
+                              "up": torch.empty((manifest.n_ff, manifest.n_embd), dtype=expert_dtype, device=self.device),
+                              "down": torch.empty((manifest.n_embd, manifest.n_ff), dtype=expert_dtype, device=self.device)}
             self._configure_expert_execution_locked()
             LOGGER.info("Loading nonexpert GPU weights")
             self.model = self.adapter.create_model(self.store, self.device, self._execute_expert,
@@ -226,7 +227,7 @@ class Engine:
             for name in ("gate", "up", "down"):
                 packed = getattr(lease.expert, name)
                 dequantize(lease.projection(name), packed.quant_type, packed.shape,
-                           dtype=torch.float16, out=self.workspace[name])
+                           dtype=self.workspace[name].dtype, out=self.workspace[name])
             end.record()
             self.cache.record_timing(begin, end, "dequant_seconds")
             activated = F.silu(F.linear(hidden, self.workspace["gate"])) * F.linear(hidden, self.workspace["up"])
@@ -423,7 +424,7 @@ class Engine:
             "revision": self.config.model.revision, "sha256": manifest.sha256 if manifest else None,
             "adapter": self.adapter.architecture, "head_dim": manifest.head_dim if manifest else None,
             "template_options": dict(self.adapter.template_kwargs), "weight_format": "gguf", "quantization": self.config.model.quantization_label,
-            "compute_dtype": "float16", "max_context": self.config.runtime.max_context,
+            "compute_dtype": self.config.model.compute_dtype, "max_context": self.config.runtime.max_context,
             "native_context": manifest.n_ctx if manifest else self.adapter.unloaded_native_context, "vocab_size": manifest.vocab_size if manifest else None,
             "tensor_types": list(manifest.quantization_types) if manifest else []},
             "runtime": asdict(self.config.runtime), "expert_cache": asdict(self.config.expert_cache),
@@ -447,6 +448,7 @@ class Engine:
                 torch.cuda.synchronize(self.device)
             except Exception as error:
                 errors.append(error)
+        errors.extend(self._close_pair(self.store, None))
         self.model = self.cache = self.store = self.tokenizer = None
         self.workspace.clear()
         self._effective_execution = None

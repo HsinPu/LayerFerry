@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,10 @@ def sha256_file(path: Path) -> str:
 
 
 def read_gguf(path: Path, expected_sha256: str | None = None, *, adapter=None) -> tuple[Any, dict[str, Any], ModelManifest]:
+    if (getattr(adapter, "architecture", None) == "qwen4exp"
+            or re.fullmatch(r".+-\d{5}-of-\d{5}\.gguf", path.name)):
+        from .flash_loader import read_flash_gguf
+        return read_flash_gguf(path, expected_sha256, adapter=adapter)
     file_size = path.stat().st_size
     with path.open("rb") as source:
         header = source.read(24)
@@ -93,7 +98,7 @@ def read_gguf(path: Path, expected_sha256: str | None = None, *, adapter=None) -
     quant_types: set[str] = set()
     for tensor in reader.tensors:
         quant_type = tensor.tensor_type.name
-        if quant_type not in QUANT_LAYOUTS:
+        if quant_type not in {"F32", "F16", "Q4_K", "Q6_K"}:
             raise ValueError(f"{tensor.name}: unsupported GGML tensor type {quant_type}")
         shape = tuple(int(dim) for dim in reversed(tensor.shape.tolist()))
         if shape != expected[tensor.name]:

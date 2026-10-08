@@ -13,6 +13,8 @@ import numpy as np
 import torch
 
 from .gguf_loader import read_gguf
+from .quant_numpy import dequantize_numpy
+from .row_table import MappedRowTable
 from .types import PackedExpert, PackedTensor, QUANT_LAYOUTS, packed_nbytes
 
 
@@ -23,11 +25,15 @@ class GGUFModelStore:
         reader, self.metadata, self.manifest = read_gguf(self.path, expected_sha256, adapter=adapter)
         self.tensors: dict[str, PackedTensor] = {}
         self.experts: dict[tuple[int, int], PackedExpert] = {}
+        self.row_tables: dict[str, MappedRowTable] = {}
         self._dense_cache: dict[str, torch.Tensor] = {}
         self._dense_lock = Lock()
         projections: dict[tuple[int, int], dict[str, PackedTensor]] = {}
         for tensor in reader.tensors:
             shape = tuple(int(dim) for dim in reversed(tensor.shape.tolist()))
+            if tensor.name == "per_layer_token_embd.weight":
+                self.row_tables[tensor.name] = MappedRowTable(tensor.source_path, tensor.data_offset, shape, tensor.tensor_type.name)
+                continue
             raw = tensor.data.view(np.uint8).reshape(-1)
             match = re.fullmatch(r"blk\.(\d+)\.ffn_(gate|up|down)_exps\.weight", tensor.name)
             if match:
@@ -44,7 +50,7 @@ class GGUFModelStore:
                 self.tensors[tensor.name] = PackedTensor(tensor.name, shape, tensor.tensor_type.name, raw)
         for (layer, expert_id), tensors in projections.items():
             self.experts[layer, expert_id] = PackedExpert(layer, expert_id, **tensors)
-        # No reader/mmap is retained: all live packed weights are owned CPU allocations.
+        # Routed/dense packed weights own CPU allocations. PLE retains only its independent read-only row mapping.
         del reader
         if prepared_dir is not None:
             directory = Path(prepared_dir)
@@ -69,11 +75,7 @@ class GGUFModelStore:
         with self._dense_lock:
             if name not in self._dense_cache:
                 packed = self.tensors[name]
-                block_size, type_size = QUANT_LAYOUTS[packed.quant_type]
-                byte_shape = (*packed.shape[:-1], packed.shape[-1] // block_size * type_size)
-                decoded = gguf.quants.dequantize(
-                    packed.data.reshape(byte_shape), gguf.GGMLQuantizationType[packed.quant_type],
-                ).reshape(packed.shape)
+                decoded = dequantize_numpy(packed.data, packed.quant_type, packed.shape)
                 decoded = np.array(decoded, dtype=np.float32, copy=True, order="C")
                 if not np.isfinite(decoded).all():
                     raise ValueError(f"{name}: non-finite dequantized weights")
@@ -92,6 +94,8 @@ class GGUFModelStore:
             "total_packed_bytes": self.expert_nbytes + self.nonexpert_nbytes,
             "dense_cpu_cache_bytes": sum(t.numel() * t.element_size() for t in self._dense_cache.values()),
             "expert_storage": "owned_immutable_ram", "expert_layout": "torch_row_major",
+            "mapped_row_table_bytes": sum(t.nbytes for t in self.row_tables.values()),
+            "row_table_storage": "read_only_mapped_rows" if self.row_tables else None,
         }
 
     def clear_dense_cache(self) -> None:
@@ -102,3 +106,9 @@ class GGUFModelStore:
         """
         with self._dense_lock:
             self._dense_cache.clear()
+
+    def close(self) -> None:
+        for table in self.row_tables.values():
+            table.close()
+        self.row_tables.clear()
+        self.clear_dense_cache()

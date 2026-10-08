@@ -133,3 +133,28 @@ def test_qwen_catalog_pins_all_assets(downloader):
 def test_catalog_id_cannot_escape_directory(downloader, name):
     with pytest.raises(ValueError, match="safe lowercase"):
         downloader.load_catalog(name)
+
+
+def test_flash_catalog_pins_both_shards_and_tokenizer(downloader):
+    c=downloader.load_catalog("qwen38-flash-next-gsq-q2")
+    assert c["adapter"]=="qwen4exp"
+    assert len(c["files"])==2
+    assert sum(f["size"] for f in c["files"])==66423878624
+    assert all(f["remote"].startswith("Q2_0/") for f in c["files"])
+    assert c["tokenizer_source_repo"]=="Qwen/Qwen3.8-Flash-Next"
+    assert "chat_template.jinja" in c["tokenizer_files"]
+
+
+def test_multi_shard_main_preserves_remote_paths_and_receipt(downloader,tmp_path,monkeypatch):
+    catalog=downloader.load_catalog("qwen38-flash-next-gsq-q2")
+    calls=[]
+    monkeypatch.setattr(downloader,"ROOT",tmp_path)
+    monkeypatch.setattr(downloader,"load_catalog",lambda _:catalog)
+    monkeypatch.setattr(downloader,"download",lambda *a,**k:calls.append((a,k)))
+    downloader.main(["--model",catalog["id"]])
+    for i,entry in enumerate(catalog["files"]):
+        assert "/resolve/"+catalog["revision"]+"/"+entry["remote"]+"?download=true" in calls[i][0][0]
+        assert calls[i][0][2:]==(entry["size"],entry["sha256"])
+    receipt=json.loads((tmp_path/catalog["model_dir"]/"download-manifest.json").read_text())
+    assert receipt["files"]==catalog["files"]
+    assert receipt["total_size"]==66423878624

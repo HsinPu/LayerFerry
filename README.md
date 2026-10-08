@@ -1,10 +1,26 @@
 # LayerFerry 0.2.4
 
-可執行的 GGUF MoE 推理引擎。完整量化專家保存在 RAM，非專家權重常駐 GPU，GPU 快取部分 packed 專家，計算時在有界 FP16 工作區反量化。Python 管理流程，PyTorch 執行 CUDA 運算。CPU 混合模式可用原生 Q4_K/Q6_K 核心直接計算 RAM 專家。
+可執行的 GGUF MoE 推理引擎。完整量化專家保存在 RAM，非專家權重常駐 GPU，GPU 快取部分 packed 專家，計算時在有界工作區反量化。OLMoE／Qwen3 使用 FP16 計算，Flash-Next 實驗路徑使用 FP32。Python 管理流程，PyTorch 執行 CUDA 運算。OLMoE／Qwen3 的 CPU 混合模式可用原生 Q4_K/Q6_K 核心直接計算 RAM 專家。
 
 已下載並驗證 OLMoE-1B-7B-0924-Instruct Q4_K_M（4.21 GB），實際載入與生成成功。模型數學、量化、快取、API 和網頁測試記錄見 [實作與測試報告](docs/IMPLEMENTATION.md)。第一版重點是驗證架構；目前 Torch 反量化尚未融合，速度仍有明顯優化空間。
 
 新增 Qwen3-30B-A3B 官方 Q4_K_M 支援：模型專屬 adapter、per-head Q/K norm、128 維 attention head、normalized top-k、GGUF / tokenizer 驗證與容量規劃。完整檔案已驗證並成功生成英文與繁體中文；新模型測試與使用方式見 [Qwen 實作報告](docs/QWEN3-MOE-IMPLEMENTATION.md)。原 OLMoE 設定保留。
+
+## 支援模型
+
+以下模型與量化配方已完成完整 GGUF 載入及實際文字生成驗證。固定來源、revision、SHA256 與 tokenizer 資產記錄在 [模型目錄](configs/model-catalog/)；新增模型使用自己的 adapter 與 profile。
+
+| 模型 | 已驗證量化與檔案大小 | Adapter | 執行模式 | 狀態與說明 |
+| --- | --- | --- | --- | --- |
+| OLMoE-1B-7B-0924-Instruct | bartowski Q4_K_M，4.21 GB | `olmoe` | GPU／CPU 混合 Decode | [已驗證載入與生成](docs/IMPLEMENTATION.md) |
+| Qwen3-30B-A3B | Qwen 官方 Q4_K_M，18.56 GB | `qwen3moe` | GPU／CPU 混合 Decode | [已驗證英文與繁體中文生成](docs/QWEN3-MOE-IMPLEMENTATION.md) |
+| Qwen3.8-Flash-Next | ISTA-DASLab GSQ＋RCO Q2_0，66.42 GB，完整兩分片 | `qwen4exp` | GPU-only，FP32 參考計算 | [實驗支援；算術與中文 OpenAI SSE 通過](docs/FLASH-NEXT.md) |
+
+表中的 GB 為十進位檔案大小，實際 RAM／VRAM 用量另受計算精度、專家快取與 context 影響。Flash-Next 此電腦短問答的 prefill／decode 約 0.1 token/s；目前以正確性驗證為主，尚未做速度優化。
+
+支援範圍由 GGUF architecture、tensor layout、量化型別與 tokenizer 一起決定。OLMoE／Qwen3 路徑支援 F32／F16／Q4_K／Q6_K tensors；Q4_K_M 是混合配方。Flash-Next 已驗證上述 GSQ＋RCO Q2_0 配方，專家後端接受 Q2_0／F16／F32，常駐權重與 PLE 表依配方解碼。其他模型、架構或量化配方需要另外適配與驗證；Flash-Next IQ3_S 專家目前尚未實作。
+
+## 版本紀錄
 
 0.2.0 新增：實際 tokenizer 的 Context 預算與送出前檢查、失敗輪次恢復、對話改名／刪除、編輯／重試／重新生成、整輪 Context 排除與 JSON 備份還原。功能與驗證見 [聊天功能交付報告](docs/CHAT-REPORT.md)。CPU／GPU 執行與速度設定保留。
 
@@ -55,7 +71,7 @@ Compiler 僅安裝在專案內；服務啟動時不編譯。建置細節見 [nat
 
 ## API
 
-OpenAI base URL：`http://127.0.0.1:8082/v1`，model：OLMoE profile 為 `layerferry-olmoe`，Qwen profile 為 `layerferry-qwen3-30b-a3b`；也可讀取 `/v1/models`。僅綁定本機，客戶端 API key 可填任意佔位文字。
+OLMoE／Qwen3 profile 的 OpenAI base URL 為 `http://127.0.0.1:8082/v1`，model 分別為 `layerferry-olmoe`／`layerferry-qwen3-30b-a3b`。Flash-Next profile 使用 `http://127.0.0.1:8083/v1`，model 為 `layerferry-qwen38-flash-next-q2`。可讀取 `/v1/models` 確認服務中的模型。僅綁定本機，客戶端 API key 可填任意佔位文字。
 
 ```python
 from openai import OpenAI
@@ -68,21 +84,27 @@ reply = client.chat.completions.create(
 print(reply.choices[0].message.content)
 ```
 
-支援文字 Chat Completions、SSE、usage、stop、seed、temperature／top-p／top-k 和取消。工具、思考、圖片、Responses、MTP、DFlash、多 GPU、Flash-Next 尚未實作。任意 GGUF 不保證可載入；目前 adapter 為 `olmoe`、`qwen3moe`，支援 F32／F16／Q4_K／Q6_K tensors。Qwen 此輪明確使用非思考 chat template；不接受 `reasoning_effort`。
+支援文字 Chat Completions、SSE、usage、stop、seed、temperature／top-p／top-k 和取消。工具、思考、圖片、Responses、MTP、DFlash、多 GPU 尚未實作。模型與量化支援範圍見上方支援模型表。Qwen3／Flash-Next profile 使用非思考 chat template；不接受 `reasoning_effort`。
+
+## Flash-Next 實驗設定
+
+[start_qwen38_flash_next.bat](start_qwen38_flash_next.bat) 使用 [qwen38-flash-next-gpu.yaml](configs/qwen38-flash-next-gpu.yaml)：512 context、0.5 GiB GPU 專家快取與 FP32 參考計算，網址 `http://127.0.0.1:8083`。路由專家以 Q2_0 packed bytes 放 RAM，28.8 GB PLE N-gram 表按需讀列。實際載入、短算術及中文串流 API 已驗證通過。CPU hybrid、MTP、DFlash、圖片未啟用。模型 metadata 原生 context 為 262144，LayerFerry 目前 runtime 上限為 4096；此 profile 設定 512，長 context 尚未實測。詳細使用與限制見 [Flash-Next 說明](docs/FLASH-NEXT.md)。
+
+下載：`.venv\Scripts\python.exe scripts\download_model.py --model qwen38-flash-next-gsq-q2`。
 
 ## 目錄
 
 | 位置 | 內容 |
 | --- | --- |
-| `src/layerferry/models` | Adapter registry、OLMoE / Qwen3 MoE 注意力、路由與共用 KV state |
-| `src/layerferry/weights` | GGUF 索引、完整 RAM packed 專家、來源與 tokenizer 驗證 |
+| `src/layerferry/models` | Adapter registry、OLMoE／Qwen3 MoE、Flash-Next GDN／QSA／PLE 與模型 state |
+| `src/layerferry/weights` | GGUF 單檔／完整分片、RAM packed 專家、按需 PLE 查表、來源與 tokenizer 驗證 |
 | `src/layerferry/backends`、`native/cpu` | Torch GPU 反量化、有界 FP32 CPU reference、原生量化 CPU expert |
 | `src/layerferry/memory` | 容量計畫、GPU 專家快取、租約及 CUDA events |
 | `src/layerferry/runtime` | chunked prefill、KV、逐 token 生成、停止與取消 |
 | `src/layerferry/serving` | FastAPI、OpenAI 相容文字 API、有界單 worker 佇列 |
 | `src/layerferry/observability` | NVML／psutil 硬體與請求指標 |
 | `web` | React／TypeScript Chat、Monitor、About |
-| `models/allenai/OLMoE-1B-7B-0924-Instruct`、`models/Qwen/Qwen3-30B-A3B` | 各模型 GGUF、tokenizer、來源 manifest、prepared 索引 |
+| `models/<發布者>/<模型名稱>` | OLMoE、Qwen3、Flash-Next 各自的 GGUF、tokenizer、來源 manifest、prepared 索引 |
 | `scripts`、`tests` | 安裝、下載、實際驗證與回歸測試 |
 | `reports` | 本機 JSON 結果與截圖；不加入 Git |
 | `docs` | 架構、模型目錄與 API 規格 |

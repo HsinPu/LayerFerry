@@ -48,6 +48,13 @@ def _q6_k(blocks: torch.Tensor) -> torch.Tensor:
     return (dl * q.reshape(count, 16, 16).to(torch.float32)).reshape(count, 256)
 
 
+def _q2_0(blocks: torch.Tensor) -> torch.Tensor:
+    d = _half_scale(blocks[:, :2])
+    shifts = torch.tensor([0, 2, 4, 6], dtype=torch.uint8, device=blocks.device)
+    symbols = ((blocks[:, 2:, None] >> shifts) & 3).reshape(-1, 64).to(torch.float32) - 1
+    return d * symbols
+
+
 @torch.no_grad()
 def dequantize(data: torch.Tensor, quant_type: str, shape: tuple[int, ...],
                dtype: torch.dtype = torch.float16, out: torch.Tensor | None = None) -> torch.Tensor:
@@ -56,6 +63,8 @@ def dequantize(data: torch.Tensor, quant_type: str, shape: tuple[int, ...],
     Packed input always contains raw uint8 bytes, including F16/F32. No CPU
     transfer or NumPy decoding occurs; this function is usable on CUDA sm75.
     """
+    if quant_type not in {"F16", "F32", "Q4_K", "Q6_K", "Q2_0"}:
+        raise ValueError(f"Unsupported GPU expert quantization: {quant_type}")
     expected = packed_nbytes(shape, quant_type)
     if data.dtype != torch.uint8 or not data.is_contiguous() or data.numel() != expected:
         raise ValueError(f"Expected {expected} contiguous uint8 bytes for {quant_type} {shape}")
@@ -83,7 +92,7 @@ def dequantize(data: torch.Tensor, quant_type: str, shape: tuple[int, ...],
             destination[begin:begin + converted.numel()].copy_(converted)
     else:
         blocks = raw.reshape(-1, type_size)
-        decode = _q4_k if quant_type == "Q4_K" else _q6_k
+        decode = {"Q4_K": _q4_k, "Q6_K": _q6_k, "Q2_0": _q2_0}[quant_type]
         for begin in range(0, blocks.shape[0], _BLOCKS_PER_CHUNK):
             converted = decode(blocks[begin:begin + _BLOCKS_PER_CHUNK]).to(dtype).reshape(-1)
             finite_checks.append(torch.isfinite(converted).all())

@@ -11,7 +11,10 @@ import numpy as np
 
 # Number of values and bytes in one GGML block, including scales/minima.
 QUANT_LAYOUTS: dict[str, tuple[int, int]] = {
-    "F32": (1, 4), "F16": (1, 2), "Q4_K": (256, 144), "Q6_K": (256, 210),
+    "F32": (1, 4), "F16": (1, 2), "BF16": (1, 2),
+    "Q2_0": (64, 18), "Q4_0": (32, 18), "Q5_0": (32, 22), "Q8_0": (32, 34),
+    "Q3_K": (256, 110), "Q4_K": (256, 144), "Q5_K": (256, 176), "Q6_K": (256, 210),
+    "IQ4_NL": (32, 18), "IQ4_XS": (256, 136),
 }
 
 
@@ -88,6 +91,8 @@ class ModelManifest:
     tensors: tuple[dict[str, Any], ...] = field(default_factory=tuple)
     head_dim: int | None = None
     norm_topk_prob: bool = False
+    architecture_params: dict[str, Any] = field(default_factory=dict)
+    shards: tuple[dict[str, Any], ...] = field(default_factory=tuple)
     schema_version: int = 2
 
     def __post_init__(self) -> None:
