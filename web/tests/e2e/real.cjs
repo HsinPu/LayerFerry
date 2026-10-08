@@ -22,6 +22,12 @@ async function until(check, timeout = 120000) {
   report.deployment = { version: about.version, model: about.model, expert_execution: about.expert_execution,
     cache: about.expert_cache, cpu_backend: { native_threads: about.cpu_backend.native_threads, implementation: about.cpu_backend.implementation } };
   report.checks.push({ name: 'current_version_model_and_profile', passed: true });
+  const monitorResponses = await Promise.all(['/api/status', '/api/metrics', '/api/requests'].map(async endpoint =>
+    (await fetch(base + endpoint)).json()));
+  assert.match(about.instance_id, /^[a-f0-9]{32}$/);
+  assert.ok(monitorResponses.every(response => response.instance_id === about.instance_id));
+  report.deployment.instance_id = about.instance_id;
+  report.checks.push({ name: 'monitor_endpoints_share_service_instance', passed: true });
   browser = await chromium.launch({ headless: true, channel: process.env.LAYERFERRY_BROWSER_CHANNEL || 'chrome' });
   const context = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
   const page = await context.newPage();

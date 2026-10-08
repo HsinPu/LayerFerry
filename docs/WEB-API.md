@@ -168,6 +168,8 @@ local 是目前 loopback 無驗證服務的 SDK 占位字串。LiteLLM 接入使
 | GET /api/requests?limit=20&cursor=... | 有界近期請求摘要；limit 上限 100，cursor 使用單調序號 |
 | GET /api/about | 版本、模型／revision、有效設定、硬體、capabilities、base URL |
 
+0.2.3：四個監控端點的回覆都包含頂層 `instance_id`，為建立服務時產生的 UUID hex。同一服務保持不變，新服務有新識別碼；請求 `sequence` 和分頁 cursor 僅在該服務內有意義。網頁偵測識別碼改變後清除舊請求／效能樣本，重新讀取最近最多 200 筆及 About，保留本機對話與草稿。短暫 HTTP 錯誤不會當成重啟；跨識別碼的分頁或輪詢快照會拒絕合併並重試。網頁仍可讀取未提供識別碼的舊服務，但舊服務無法可靠辨識重啟。
+
 OpenAI models 端點保持標準形狀，context／思考／工具等部署能力使用自有 About 資料。初期能力為 chat=true、streaming=true，tool_calling／reasoning／vision／responses=false。任何能力開啟都需要對應模型和契約驗證。
 
 ## 驗收
