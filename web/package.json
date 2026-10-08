@@ -9,6 +9,7 @@
     "preview": "vite preview --host 127.0.0.1",
     "test": "vitest run",
     "test:ui": "node tests/e2e/run.cjs",
+    "test:ui:budget": "node tests/e2e/run.cjs --budget-only",
     "test:ui:real": "node tests/e2e/real.cjs"
   },
   "dependencies": {

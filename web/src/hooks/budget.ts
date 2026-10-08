@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { requestTokenBudget } from '../api/budget';
 import type { TokenBudget } from '../types';
 
-export function useTokenBudget(model: string | undefined, messages: { role: string; content: string }[], maxTokens: number, enabled: boolean) {
-  const key = JSON.stringify([model, messages, maxTokens]);
+export function useTokenBudget(model: string | undefined, messages: { role: string; content: string }[], maxTokens: number, enabled: boolean, serviceKey: string) {
+  const key = JSON.stringify([serviceKey, model, messages, maxTokens]);
   const [snapshot, setSnapshot] = useState<{ key: string; value: TokenBudget | null; error: string | null }>({ key: '', value: null, error: null });
   useEffect(() => {
     if (!enabled || !model || !Number.isSafeInteger(maxTokens) || maxTokens < 1) return;

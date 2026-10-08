@@ -43,7 +43,9 @@ export function ChatPage({ storage, chat, monitor, drafts }: { storage: ReturnTy
   const onDraftChange = useCallback((action: DraftUpdate) => { if (conversationId) drafts.update(conversationId, action); }, [conversationId, drafts.update]);
   const ready = storage.ready && !!monitor.status?.ready && !!monitor.about?.model.id;
   const disabled = chat.busy || importing;
-  const budget = useTokenBudget(monitor.about?.model.id, draftMessages(storage.selected?.messages ?? [], composeDraft(draft)), storage.preferences.sampling.max_tokens, ready && !chat.busy);
+  // Model metadata also invalidates previews from services without instance IDs.
+  const budgetServiceKey = JSON.stringify([monitor.instanceId, monitor.about?.model]);
+  const budget = useTokenBudget(monitor.about?.model.id, draftMessages(storage.selected?.messages ?? [], composeDraft(draft)), storage.preferences.sampling.max_tokens, ready && !chat.busy, budgetServiceKey);
   async function importFile(file?: File) {
     if (!file || disabled) return;
     setImporting(true); setImportError(null); setImportNotice(null);

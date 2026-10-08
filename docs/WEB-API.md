@@ -3,7 +3,7 @@ title: "LayerFerry 網頁功能與 OpenAI API 契約"
 documentType: "Reference"
 version: "V0.1"
 createdDate: "2026-10-07"
-lastUpdated: "2026-10-07"
+lastUpdated: "2026-10-08"
 status: "第一版已交付"
 author: "Codex"
 ---
@@ -18,6 +18,7 @@ author: "Codex"
 - 支援新對話、瀏覽器本機對話保存／切換、Markdown 匯出；每個請求仍傳完整 messages，不假定後端已有 prefix cache。
 - 文字輸入支援 Enter 送出、Shift+Enter 換行、送出／停止、排隊／預填充／生成／錯誤狀態；串流中不誤觸重複送出。
 - 0.2.2：文字草稿、附件、讀檔狀態及輸入錯誤按對話 ID 保留在目前分頁。切換 Chat／Monitor／About 或其他對話不丟失草稿；送出前檢查失敗會恢復到原對話。刪除對話清除該草稿，已刪除對話的延遲讀檔結果不再套用。未送出的草稿不包含於 IndexedDB／JSON 備份，重新整理會清除。
+- Context 預覽包含服務 instance ID 與模型設定作為有效範圍。重啟後即使 model ID、草稿及輸出上限不變，也會取消舊預覽並重新計算；舊回應或錯誤不再覆蓋新結果。沒有 instance ID 的舊服務，在 About 更新模型 metadata 後重新計算；仍依原本的 30 秒 About 刷新週期。這不影響送出前另做的即時 preflight 檢查。
 - Sampling 面板包含 temperature、top_p、top_k、輸出 token 上限、seed。候選產品預設為 0.6／0.95／20、輸出上限 256，並非 OLMoE 作者推薦設定。
 - Thinking 控制和可收合思考區依模型能力啟用；OLMoE 階段顯示未支援，不能把等待時間當作模型思考內容。
 - 文字附件在瀏覽器讀取為文字，再加入 messages；初始限制 1 MiB，超過 context 顯示錯誤。這不等於 OpenAI Files 或圖片 API。

@@ -84,6 +84,12 @@ async function caseRun(name, url, check, viewport = { width: 1366, height: 1000 
   await until(async () => { if (server.exitCode !== null) throw new Error(serverLog); return (await fetch(url + '/health')).ok; }, 15000);
   browser = await chromium.launch({ headless: true, channel: process.env.LAYERFERRY_BROWSER_CHANNEL || 'chrome' });
 
+  if (process.argv.includes('--budget-only')) {
+    await require('./budget.cjs')({ root, caseRun, freePort, until, pause, report });
+    report.passed = report.checks.every(check => check.passed);
+    return;
+  }
+
   await caseRun('draft-navigation-and-send', url, async page => {
     const input = page.getByRole('textbox', { name: '輸入訊息', exact: true });
     const text = '保留這份草稿，再送出一次。', fileText = '附件也要保留。';
@@ -461,6 +467,7 @@ async function caseRun(name, url, check, viewport = { width: 1366, height: 1000 
   }, { width: 390, height: 844 });
   await require('./restart.cjs')({ root, caseRun, freePort, until, pause, report });
   await require('./history.cjs')({ root, caseRun, freePort, until, pause, report });
+  await require('./budget.cjs')({ root, caseRun, freePort, until, pause, report });
   report.passed = report.checks.every(check => check.passed);
 })().catch(error => { report.error = error.stack; process.exitCode = 1; console.error(error); }).finally(async () => {
   await browser?.close();
