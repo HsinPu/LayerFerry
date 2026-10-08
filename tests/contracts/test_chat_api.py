@@ -12,6 +12,29 @@ import pytest
 from layerferry.serving.api import create_app
 
 
+def test_monitor_endpoints_share_stable_service_identity(client):
+    import uuid
+
+    identities = [client.get(path).json()["instance_id"] for path in (
+        "/api/status", "/api/metrics", "/api/requests", "/api/about",
+    )]
+    assert len(set(identities)) == 1
+    assert uuid.UUID(identities[0]).hex == identities[0]
+    assert client.post("/v1/chat/completions", json=body()).status_code == 200
+    assert client.get("/api/requests").json()["instance_id"] == identities[0]
+
+
+def test_new_service_has_new_identity_even_when_sequence_restarts():
+    identities = []
+    for _ in range(2):
+        with TestClient(create_app(StubEngine(), {"sampling": {"max_tokens": 8}})) as client:
+            assert client.post("/v1/chat/completions", json=body()).status_code == 200
+            page = client.get("/api/requests").json()
+            assert page["data"][0]["sequence"] == 1
+            identities.append(page["instance_id"])
+    assert identities[0] != identities[1]
+
+
 class StubEngine:
     model_id = "test-model"
     ready = True

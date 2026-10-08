@@ -11,7 +11,7 @@ export interface Message {
 }
 export interface Conversation { id: string; title: string; created: number; updated: number; messages: Message[] }
 export interface Preferences { sampling: Sampling; theme: 'light' | 'dark'; selectedId: string | null }
-export interface EngineStatus { state: string; ready: boolean; request_id: string | null; queue_length: number; queue_capacity: number; error?: string | null }
+export interface EngineStatus { instance_id?: string; state: string; ready: boolean; request_id: string | null; queue_length: number; queue_capacity: number; error?: string | null }
 export interface ExpertExecution {
   mode?: string | null; hybrid_phases?: string[]; miss_policy?: string;
   fixed_cpu_miss_fraction?: Nullable; overlap?: boolean;
@@ -73,7 +73,9 @@ export interface RequestSummary {
   decode_hit_rate?: Nullable;
   cache?: { prefill_hits: Nullable; prefill_misses: Nullable; decode_hits: Nullable; decode_misses: Nullable; h2d_bytes: Nullable; transfer_seconds: Nullable; dequant_seconds: Nullable; prefill_requests: Nullable; decode_requests: Nullable; prefill_hit_rate: Nullable; decode_hit_rate: Nullable } | null;
 }
+export interface RequestPage { instance_id?: string; data: RequestSummary[]; next_cursor: number | null }
 export interface Metrics {
+  instance_id?: string;
   sample_time: number | null; hardware: Hardware;
   engine: {
     cache: { capacity_bytes: Nullable; resident_experts: Nullable; allocated_bytes: Nullable; prefill_hits: Nullable; prefill_misses: Nullable; decode_hits: Nullable; decode_misses: Nullable; h2d_bytes: Nullable; transfer_seconds: Nullable; dequant_seconds: Nullable; prefill_hit_rate?: Nullable; decode_hit_rate?: Nullable; prefill_requests?: Nullable; decode_requests?: Nullable };
@@ -84,6 +86,7 @@ export interface Metrics {
   latest_request: RequestSummary | null;
 }
 export interface About {
+  instance_id?: string;
   version: string;
   model: { id: string; source_repo: string; revision: string | null; sha256: string | null; adapter: string; weight_format: string; quantization: string; compute_dtype: string; max_context: number; vocab_size: number };
   runtime: { device: string; prefill_chunk_tokens: number; active_requests: number; cpu_threads?: Nullable };
@@ -96,7 +99,7 @@ export interface About {
   cpu_backend?: CPUBackendInfo | null;
   cpu_topology?: CPUTopology | null;
 }
-export interface MonitorSnapshot { status: EngineStatus | null; metrics: Metrics | null; requests: RequestSummary[]; about: About | null; error: string | null; lastUpdated: number | null; samples: Metrics[] }
+export interface MonitorSnapshot { instanceId?: string; status: EngineStatus | null; metrics: Metrics | null; requests: RequestSummary[]; about: About | null; error: string | null; lastUpdated: number | null; samples: Metrics[] }
 
 export interface TokenBudget {
   model: string; tokenizer: string; prompt_tokens: number; max_tokens: number;

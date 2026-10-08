@@ -191,6 +191,7 @@ async def _events(job: Job, request: Request):
 
 def create_app(engine: Engine, config: Any = None) -> FastAPI:
     """Create an injectable service; run Uvicorn with exactly one process."""
+    instance_id = uuid.uuid4().hex
     worker = InferenceWorker(
         engine,
         int(setting(config, "serving", "queue_depth", default=4)),
@@ -365,7 +366,7 @@ def create_app(engine: Engine, config: Any = None) -> FastAPI:
         elif queue["queue_length"] and not queue["active"]:
             state = "Queued"
         return {**reported, **{k: v for k, v in queue.items() if k != "active"},
-                "state": state, "ready": bool(engine.ready)}
+                "state": state, "ready": bool(engine.ready), "instance_id": instance_id}
 
     @app.get("/api/metrics")
     async def metrics():
@@ -377,7 +378,8 @@ def create_app(engine: Engine, config: Any = None) -> FastAPI:
                 denominator = hits + misses if hits is not None and misses is not None else None
                 cache[f"{phase}_requests"] = denominator
                 cache[f"{phase}_hit_rate"] = hits / denominator if denominator else None
-        return {**sampler.snapshot(), "engine": reported, "latest_request": worker.latest()}
+        return {**sampler.snapshot(), "engine": reported, "latest_request": worker.latest(),
+                "instance_id": instance_id}
 
     @app.get("/api/requests")
     async def requests(limit: int = 20, cursor: int | None = None):
@@ -385,7 +387,7 @@ def create_app(engine: Engine, config: Any = None) -> FastAPI:
             raise APIError("limit must be between 1 and 100", param="limit")
         if cursor is not None and cursor < 1:
             raise APIError("cursor must be positive", param="cursor")
-        return worker.recent(limit, cursor)
+        return {**worker.recent(limit, cursor), "instance_id": instance_id}
 
     @app.get("/api/about")
     async def about(request: Request):
@@ -393,7 +395,7 @@ def create_app(engine: Engine, config: Any = None) -> FastAPI:
         capabilities = {"chat": True, "streaming": True, "tool_calling": False,
                         "reasoning": False, "vision": False, "responses": False,
                         "mtp": False, "dflash": False}
-        return {**reported, "hardware": sampler.snapshot()["hardware"],
+        return {**reported, "instance_id": instance_id, "hardware": sampler.snapshot()["hardware"],
                 "capabilities": capabilities, "sampling_defaults": _defaults(engine, config),
                 "base_url": str(request.base_url).rstrip("/") + "/v1"}
 
