@@ -1,13 +1,75 @@
 # 專案虛擬環境與個人設定
-/.venv/
-/.env
-/.env.*
-!/.env.example
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+.npmrc
+.pypirc
+.netrc
+_netrc
+.git-credentials
+.ssh/
+.aws/
+id_rsa
+id_ecdsa
+id_ed25519
+credentials.json
+service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+/configs/local.yaml
+/configs/local.yml
+/configs/local.json
+/configs/*.local.*
 
 # 大型模型與執行產物
 /models/
+*.gguf
+*.safetensors
+*.bin
+*.ckpt
+*.pt
+*.pth
+*.onnx
 /logs/
 /reports/
+/backups/
+.cache/
+*.log
+
+# 本機資料庫、封存下載與 profiler 輸出
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.zip
+*.7z
+*.tar
+*.tar.gz
+*.tgz
+*.whl
+*.nsys-rep
+*.qdrep
+*.qdstrm
+*.ncu-rep
+
+# 本機編譯產物；native vendor 原始碼與授權仍追蹤
+*.dll
+*.exe
+*.pdb
+*.pyd
+*.obj
+*.o
+*.so
+*.dylib
+*.lib
+*.a
 
 # Python、測試和封裝快取
 __pycache__/
@@ -24,3 +86,12 @@ __pycache__/
 /web/coverage/
 /web/test-results/
 /web/playwright-report/
+
+# 編輯器暫存與作業系統檔案
+*.tmp
+*.bak
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
