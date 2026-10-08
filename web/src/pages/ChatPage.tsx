@@ -11,6 +11,8 @@ import { exportJson, exportMarkdown } from '../hooks/storage';
 import { draftMessages } from '../hooks/generation';
 import { readBackup } from '../hooks/backups';
 import { useTokenBudget } from '../hooks/budget';
+import { composeDraft } from '../hooks/drafts';
+import type { DraftUpdate, useConversationDrafts } from '../hooks/drafts';
 
 function ConversationDialog({ kind, title, onClose, onSave }: { kind: 'rename' | 'delete'; title: string; onClose: () => void; onSave: (title: string) => void }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -27,8 +29,8 @@ function ConversationDialog({ kind, title, onClose, onSave }: { kind: 'rename' |
   </dialog>;
 }
 
-export function ChatPage({ storage, chat, monitor }: { storage: ReturnType<typeof useConversations>; chat: ReturnType<typeof useChat>; monitor: MonitorSnapshot }) {
-  const [draft, setDraft] = useState('');
+export function ChatPage({ storage, chat, monitor, drafts }: { storage: ReturnType<typeof useConversations>; chat: ReturnType<typeof useChat>; monitor: MonitorSnapshot; drafts: ReturnType<typeof useConversationDrafts> }) {
+  const draft = drafts.get(storage.selected?.id);
   const [dialog, setDialog] = useState<'rename' | 'delete' | null>(null);
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
@@ -36,11 +38,12 @@ export function ChatPage({ storage, chat, monitor }: { storage: ReturnType<typeo
   const [backupError, setBackupError] = useState<string | null>(null);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  useEffect(() => { setDraft(''); setDialog(null); }, [storage.selected?.id]);
-  const onDraftChange = useCallback((text: string) => setDraft(text), []);
+  useEffect(() => { setDialog(null); }, [storage.selected?.id]);
+  const conversationId = storage.selected?.id;
+  const onDraftChange = useCallback((action: DraftUpdate) => { if (conversationId) drafts.update(conversationId, action); }, [conversationId, drafts.update]);
   const ready = storage.ready && !!monitor.status?.ready && !!monitor.about?.model.id;
   const disabled = chat.busy || importing;
-  const budget = useTokenBudget(monitor.about?.model.id, draftMessages(storage.selected?.messages ?? [], draft), storage.preferences.sampling.max_tokens, ready && !chat.busy);
+  const budget = useTokenBudget(monitor.about?.model.id, draftMessages(storage.selected?.messages ?? [], composeDraft(draft)), storage.preferences.sampling.max_tokens, ready && !chat.busy);
   async function importFile(file?: File) {
     if (!file || disabled) return;
     setImporting(true); setImportError(null); setImportNotice(null);
@@ -76,7 +79,7 @@ export function ChatPage({ storage, chat, monitor }: { storage: ReturnType<typeo
     {backupError && <p className="notice error" role="alert">{backupError}</p>}{backupNotice && <p className="notice" role="status">{backupNotice}</p>}
     <MessageList conversation={storage.selected} busy={disabled} onRetry={chat.retry} onRemoveTurn={userId => storage.selected && storage.removeTurn(storage.selected.id, userId)} onExclude={(userId, contextExcluded) => storage.selected && storage.patchMessage(storage.selected.id, userId, { contextExcluded })} />
     <ContextBudget {...budget} ready={ready} busy={chat.busy} />
-    <Composer key={storage.selected?.id} busy={chat.busy} generation={chat.generation} ready={ready && !importing && budget.value?.fits !== false} onSend={chat.send} onStop={chat.stop} onDraftChange={onDraftChange} />
+    <Composer key={storage.selected?.id} draft={draft} busy={chat.busy} generation={chat.generation} ready={ready && !importing && budget.value?.fits !== false} onSend={chat.send} onStop={chat.stop} onDraftChange={onDraftChange} />
   </section><SamplingPanel sampling={storage.preferences.sampling} onChange={sampling => storage.setPreferences(preferences => ({ ...preferences, sampling }))} disabled={disabled} reasoning={!!monitor.about?.capabilities.reasoning} />
     {dialog && storage.selected && <ConversationDialog kind={dialog} title={storage.selected.title} onClose={() => setDialog(null)} onSave={name => { if (dialog === 'rename') storage.rename(storage.selected!.id, name); else storage.remove(storage.selected!.id); }} />}
   </div>;

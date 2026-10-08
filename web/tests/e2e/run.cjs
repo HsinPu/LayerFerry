@@ -49,6 +49,11 @@ async function send(page, text) {
   await button.click();
   await until(async () => (await page.getByLabel('模型回答', { exact: true }).last().innerText()).includes('已完成'));
 }
+async function rename(page, title) {
+  await page.getByRole('button', { name: '改名', exact: true }).click();
+  await page.getByRole('dialog', { name: '重新命名對話' }).getByRole('textbox', { name: '對話名稱' }).fill(title);
+  await page.getByRole('button', { name: '儲存名稱', exact: true }).click();
+}
 async function caseRun(name, url, check, viewport = { width: 1366, height: 1000 }) {
   const context = await browser.newContext({ viewport, acceptDownloads: true });
   const page = await context.newPage();
@@ -79,6 +84,120 @@ async function caseRun(name, url, check, viewport = { width: 1366, height: 1000 
   await until(async () => { if (server.exitCode !== null) throw new Error(serverLog); return (await fetch(url + '/health')).ok; }, 15000);
   browser = await chromium.launch({ headless: true, channel: process.env.LAYERFERRY_BROWSER_CHANNEL || 'chrome' });
 
+  await caseRun('draft-navigation-and-send', url, async page => {
+    const input = page.getByRole('textbox', { name: '輸入訊息', exact: true });
+    const text = '保留這份草稿，再送出一次。', fileText = '附件也要保留。';
+    const expected = text + '\n\n文字附件：draft-notes.md\n\n' + fileText;
+    const bodies = [];
+    page.on('request', request => { if (request.url().endsWith('/v1/chat/completions')) bodies.push(request.postDataJSON()); });
+    await input.fill(text);
+    await page.locator('.composer input[type=file]').setInputFiles({ name: 'draft-notes.md', mimeType: 'text/markdown', buffer: Buffer.from(fileText) });
+    await until(() => page.locator('.attachment-chip').isVisible());
+    const navigation = page.getByRole('navigation', { name: '主要導覽' });
+    for (const tab of ['監控', '關於']) {
+      await navigation.getByRole('button', { name: tab, exact: true }).click();
+      await navigation.getByRole('button', { name: '聊天', exact: true }).click();
+      assert.equal(await input.inputValue(), text);
+      assert.ok((await page.locator('.attachment-chip').innerText()).includes('draft-notes.md'));
+    }
+    assert.equal(bodies.length, 0);
+    await budgetReady(page);
+    const button = page.getByRole('button', { name: '送出訊息', exact: true });
+    await until(() => button.isEnabled()); await button.click();
+    await until(async () => (await page.getByLabel('模型回答', { exact: true }).innerText()).includes('已完成'));
+    assert.equal(bodies.length, 1); assert.equal(bodies[0].messages.at(-1).content, expected);
+    await navigation.getByRole('button', { name: '監控', exact: true }).click();
+    await navigation.getByRole('button', { name: '聊天', exact: true }).click();
+    assert.equal(await input.inputValue(), ''); assert.equal(await page.locator('.attachment-chip').count(), 0);
+  });
+  await caseRun('independent-conversation-drafts', url, async page => {
+    const input = page.getByRole('textbox', { name: '輸入訊息', exact: true });
+    const chats = page.getByRole('navigation', { name: '已保存對話' });
+    await rename(page, 'Draft A'); await input.fill('Draft text A');
+    await page.locator('.composer input[type=file]').setInputFiles({ name: 'a.md', mimeType: 'text/markdown', buffer: Buffer.from('Attachment A') });
+    await until(() => page.locator('.attachment-chip').isVisible());
+    await page.getByRole('button', { name: '新對話', exact: true }).click();
+    assert.equal(await input.inputValue(), ''); assert.equal(await page.locator('.attachment-chip').count(), 0);
+    await rename(page, 'Draft B'); await input.fill('Draft text B');
+    await page.locator('.composer input[type=file]').setInputFiles({ name: 'b.md', mimeType: 'text/markdown', buffer: Buffer.from('Attachment B') });
+    await until(() => page.locator('.attachment-chip').isVisible());
+    await chats.getByRole('button', { name: /Draft A/ }).click();
+    assert.equal(await input.inputValue(), 'Draft text A'); assert.ok((await page.locator('.attachment-chip').innerText()).includes('a.md'));
+    await chats.getByRole('button', { name: /Draft B/ }).click();
+    assert.equal(await input.inputValue(), 'Draft text B'); assert.ok((await page.locator('.attachment-chip').innerText()).includes('b.md'));
+    await chats.getByRole('button', { name: /Draft A/ }).click();
+    await page.getByRole('button', { name: '刪除對話', exact: true }).click();
+    await page.getByRole('button', { name: '確認刪除', exact: true }).click();
+    assert.equal(await input.inputValue(), 'Draft text B'); assert.ok((await page.locator('.attachment-chip').innerText()).includes('b.md'));
+  });
+  await caseRun('preflight-draft-restores-after-navigation', url, async page => {
+    const input = page.getByRole('textbox', { name: '輸入訊息', exact: true });
+    const text = 'Keep this preflight draft';
+    await input.fill(text);
+    const preview = page.waitForResponse(response => response.url().endsWith('/api/token-budget') && response.request().postDataJSON().messages.at(-1).content.includes('preflight.md'));
+    await page.locator('.composer input[type=file]').setInputFiles({ name: 'preflight.md', mimeType: 'text/markdown', buffer: Buffer.from('Keep preflight attachment') });
+    await preview; await budgetReady(page);
+    let release; const gate = new Promise(resolve => { release = resolve; }); let blocked = false, rejected = false, generations = 0;
+    page.on('request', request => { if (request.url().endsWith('/v1/chat/completions')) generations++; });
+    await page.route('**/api/token-budget', async route => {
+      if (rejected) return route.continue();
+      blocked = true; await gate; rejected = true;
+      const request = route.request().postDataJSON();
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ model: request.model, tokenizer: 'model_chat_template',
+        prompt_tokens: 100, max_tokens: request.max_tokens, max_context: 64, total_tokens: 100 + request.max_tokens,
+        remaining_tokens: 0, excess_tokens: 100 + request.max_tokens - 64, fits: false }) });
+    });
+    await page.getByRole('button', { name: '送出訊息', exact: true }).click(); await until(() => blocked);
+    const navigation = page.getByRole('navigation', { name: '主要導覽' });
+    await navigation.getByRole('button', { name: '監控', exact: true }).click();
+    await navigation.getByRole('button', { name: '關於', exact: true }).click();
+    await navigation.getByRole('button', { name: '聊天', exact: true }).click();
+    assert.equal(await page.getByRole('button', { name: '停止生成', exact: true }).count(), 1);
+    release();
+    await until(async () => (await input.inputValue()) === text && (await page.getByRole('alert').allTextContents()).some(value => value.includes('Context 超限')));
+    assert.ok((await page.locator('.attachment-chip').innerText()).includes('preflight.md'));
+    assert.equal(generations, 0); assert.equal(await page.getByLabel('使用者訊息', { exact: true }).count(), 0);
+  });
+  await caseRun('pending-attachment-stays-with-original-chat', url, async page => {
+    await rename(page, 'Slow attachment A');
+    await page.evaluate(() => {
+      const original = File.prototype.arrayBuffer;
+      const gate = new Promise(resolve => { window.releaseDraftAttachment = resolve; });
+      File.prototype.arrayBuffer = async function() { if (this.name === 'slow.md') await gate; return original.call(this); };
+    });
+    const input = page.getByRole('textbox', { name: '輸入訊息', exact: true });
+    await input.fill('Original slow draft');
+    await page.locator('.composer input[type=file]').setInputFiles({ name: 'slow.md', mimeType: 'text/markdown', buffer: Buffer.from('Delayed attachment A') });
+    await until(() => input.isDisabled());
+    const navigation = page.getByRole('navigation', { name: '主要導覽' });
+    await navigation.getByRole('button', { name: '監控', exact: true }).click();
+    await navigation.getByRole('button', { name: '聊天', exact: true }).click();
+    assert.equal(await input.isDisabled(), true); assert.equal(await page.getByRole('button', { name: '送出訊息', exact: true }).isDisabled(), true);
+    await page.getByRole('button', { name: '新對話', exact: true }).click(); await rename(page, 'Independent draft B');
+    await input.fill('Independent text B'); await page.evaluate(() => window.releaseDraftAttachment());
+    await page.getByRole('navigation', { name: '已保存對話' }).getByRole('button', { name: /Slow attachment A/ }).click();
+    await until(() => page.locator('.attachment-chip').isVisible());
+    assert.equal(await input.inputValue(), 'Original slow draft'); assert.ok((await page.locator('.attachment-chip').innerText()).includes('slow.md'));
+    await page.getByRole('navigation', { name: '已保存對話' }).getByRole('button', { name: /Independent draft B/ }).click();
+    assert.equal(await input.inputValue(), 'Independent text B'); assert.equal(await page.locator('.attachment-chip').count(), 0);
+  });
+  await caseRun('deleted-chat-ignores-late-attachment', url, async page => {
+    await page.evaluate(() => {
+      const original = File.prototype.arrayBuffer;
+      const gate = new Promise(resolve => { window.releaseDeletedAttachment = resolve; });
+      File.prototype.arrayBuffer = async function() { if (this.name === 'deleted.md') await gate; return original.call(this); };
+    });
+    const input = page.getByRole('textbox', { name: '輸入訊息', exact: true });
+    await input.fill('Deleted draft');
+    await page.locator('.composer input[type=file]').setInputFiles({ name: 'deleted.md', mimeType: 'text/markdown', buffer: Buffer.from([0xff]) });
+    await until(() => input.isDisabled());
+    await page.getByRole('button', { name: '刪除對話', exact: true }).click();
+    await page.getByRole('button', { name: '確認刪除', exact: true }).click();
+    await input.fill('Replacement draft'); await page.evaluate(() => window.releaseDeletedAttachment()); await pause(100);
+    assert.equal(await input.inputValue(), 'Replacement draft'); assert.equal(await page.locator('.attachment-chip').count(), 0);
+    assert.equal(await page.getByRole('alert').count(), 0); assert.equal(await input.isEnabled(), true);
+    await until(async () => (await savedChats(page)).length === 1);
+  });
   await caseRun('overflow-draft-recovery', url, async page => {
     let requests = 0;
     page.on('request', request => { if (request.url().endsWith('/v1/chat/completions')) requests++; });
