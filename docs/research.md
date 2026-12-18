@@ -1,0 +1,98 @@
+# LayerFerry 推論引擎研究與實驗設計
+
+2026-12-18 · 對象為 Windows 雙 RTX 2080 Ti 22 GiB、Qwen4-35B-A3B UD-Q8_K_XL、單人互動。詳見[本機證據與容量計算](qwen4-workstation.md)和[架構草案](architecture.md)。以下決策均待實驗驗收。
+
+## 先做哪一件事
+
+**先讓同一份模型在可對照的條件下跑通，再決定哪些算子需要自己寫。** 第一版最有價值的能力是能說清楚每張卡放了什麼、等待誰，以及增加上下文或換用 CPU 會付出多少成本。
+
+1. 優先驗證現成的 llama.cpp / GGML 路徑，保留獨立的模型描述、放置計畫、正確性測試和量測。Strata 是現成服務的對照。若需要控制單個專家的去向，先找後端派送位置，再替換相關部分。
+2. 先測兩卡分層，讓每卡處理自己層內的專家。額外顯存不夠時，依成本比較外移 KV 或 CPU 處理冷專家。專家可以都常駐的情況下，先優化分塊、交接和運算。
+3. 把服務的主指標拆成等待時間、首 token 延遲、生成間隔與最大可用長度。對單一使用者，批次吞吐量增加不一定縮短同一輪回答。
+
+## Strata 有哪些值得保留的設計
+
+| 觀察 | 對 LayerFerry 的決策 |
+| --- | --- |
+| [v0.2.28 多卡文件](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/MULTI_GPU.md) 說明連續切層、末卡輸出與草稿驗證、按分塊交接。文件不同段落也分別提及完整複本和裁切各卡權重 | 記錄每個 buffer 的來源與擁有者。容量模型預設各層只存一份，須用載入後的分配紀錄驗證。拿 20+20 和本機實際的 21+19 對照 |
+| [實驗性輔助卡專家](https://github.com/Niko1221/Strata/blob/main/docs/SECOND_GPU.md) 把專家分配給不同運算裝置，每層等待結果合併。[全卡分工](https://github.com/Niko1221/Strata/blob/main/docs/SPLIT_ENGINE.md) 則要在層內交換部分和 | 測跨卡同步次數與最慢工作者。先嘗試各卡負責自身層、CPU 補不足的專家，最後才考慮每層跨卡 |
+| [專家去重](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/DISJOINT_EXPERT_CACHE.md) 和 [RAM 槽位交換](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/EXCHANGE_ROTATION.md) 處理不同形式的重複資料 | 靜態版分別記錄哪裡保存權重、哪裡計算、何時可回收。動態版再增加移動中的版本與讀取完成事件，防止重複計算及覆寫 |
+| [分段釋放顯存](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/VRAM_ELASTIC.md) 允許縮小專家快取。[批次 DMA](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/BATCHED_DMA.md) 也有 API 與來源緩衝限制 | 固定權重與可回收快取分帳。先在請求邊界減少常駐專家，保留單筆拷貝路徑。降低提交次數需用端到端耗時確認收益 |
+| [KV 預取](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/KV_PREFETCH.md) 使用獨立傳輸串流。[對話邊界檢查點](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/MESSAGE_BOUNDARY_CACHE.md) 在該版本對分層模式有限制 | 分開測預取與狀態還原。跨卡保存必須確認每一段都在同一 token 位置。若缺少任一段，退回上一個完整檢查點 |
+| [Qwen4 後端說明](https://github.com/Niko1221/Strata/blob/main/docs/QWEN4_35B.md) 記錄 v0.2.32 的主引擎整合。[v0.2.28 元件解析](https://github.com/Niko1221/Strata/blob/v0.2.28/terminal/strata_control/engine_component.py) 區分元件包名和其中的執行檔 | 報告同時記錄啟動器版本、引擎版本、模型格式、實際參數和服務回報。不能把另一版或另一格式的行為套到目前的 GGUF |
+
+## 後端選擇
+
+| 方案 | 適用範圍 | 暫時的選擇與退出條件 |
+| --- | --- | --- |
+| llama.cpp C API | [b11941 模型實作](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp) 已有 PLE、GDN、門控殘差與 MTP 相關程式。[標頭](https://github.com/ggml-org/llama.cpp/blob/b11941/include/llama.h) 提供明確指定分片的介面 | 最先驗證同量化參考。模型架構名稱相符仍須核對張量與數值。若目前建置缺支援，隔離測另一固定版本，保留原環境 |
+| GGML 算子與自訂派送 | [多卡模式](https://github.com/ggml-org/llama.cpp/blob/master/docs/multi-gpu.md) 與[服務參數](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) 可建立分層、CPU MoE 和專家快取基線 | 若 C API 無法觀測路由或控制每個專家，先做最小後端插入點。檢查 CUDA graph 重播時權重指標及派送結果是否仍正確 |
+| KTransformers | [KT-Kernel](https://github.com/kvcache-ai/ktransformers/blob/main/kt-kernel/README.md) 提供 AVX2、AVX-512、AMX 等不同路徑，亦考量 NUMA | 參考工作池與資料布局。先檢查本機指令集及 Windows 編譯需求，不套用 AMX 結果 |
+| ik_llama.cpp | [專案說明](https://github.com/ikawrakow/ik_llama.cpp) 提醒 graph 分工與部分卸載的組合曾有輸出異常回報 | 作為開關 CUDA graph 的回歸測試靈感。未確認目標模型和平台組合前不列為必要依賴 |
+| vLLM、SGLang | [vLLM 混合狀態管理](https://docs.vllm.ai/en/stable/design/hybrid_kv_cache_manager/) 取各類狀態共同可命中的前綴。[SGLang 檢查點](https://github.com/sgl-project/sglang/blob/main/docs/docs/advanced_features/hybrid_cache_checkpoints.mdx) 討論分叉與區塊保存成本 | 借鑑多輪狀態設計。單機首版不要求部署這兩套服務 |
+| 全自製 C++ / CUDA | 直接控制流、位元組布局、算子與狀態 | 只有量測指出既有後端無法解決的瓶頸，且有獨立參考時才開始替換。優先替換可單獨驗證的一個算子 |
+
+### 本機 llama.cpp 的具體相容性風險
+
+- 本機 b11941 的 `llama-server --help` 列出 `--cpu-moe`、`--n-cpu-moe`、`--moe-cache-mib`、`--split-mode`、`--tensor-split`。未列出新版 `--shard`、`--moe-cache-cpu-share` 或 `--moe-cache-fit`。不同選項不保證可以組合使用。
+- [該版載入器](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model-loader.cpp) 在沒有明確清單時會用檔名前綴推導分片。本機 Q8 第一片和共用 PLE 第二片的前綴不同。優先測 `llama_model_load_from_splits`，按順序傳入原始第一片與 PLE。新版可另測[顯式額外分片](https://github.com/ggml-org/llama.cpp/blob/master/docs/models.md)。
+- 沒有必要先改名、複製一份 20 GiB PLE 或修改 Strata 安裝。若失敗，要分辨是路徑推導、元資料、算子、驅動架構或容量問題。Strata 的 trunk 和 pack 只用於其對應路徑。
+- 同一個 GGML 實作若同時作為候選與參考，只能證明整合一致。自訂算子另需小型獨立 FP32 參考、固定輸入和可比對中間結果。
+
+## 論文提供的假設
+
+下列研究提供實驗方法。硬體、模型、量化與測試負載各異，未將論文的倍數當成這台電腦的預期速度。部分來源為近期預印本，結果尚未在本機重現。
+
+| 研究 | 最值得驗證的假設 | 哪種結果會改變選擇 |
+| --- | --- | --- |
+| [Myla](https://arxiv.org/html/2612.13878v1) | 測過 RTX 2080 Ti 11 GiB 搭 Xeon Silver 4216。逐步生成可固定專家，提示處理則依重用率選 CPU 計算或傳至 GPU | 本機為雙 22 GiB 且模型不同。若相同專家在一塊內命中次數不足以攤平搬運，就保持 CPU 本地計算 |
+| [Fiddler](https://arxiv.org/abs/2402.07033) 與 [HybriMoE](https://arxiv.org/abs/2504.05897) | 各層負載與等待時間會改變 CPU、GPU 分工的最佳比例。可依序試靜態分配、層內平衡、預取 | 若新增排程和同步比省下的時間大，關閉動態策略 |
+| [MoE-Infinity](https://arxiv.org/abs/2401.14361) | 追蹤曾被啟動的專家，有機會比均勻放置更有效 | 若校準只對原任務有用，保留均勻配置或按工作類型選取，避免整體退化 |
+| [AdaOffload](https://arxiv.org/html/2611.10219v1) | 多 GPU 加 CPU 的分工要同時考慮 NUMA、裝置負載和執行階段 | 若跨卡派送的尾端等待過大，只允許各卡與 CPU 合作 |
+| [Apto](https://arxiv.org/html/2611.01859v1) | 共享電腦上的背景工作會改變 CPU 能完成的工作量。兩端取件可因應不穩定負載 | 若獨占時快、桌面繁忙時變慢，先做工作池限額和背壓，再測動態取件。先不做重複競跑 |
+| [MoE-Lightning](https://arxiv.org/abs/2411.11217) 與 [SARATHI](https://arxiv.org/abs/2308.16369) | 分頁搬運和分塊 prefill 能增加重疊機會 | 分開報告單人首字與批次吞吐。吞吐增加但首字變慢時，分成不同服務設定 |
+| [ATSInfer](https://arxiv.org/abs/2607.10183) 與 [HOBBIT](https://arxiv.org/abs/2411.01433) | 張量級放置可提供更細的控制。混合精度會另行改變數值 | 前者等專家粒度不足再測。後者列為獨立品質實驗，不納入相同 Q8 權重的效能比較 |
+| [Qwen4 單 H100 研究](https://arxiv.org/html/2612.17856v1) | 同一模型的 MTP 收益依後端、提示與併發改變。固定長度和真實對話可能有不同排序 | 在本機按工作負載比較 MTP 關閉與不同草稿長度。H100 的速度不作驗收值 |
+
+### 調度規則如何得到
+
+以每層、每個 prefill 分塊為單位，記錄每個專家收到幾列輸入。對未常駐 GPU 的專家 e，令 n 為這次收到的列數。首輪測 n = 1、2、4、8、16、32、64、128，取實際出現的區間加密。
+
+| 候選路徑 | 量測項目 |
+| --- | --- |
+| 主記憶體權重交給 CPU | 排隊、輸入傳回、CPU 核心運算、加權結果上傳與等待 |
+| 上傳該專家後交給 GPU | 空間回收、上傳 3.1875 MiB、運算、等待、可能驅逐其他熱門專家的後續成本 |
+| GPU 已常駐 | 派送、運算、歸併與等待，權重無需再次傳輸 |
+
+先比較兩條路徑的獨立時間，找出上傳後計算開始較快的列數。再以整層時間複核，因為多個專家會爭用相同頻寬。若分支同時開始且可完全重疊，層耗時約為路由時間加最慢分支時間再加合併時間。實際有相依性時以事件時間線為準。
+
+**避免只看快取命中率。** 例如每層 8 個路由專家，若每次選取都獨立且 GPU 命中機率皆為 90%，整層至少一次未命中機率為 1 − 0.9⁸ ≈ 57%。真實路由有相關性，應直接統計觸發 CPU 的層比例、每層等待與尾延遲。
+
+## 實驗順序與驗收證據
+
+實驗代號只供追蹤。首輪依序做 E0 至 E3。E4 之後依容量和量測結果選擇，不同輪次只改一項主要變因。
+
+| 代號 | 對照與操作 | 必須留下的證據 |
+| --- | --- | --- |
+| E0 身分與支援 | 固定原始兩片、模板、詞表、引擎、驅動和編譯目標。關閉 MTP、影像、前綴重用與額外代理處理 | 完整檔案雜湊、後端能力、載入失敗位置、輸入 token 序列一致性。不能關閉的功能另分組 |
+| E1 正確性 | 短序列、2047–2053、4095–4097，在同一 token 前綴比較整段、分塊與逐步重放 | 各層誤差、路由 ID 與權重、QSA 選取、GDN 與 PLE 歷史、首個分歧位置。不能只比較生成文字 |
+| E2 硬體成本 | 量兩方向固定頁傳輸、兩段中轉及重疊。分開測小向量、單專家、分塊殘差。CPU 從單封裝實體核心測到跨群組 | 有效頻寬、小資料延遲、CPU 記憶體流量、等待、熱機後時脈與溫度。記錄最壞方向 |
+| E3 基準 | 同模型的單卡加 CPU、20+20、21+19。兩卡順序互換。先 4K+128，再 32K、128K。每個切點比較 256 至 4096 分塊 | 各卡峰值、實際層分配、分塊交接、首字、逐 token 間隔、兩卡重疊率。單卡全常駐不可能時註明容量不足 |
+| E4 專家 | 限制可用專家容量為原始路由權重的 100%、75%、50%。先均勻、再靜態熱度，最後才測動態派送與跨卡輔助 | 同一容量及輸入下的路由覆蓋、CPU 參與層數、上傳 bytes、等待、跨任務退化。無法配置的組合保留失敗原因 |
+| E5 長上下文 | 32K 至 1M，加入 256K。對比完整 KV、32K 常駐與較大常駐窗口。固定相同 KV 精度 | 記錄實際填充長度、頁面存取、外移量、最大可用長度及任務得分。保留輸出空間，1M 上限內不能再額外加 128 |
+| E6 草稿與服務 | MTP 關閉、草稿長度 1/2/3（後端支援時），分離單槽與多槽，測取消、編輯、分叉、長短請求混合 | 驗證接受數、每提交 token 成本、拒絕後狀態、排隊與尾延遲。更換草稿權重須獨立報告 |
+
+### 正確性與長文測試
+
+- 用獨立小型參考測 GDN 遞推、QSA 選擇、四路殘差、共享專家與 PLE。QSA 的預算是 512 個四位置區塊。參考 [Strata 選取測試](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/kernels/qsa_parity.cpp) 覆蓋尾塊、同分和 2051 附近的轉折。同分時另報邊界分差，避免把浮點近似與錯路由混為一談。
+- [PagedAttention](https://arxiv.org/abs/2309.06180) 處理分頁與共享，GDN 和 PLE 還要另存狀態。依[對話狀態結構](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/core/conversation_state.cpp) 檢查歷史、位置和索引。保存前後用相同 suffix 重放並比對 logits。前綴鍵包含模型版本、量化、實際 token、位置設定與任何多模態輸入識別。
+- 使用 [RULER 論文](https://arxiv.org/abs/2404.06654) 和[題型定義](https://github.com/NVIDIA/RULER/blob/main/README.md) 的多項檢索、多跳、聚合概念，自建固定答案的繁中長文與跨檔程式碼題，埋入開頭、中段、結尾。按長度分別公布成績，自建題不能標為正式 RULER 分數。
+- 草稿驗證參考[投機解碼原理](https://arxiv.org/abs/2211.17192)。先驗證貪婪解碼拒絕後的完整狀態，再用抽樣分布檢查隨機模式。不同抽樣流程即使分布一致，也可能產生不同字串。
+
+### 測量協定
+
+1. 固定繁中問答、程式碼、長文件三組工作負載，按文件或專案分開校準集和保留集。每組使用同一份已切詞輸入。合成 token 只用於算子測試，不能替代實際路由分布。
+2. 將固定 token 重放與實際自由生成分組。前者固定路由的輸入條件，後者反映使用體驗。使用 Strata 時直接從本機服務取得基準，分開記錄啟動器、代理和引擎延遲。冷啟動、已載入、前綴命中分開報告。
+3. 先預熱兩次，每組至少五次交錯測量，保存個別樣本、中位數與範圍。接近決策門檻時增加配對次數並給不確定區間。五個請求不足以估計穩定的請求級 p95。可參考 [llama-bench 的個別樣本輸出](https://github.com/ggml-org/llama.cpp/blob/master/tools/llama-bench/README.md)。
+4. 使用者首字延遲從提交到第一個可見 token，另記排隊與引擎首 token。平均生成間隔為（末 token 時間 − 首 token 時間）÷（生成數 − 1）。單 token 樣本不算間隔。分開報告 batch throughput、每請求速度與接受的草稿數。
+5. 首輪建議門檻為數值與任務品質通過、容量無超支，主要指標中位數改善至少 10% 且次要延遲退化不超過 5%。若只提高可用長度，明列其速度代價。這是提案，沒有 LayerFerry 實測成績。
