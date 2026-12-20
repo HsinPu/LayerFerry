@@ -7,3 +7,4 @@
 - 分層時同時計入 QSA 索引、KV、GDN 循環與卷積、PLE 歷史。按卡檢查容量。Windows 處理器群組與實體封裝可不一致，GPU peer access 必須雙向探測。
 - 原始兩片有 912 個張量。第一片主網路 881 個張量拆成 1,021 個邏輯視圖，與本機 trunk 目錄吻合。切片不增加權重 bytes。tokenizer 的 EOS 248046 與 PLE 的歷史分隔 ID 248044 用途不同。見[載入規格](docs/design/02-gguf.md)。
 - 4,096 個輸入生成 128 個 token 時，最後一個輸出可能尚未送回模型。回復時分開追蹤已提交位置與待處理 token。QSA 舊頁外移後仍須可選取，僅還原 KV 不足以重建其他層的狀態。見[狀態契約](docs/design/05-context.md)。
+- Qwen4 Q8 的 n-gram 表留在來源檔按列讀取，投影與歷史跟隨消費層。本機第二片資料從 byte 192 開始，Q8_0 每列 136 bytes，可能跨 4 KiB 區塊。每 token 2,176 bytes 是有效資料量，磁碟要求、快取和 GPU 傳輸另計。見[分配與唯讀測例](docs/design/06-model-placement.md)。

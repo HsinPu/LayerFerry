@@ -2,16 +2,16 @@
 
 [模組契約](01-modules.md) · [張量來源](02-gguf.md) · [專家選擇](04-experts.md) · [狀態頁](05-context.md)
 
-規劃器回答兩個問題。候選配置能否在載入、提示處理、生成和回收期間都符合限制？通過限制後，哪個候選最適合目標負載？容量和速度分開評分。缺少速度資料時只給容量建議。
+先依[第 06 章的模型分配規則](06-model-placement.md)為各權重指定來源、常駐位置與計算者，再用本章檢查每個資源池。規劃器回答兩個問題。候選配置能否在載入、提示處理、生成和回收期間都符合限制？通過限制後，哪個候選最適合目標負載？容量和速度分開評分。缺少速度資料時只給容量建議。
 
 ## 1. 輸入、輸出與單位
 
 | 輸入 | 必要欄位 |
 | --- | --- |
 | `ModelSpec` | 每個實體張量區段與邏輯視圖、層型、可拆的最小單位、輸入頭、輸出頭、PLE 及選用草稿 |
-| `HardwareSnapshot` | 裝置穩定 ID、CUDA 剩餘量、DXGI 預算與用量、主機可用 RAM、提交額度、固定頁限制、雙向傳輸能力、校準資料 |
+| `HardwareSnapshot` | 裝置穩定 ID、CUDA 剩餘量、DXGI 預算與用量、主機可用 RAM、提交額度、固定頁限制、雙向傳輸能力、來源磁碟、讀取對齊及校準資料 |
 | `BackendCaps` | 支援的切點粒度、算子與運算型別、是否複製權重、預分配方式、各池對齊、狀態 bytes、各階段暫存上限 |
-| `RunSpec` | 允許的卡序、切點、位置上限 T、槽數 S、分塊長度 C、KV 政策、CPU 專家許可、每卡與主機保留量、工作負載目標 |
+| `RunSpec` | 允許的卡序、切點、位置上限 T、槽數 S、分塊長度 C、KV 政策、CPU 專家許可、查表模式及快取上限、每卡與主機保留量、工作負載目標 |
 
 每個候選輸出 `PlanReport`，包含 `candidate_id, status, constraints, pools, allocations, failures, score, evidence`。狀態為 `rejected`（至少一項硬限制失敗）、`estimate_only`（仍缺必要資訊）或 `feasible`（所有所需成本有上界且通過）。只有 feasible 可產生待複查的 `PlacementPlan`。缺校準時間可以依容量排序，缺必要記憶體成本則不能把未知值當成 0。
 
@@ -32,7 +32,8 @@ pin_budget = pinned_cap − pinned_live
 
 - 未指定應用程式上限才可省略 app_free。支援 DXGI 的 Windows 裝置按同一張卡的本機記憶體區段查詢，依裝置 LUID 核對 CUDA 與 DXGI 對應。查詢失敗必須區分「平台不適用」與「必要資訊缺失」。任何預算小於零即拒絕。[CUDA 記憶體查詢](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html)和 [DXGI 預算](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/ns-dxgi1_4-dxgi_query_video_memory_info)
 - RAM 實體工作集、系統提交額度及固定頁用量是三個限制。同一筆固定頁分配記入各適用限制，但在 RAM 合計只加一次。若指定 NUMA 節點另檢查節點餘量及實際落點。檔案映射分開列出虛擬範圍、預估工作集與私有提交量。
-- PLE 預設以整張表 21,760,487,424 bytes 計入主機工作集。若使用受限映射，須明列常駐上限與可能的頁面讀取。若後端另保存全部專家或把來源轉成新格式，按實體副本計費，不可假設啟用 mmap 即無 RAM 成本。
+- Qwen4 PLE 預設留在硬碟，RAM 按列快取、I/O、描述及上傳緩衝計費，投影與歷史跟隨消費卡。僅預載整表時將 21,760,487,424 bytes 全部計入主機工作集。映射時另驗工作集上界，無法證明時以整表保守估算或標示資訊不足。若後端另保存全部專家或把來源轉成新格式，按實體副本計費，不可假設啟用 mmap 即無 RAM 成本。
+- 磁碟分開列來源檔長度、額外空間及讀取要求。既存檔案不再從可用空間扣一次。若需另產生打包檔，先驗 `disk_free − disk_reserve ≥ peak_new_files`，包含暫存及新舊版本共存。共用案例直接使用原兩片，新增權重檔需求為 0。
 - 只有 [雙向 peer 能力與實測](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__PEER__ACCESS.html)允許時才用對應的直接傳輸路徑。其餘走主機中轉。PCIe 代數和連線寬度不能代替傳輸時間。
 
 ### 成本帳
@@ -40,6 +41,7 @@ pin_budget = pinned_cap − pinned_live
 | 類別 | 必算內容 | 何時同時存在 |
 | --- | --- | --- |
 | 固定權重 | embedding、輸出頭、每層非路由張量、共享專家、PLE 投影、後端重排與實際草稿副本 | 從載入到模型排空 |
+| 外部查表 | 原始檔、列快取、在途區塊、片段索引、固定頁、消費卡原始列及解碼結果 | 載入時有驗證暫存，執行時當前批與預取可共存。查表傳輸在此計一次 |
 | 路由專家 | GPU 與 CPU 計算位置、來源保留、完整副本或打包副本 | 首版載入後固定 |
 | 序列狀態 | KV、索引、GDN、PLE、token 歷史、頁表、狀態副本、寫入中的新頁與檢查點 | 依槽數與恢復策略計費 |
 | 工作區 | CUDA graph、算子暫存、路由表、歸併結果、logits、反量化及必要重排 | 列出各階段同時執行的工作 |
@@ -67,8 +69,10 @@ static_host_kv = 10 × 1056 × (T − R)
 | GDN 矩陣與卷積，15 × 2195456 | 32,931,840 | 32,931,840 |
 | PLE 卷積歷史 | 294,912 | 0 |
 | QSA 尾端、備用列與位置，5 × 2052 | 10,260 | 10,260 |
-| 已知小計 | 19,478,204,692 | 19,440,292,116 |
-| 假設各有 20 GiB 可分配，扣完小計的餘額 | 1,996,631,788 | 2,034,544,364 |
+| 權重與狀態小計 | 19,478,204,692 | 19,440,292,116 |
+| PLE 讀入 Q8_0 列與 FP32 解碼區 | 5,308,416 | 0 |
+| 加入已知查表緩衝的小計 | 19,483,513,108 | 19,440,292,116 |
+| 假設各有 20 GiB 可分配，扣完小計的餘額 | 1,991,323,372 | 2,034,544,364 |
 
 這個例子只能標為 `estimate_only`。還須計入對齊、頁表、寫入副本、工作區、檔案轉換、輸出與傳輸等實際成本。假設交接四路 FP16 殘差，每塊 `512×4×2048×2 = 8,388,608` bytes，兩個主機中轉緩衝合計 16,777,216 bytes。另算裝置端尚未計入的緩衝，不把兩段傳輸流量再加成常駐容量。
 
@@ -77,12 +81,12 @@ static_host_kv = 10 × 1056 × (T − R)
 首先區分硬限制與可調整項。裝置白名單、模型、量化、上下文上限、槽數、保留量、強制切點及禁止外移等都不可自動放寬。單卡為一段，雙卡的 K 代表第二張卡接手的第一層。只在明確允許時才枚舉反向卡序、其他 KV 常駐量及 CPU 參與。P2 固定切點比較與自動搜尋分開報告。
 
 ```text
-for order, cut, kv_policy, chunk in allowed_candidates(run, caps):
+for order, cut, kv_policy, chunk, weights in allowed_candidates(run, caps):
     parts = contiguous_ranges(order, cut)
-    candidate = assemble(parts, kv_policy, chunk, run, caps)
+    candidate = assemble(parts, kv_policy, chunk, weights, run, caps)
     layout = backend.layout(model, candidate)
     reject incompatible geometry, transport, precision or layout
-    reserve fixed weights, state, scratch and bounded transfers
+    reserve fixed weights, external table caches, state, scratch and bounded transfers
     for each part:
         capacity = minimum remaining device bytes while experts are live
         place complete expert units within capacity and policy

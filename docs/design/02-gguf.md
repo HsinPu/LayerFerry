@@ -68,6 +68,12 @@ end = start + length
 
 另做 b11941 相容性檢查。該版 GGUF 讀取器要求[對齊值為 2 的冪](https://github.com/ggml-org/llama.cpp/blob/b11941/ggml/src/gguf.cpp#L580-L594)，且[依目錄原順序累加填充後大小](https://github.com/ggml-org/llama.cpp/blob/b11941/ggml/src/gguf.cpp#L734-L763)。從預期 offset 0 開始，每項須等於預期值，之後累加 `align(length,A)`。例如 A=24 雖是 8 的倍數，仍不能交給該後端。不得先排序再宣稱原順序相容。本機三個目錄皆按原順序通過 A=32 的檢查。
 
+### 建立可分配的權重群組
+
+原始張量通過檢查後，依架構建立[逐張量分配表](../q8-placement.csv)所示的角色與來源區間，輸出給規劃器。此版本第二片的 `per_layer_token_embd.weight` 產生外部表描述，記錄絕對起點 192、每列 136 bytes、有效列上限、各頭詞彙區間和消費層。`blk.1.ple_*` 的六個張量仍是主網路權重。按列讀取只影響大表，不能略過第二片身分、整檔摘要與內容區間驗證。
+
+受控模式須先確認後端能排除整表配置並接受由外部提供的等價輸入，再交由[列讀取器](06-model-placement.md)取用。若 `llama_model_load_from_splits` 路徑無法達成，僅作代管對照。其他架構依各自的描述建立群組，不共用這組硬編碼尺寸。
+
 ## 3. 目標模型規格
 
 這裡的數值來自上述固定分片的目錄。[模型卡](https://huggingface.co/Qwen/Qwen4-35B-A3B)提供主網路結構，首版不將此組形狀硬套到其他 GGUF。

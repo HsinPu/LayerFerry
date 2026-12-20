@@ -2,7 +2,7 @@
 
 [架構總覽](../architecture.md) · [模型載入](02-gguf.md) · [記憶體配置](03-placement.md) · [專家調度](04-experts.md) · [長上下文](05-context.md)
 
-這五份文件定義建議實作契約。目錄、型別、操作和測試名稱均為設計，儲存庫尚無可執行引擎。第一條完整路徑是 Windows x64、文字、單序列、貪婪解碼。P0 用原始 GGUF 兩片評估 llama.cpp，P1 建立獨立參考，P2 才驗收雙卡執行。
+這六份文件定義建議實作契約。目錄、型別、操作和測試名稱均為設計，儲存庫尚無可執行引擎。第一條完整路徑是 Windows x64、文字、單序列、貪婪解碼。P0 用原始 GGUF 兩片評估 llama.cpp，P1 建立獨立參考，P2 才驗收雙卡執行。各類權重的來源及計算者見[模型分配](06-model-placement.md)。
 
 ## 1. 目錄與依賴方向
 
@@ -16,6 +16,7 @@ LayerFerry/
 ├─ src/
 │  ├─ cli/                       參數、組態合併、結束碼與輸出
 │  ├─ model/                     GGUF 目錄、Qwen4 規則、詞表與輸入識別
+│  ├─ storage/                   只讀區段、列快取、非同步讀取與取消
 │  ├─ hardware/                  裝置、NUMA、預算快照、傳輸校準
 │  ├─ planner/                   純計算的配置搜尋與驗算
 │  ├─ runtime/                   Engine、請求、取樣、取消與事件
@@ -51,6 +52,8 @@ LayerFerry/
 | 契約 | 必要內容 | 建立者與有效期 |
 | --- | --- | --- |
 | `ModelSpec` | 分片角色、檔案身分、張量視圖、各層幾何、輸入規則、最高位置、必要算子 | model。檢查後唯讀，底層檔案租約保持到最後一個映射釋放 |
+| `WeightGroup` | 角色、檔案區間、最小可切分單位、使用層、讀取時機與允許位置 | model 依架構建立。planner 決定常駐及計算位置，實際分配由 backend 回報 |
+| `ReadTicket` | 請求與 epoch、輸入身分、列號、來源區段、目的緩衝、讀者與完成事件 | storage 持有至 I/O 排空，消費端再持有結果至最後傳輸完成。預取無權提交序列 |
 | `HardwareSnapshot` | 取樣時間、裝置 ID、顯存與 RAM 可用量、處理器群組、雙向傳輸能力、校準識別 | hardware。只供一次規劃，載入前重取動態預算 |
 | `BackendCaps` | 後端建置識別、執行模式、支援的算子與型別組合、記憶體布局、可觀測資料、取消與恢復能力 | backend。更換建置、驅動或裝置後重新查詢 |
 | `RunSpec` | 目標位置上限、每塊輸入上限、裝置順序、預留、KV 策略、允許的 CPU 分工、驗收模式 | CLI 完成合併後凍結，將使用者硬限制與偏好分欄 |
@@ -74,6 +77,10 @@ Backend.layout(model, candidate)               → LayoutCosts
 Planner.solve(model, snapshot, caps, run)       → PlanReport
 Planner.validate(plan, model, snapshot, caps)   → ValidatedPlan
 Backend.load(verified_model, validated_plan)    → LoadedModel + ActualPlacement
+RowStore.open(verified_model, table_plan)      → RowStore
+RowStore.issue(scope, ordered_row_ids)         → ReadTicket
+RowStore.collect(read_ticket)                  → PackedRows
+RowStore.cancel_and_drain(read_ticket)         → DrainReport
 Engine.admit(loaded, request)                  → Sequence
 Context.begin(sequence, token_range)           → StepTicket
 Backend.forward(loaded, ticket, token_ids)      → Completion
@@ -101,6 +108,12 @@ Engine.close()                                → DrainReport
 
 能力按項目回報 `supported / unsupported / unknown`，至少包括 `explicit_splits, logits, exact_layers, expert_dispatch, external_pages, state_restore, device_events`。有原始碼、符號或參數只算候選，需記錄對應驗證才可改為 supported。P0 的相容性探測先以獨立測試工具對固定後端做載入與小輸入檢查，保存版本、輸入與結果。正式執行只能使用已確認的必要能力。P2 驗收要求可證明層區間與傳輸，P3 要求實際 CPU 與 GPU 工作證據，P4 需有跨卡還原測試。
 
+### 磁碟查表的介面
+
+`Backend.load` 對啟用的外部表呼叫 `RowStore.open`，模型結束時排空讀取再關閉來源。`scope` 包含模型、請求、epoch、token 範圍與輸入識別。model 計算列號，storage 只處理已驗證的檔案區間，`PackedRows` 附 token 與頭的原始次序、型別、形狀及租約。前向運算在消費層之前收取結果。預取命中時先核對 scope，未命中則用當前 ticket 的輸入重求。
+
+新增能力項 `external_lookup_rows`、`skip_full_table_load` 及磁碟讀取器的 `direct_read`。三項均確認後才能採用受控的直接讀方案。`IO` 錯誤附操作、分片角色、位移、期望和實際長度。取消時等 I/O、CPU 與 GPU 工作者排空。此能力與 KV 的 `external_pages` 獨立。
+
 ## 4. 組態與一次請求
 
 建議操作分為 `inspect`、`plan`、`run`、`bench`。優先序為明確參數、組態檔、已記錄的預設值。重複鍵、未知鍵、負長度、重複裝置和無法滿足的硬限制必須報錯。下例是 P2 目標輸入，裝置名稱為測例別名，模型來源另見[分片清單](02-gguf.md)。
@@ -116,6 +129,16 @@ Engine.close()                                → DrainReport
   "chunk_tokens": 512,
   "kv_policy": "all",
   "cpu_experts": false,
+  "weight_policy": {
+    "ple": {
+      "mode": "disk",
+      "io": "direct",
+      "cache_rows": 262144,
+      "read_bytes": 4096,
+      "max_inflight": 32,
+      "prefetch_chunks": 1
+    }
+  },
   "slots": 1,
   "mtp": false,
   "prefix_reuse": false,
@@ -123,7 +146,7 @@ Engine.close()                                → DrainReport
 }
 ```
 
-明確給 `cut` 時不得改切點。`auto` 才進入候選搜尋。2 GiB 是每卡示例餘量，工作區需另計。首版只接受一個槽位。帶有媒體、草稿或多槽的輸入在沒有該能力時直接拒絕。CLI 預計把生成內容寫到標準輸出，診斷走標準錯誤，結構化報告送至另行指定的檔案。
+明確給 `cut` 時不得改切點。`auto` 才進入候選搜尋。2 GiB 是每卡示例餘量，工作區需另計。`cpu_experts=false` 僅禁止 CPU 計算路由專家，CPU 仍負責列號、讀取與中轉。`weight_policy` 的儲存模式及快取大小見[第 06 章](06-model-placement.md)。首版只接受一個槽位。帶有媒體、草稿或多槽的輸入在沒有該能力時直接拒絕。CLI 預計把生成內容寫到標準輸出，診斷走標準錯誤，結構化報告送至另行指定的檔案。
 
 ### P2 共用案例
 
