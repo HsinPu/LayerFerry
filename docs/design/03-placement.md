@@ -1,0 +1,135 @@
+# 03　記憶體預算與自動配置
+
+[模組契約](01-modules.md) · [張量來源](02-gguf.md) · [專家選擇](04-experts.md) · [狀態頁](05-context.md)
+
+規劃器回答兩個問題。候選配置能否在載入、提示處理、生成和回收期間都符合限制？通過限制後，哪個候選最適合目標負載？容量和速度分開評分。缺少速度資料時只給容量建議。
+
+## 1. 輸入、輸出與單位
+
+| 輸入 | 必要欄位 |
+| --- | --- |
+| `ModelSpec` | 每個實體張量區段與邏輯視圖、層型、可拆的最小單位、輸入頭、輸出頭、PLE 及選用草稿 |
+| `HardwareSnapshot` | 裝置穩定 ID、CUDA 剩餘量、DXGI 預算與用量、主機可用 RAM、提交額度、固定頁限制、雙向傳輸能力、校準資料 |
+| `BackendCaps` | 支援的切點粒度、算子與運算型別、是否複製權重、預分配方式、各池對齊、狀態 bytes、各階段暫存上限 |
+| `RunSpec` | 允許的卡序、切點、位置上限 T、槽數 S、分塊長度 C、KV 政策、CPU 專家許可、每卡與主機保留量、工作負載目標 |
+
+每個候選輸出 `PlanReport`，包含 `candidate_id, status, constraints, pools, allocations, failures, score, evidence`。狀態為 `rejected`（至少一項硬限制失敗）、`estimate_only`（仍缺必要資訊）或 `feasible`（所有所需成本有上界且通過）。只有 feasible 可產生待複查的 `PlacementPlan`。缺校準時間可以依容量排序，缺必要記憶體成本則不能把未知值當成 0。
+
+每筆配置含 `allocation_id, source, owner, pool, offset, size_bytes, alignment, lifetime, alias_of`。裝置代碼須可對應到實際 GPU，CPU 配置附 NUMA 節點或 unknown。所有 bytes 計算使用整數，含負餘額的比較不得無號下溢。顯示才除以 2³⁰。
+
+## 2. 各資源池獨立檢查
+
+取得 CUDA context、必要函式庫與工作者的基線後再拍快照。若採啟動前快照，這些成本仍須放入候選。以下 `app_cap` 是本程序可用的總上限，`app_used` 為其中已經分配的部分。
+
+```text
+dxgi_free[d] = max(0, Budget[d] − CurrentUsage[d])
+app_free[d]  = max(0, app_cap[d] − app_used[d])
+gpu_budget[d] = min(cuda_free[d], dxgi_free[d], app_free[d]) − reserve[d]
+ram_budget = physical_available − host_reserve
+commit_budget = commit_limit − commit_used − commit_reserve
+pin_budget = pinned_cap − pinned_live
+```
+
+- 未指定應用程式上限才可省略 app_free。支援 DXGI 的 Windows 裝置按同一張卡的本機記憶體區段查詢，依裝置 LUID 核對 CUDA 與 DXGI 對應。查詢失敗必須區分「平台不適用」與「必要資訊缺失」。任何預算小於零即拒絕。[CUDA 記憶體查詢](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html)和 [DXGI 預算](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/ns-dxgi1_4-dxgi_query_video_memory_info)
+- RAM 實體工作集、系統提交額度及固定頁用量是三個限制。同一筆固定頁分配記入各適用限制，但在 RAM 合計只加一次。若指定 NUMA 節點另檢查節點餘量及實際落點。檔案映射分開列出虛擬範圍、預估工作集與私有提交量。
+- PLE 預設以整張表 21,760,487,424 bytes 計入主機工作集。若使用受限映射，須明列常駐上限與可能的頁面讀取。若後端另保存全部專家或把來源轉成新格式，按實體副本計費，不可假設啟用 mmap 即無 RAM 成本。
+- 只有 [雙向 peer 能力與實測](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__PEER__ACCESS.html)允許時才用對應的直接傳輸路徑。其餘走主機中轉。PCIe 代數和連線寬度不能代替傳輸時間。
+
+### 成本帳
+
+| 類別 | 必算內容 | 何時同時存在 |
+| --- | --- | --- |
+| 固定權重 | embedding、輸出頭、每層非路由張量、共享專家、PLE 投影、後端重排與實際草稿副本 | 從載入到模型排空 |
+| 路由專家 | GPU 與 CPU 計算位置、來源保留、完整副本或打包副本 | 首版載入後固定 |
+| 序列狀態 | KV、索引、GDN、PLE、token 歷史、頁表、狀態副本、寫入中的新頁與檢查點 | 依槽數與恢復策略計費 |
+| 工作區 | CUDA graph、算子暫存、路由表、歸併結果、logits、反量化及必要重排 | 列出各階段同時執行的工作 |
+| 傳輸 | 每方向裝置暫存、主機固定頁、跨卡殘差、CPU 專家輸入輸出、KV 讀取與寫回 | 依最大在途數、區塊和同步方式 |
+| 瞬間峰值 | 來源與目標格式共存、重新配置舊新池共存、恢復狀態切換 | 載入、恢復、重排、取消與清理 |
+
+同一父張量的零拷貝視圖只計一次。別名需驗證區間確實落在該分配內。不同實體複本均要計入。對每個池以半開生命週期建立配置與釋放事件，先對齊起點，再加大小，記錄填充與被保留的 arena 空間。只有在最後讀取完成事件發生後才可重用位址。若無法證明工作互斥，按同時存活保守計算。每池的峰值取整段排程最高水位，不能僅比較常駐總和。
+
+## 3. 容量試算與實際配置的差異
+
+[390 組資料](../q8-splits.csv)保留既有簡化公式，用作回歸測例。令 A、G 是各卡的 QSA、GDN 層數，W 是該卡完整原編碼權重。R 為 GPU KV 位置數。
+
+```text
+static_gpu = W + A × (1056 × R + 128 × T) + G × 2097152
+static_host_kv = 10 × 1056 × (T − R)
+```
+
+可執行計畫改用後端回報的布局及[完整狀態帳](05-context.md)。在下列設計測例中每頁 256 個位置，索引保留完整長度，T=4224、C=512、S=1，分層 K=20。每卡 5 個 QSA、15 個 GDN。4,224 位置需要 17 頁，實際保留 4,352 個槽位，最後 128 個空位不增加模型可用長度。
+
+| 單位為 bytes | GPU A | GPU B |
+| --- | ---: | ---: |
+| 原編碼非路由權重 | 2,306,443,520 | 2,268,825,856 |
+| 5,120 位路由專家 | 17,112,760,320 | 17,112,760,320 |
+| KV 與索引，5 × 17 × (270336 + 32768) | 25,763,840 | 25,763,840 |
+| GDN 矩陣與卷積，15 × 2195456 | 32,931,840 | 32,931,840 |
+| PLE 卷積歷史 | 294,912 | 0 |
+| QSA 尾端、備用列與位置，5 × 2052 | 10,260 | 10,260 |
+| 已知小計 | 19,478,204,692 | 19,440,292,116 |
+| 假設各有 20 GiB 可分配，扣完小計的餘額 | 1,996,631,788 | 2,034,544,364 |
+
+這個例子只能標為 `estimate_only`。還須計入對齊、頁表、寫入副本、工作區、檔案轉換、輸出與傳輸等實際成本。假設交接四路 FP16 殘差，每塊 `512×4×2048×2 = 8,388,608` bytes，兩個主機中轉緩衝合計 16,777,216 bytes。另算裝置端尚未計入的緩衝，不把兩段傳輸流量再加成常駐容量。
+
+## 4. 搜尋與放置演算法
+
+首先區分硬限制與可調整項。裝置白名單、模型、量化、上下文上限、槽數、保留量、強制切點及禁止外移等都不可自動放寬。單卡為一段，雙卡的 K 代表第二張卡接手的第一層。只在明確允許時才枚舉反向卡序、其他 KV 常駐量及 CPU 參與。P2 固定切點比較與自動搜尋分開報告。
+
+```text
+for order, cut, kv_policy, chunk in allowed_candidates(run, caps):
+    parts = contiguous_ranges(order, cut)
+    candidate = assemble(parts, kv_policy, chunk, run, caps)
+    layout = backend.layout(model, candidate)
+    reject incompatible geometry, transport, precision or layout
+    reserve fixed weights, state, scratch and bounded transfers
+    for each part:
+        capacity = minimum remaining device bytes while experts are live
+        place complete expert units within capacity and policy
+        assign permitted overflow to CPU, otherwise reject
+    update candidate with expert placements and query layout again
+    rebuild actual lifetimes including host copies and all staging
+    verify coverage, unique execution owners and every pool peak
+    record rejection, incomplete evidence or feasible plan
+choose by score among feasible plans only
+```
+
+配置專家前先預留與路由無關的成本，以及所允許策略的最壞暫存上界。若第二次成本查詢發現專家打包或派送需要更多空間，先改用可證明的上界重算一次，仍不符合就拒絕該候選。無法取得上界則標記 `estimate_only`。不得在未驗算的大小與數量之間無限反覆調整。
+
+1. **列舉**。40 層雙卡對每個卡序有 39 個切點。首卡持 embedding，末卡持輸出頭。狀態與層同卡，主機外移例外。明確固定 C 時只測該值，調校時可比較 256、512、1024、2048、4096。小於 C 的輸入照實際長度執行。完整 KV 與 32K 常駐在 T ≤ 32768 時去重。
+2. **分配專家**。採實際布局的最小可搬單位。若三矩陣可以個別擷取但必須一起計算，將三段對齊後的實體用量合計為一個單位。等大時每卡最多 `min(該段專家數, floor(剩餘 bytes / 單位 bytes))` 位。以 1 GiB、無填充的本機 Q8 為例可放 321 位，餘 851,968 bytes。整層配置後端須改用每層實體用量，不能套用逐專家數量。
+3. **選擇內容**。採[專家排序規則](04-experts.md)。若單位不等大，按預估節省時間除以實體成本排序，依穩定順序放入能容納的單位。這是啟發式，失敗只表示此配置未找到解。若 CPU 或 RAM 也有硬上限，另測按釋放主機 bytes 優先的順序，不能直接宣稱硬體無解。
+4. **複核**。建立精確的逐池帳，將 CPU 工作池、重排與傳輸成本加回。若暫存隨路由分布改變，需採可證明上界或固定批次拆分。不能拿校準集的平均命中率當記憶體保證。容量不足需附 `pool, phase, required, available, deficit`。若全部方案被拒，回報最接近的候選與每一個超支池。
+5. **限制搜尋量**。線性累加非路由權重與各層種類的前綴和，常數時間取得切點兩側總量。以固定成本先排除不可行候選。Q8 的 10,240 位專家可預先排序，依層區間篩選。無須遍歷所有專家子集合。第一輪不自動搜尋任意多卡拓撲。
+
+### 選擇順序
+
+僅在相同工作負載、輸出長度、精度和功能下比較。沒有完整計時資料時，先選較少需移出裝置的權重與 KV 總 bytes，再最大化最小顯存餘額，最後按裝置 ID、K、策略名稱及 C 固定排序。此時報告 `score_basis=capacity`，不可標示最快。
+
+完整校準後以單序列的關鍵路徑為準。批次內可並行的 CPU、GPU 工作取實測完成時間，交接、前後依賴和合併需計入。首版不假設兩個相依的卡段能同時完成同一 token。
+
+```text
+interaction_ns = first_token_ns + max(0, output_tokens − 1) × mean_decode_interval_ns
+score_ns = sum(workload_weight[i] × interaction_ns[i])
+```
+
+工作負載權重為非負、總和為 1，預設繁中問答、程式碼、長文件各三分之一。若有延遲上限先篩選，再依 score_ns 由小到大，同分時沿用容量規則。不能混用部分候選的實測與其他候選的缺值。速度結論另依[研究協定](../research.md)做交錯測量，模型推估只能決定先測哪一組。
+
+## 5. 載入、降級與失敗恢復
+
+1. 重取預算，檢查裝置 ID、驅動、後端、模型、布局與計畫一致。對每個池只扣尚未分配的項目，禁止把已反映於 `cuda_free` 的成本再扣一次。
+2. 依賴順序先配置必要狀態、傳輸和工作區，再分塊載入權重。每次取得資源即登記逆向清理動作，保留前一階段的存活量。需要額外載入暫存時與目標區同時列帳。
+3. 實際配置必須符合固定限制，記錄每卡層區間、專家位置、峰值和偏差。managed 若只能提供層比例就標記實際分工未知。不得把期望配置複製成實際結果。
+4. 發生資源競爭或 OOM 時先停派、排空、清理，再重新取樣。自動模式可重新規劃一次，須排除已失敗組合，所有硬限制保持不變。固定模式直接回報失敗。不可無限重試、偷偷減少 T 或改成更低精度。
+5. 執行中若工作區超出已承諾上界，終止該步並註記成本資料失效。只在請求邊界更換計畫，舊快照須驗證相容或以 token 重放。
+
+## 6. 規劃器驗收
+
+| 編號 | 測試 | 判準 |
+| --- | --- | --- |
+| B1 | [逐層帳](../q8-layers.csv)與全部 390 個靜態案例 | 兩卡 bytes、主機外移量和較小餘額逐列完全相同。每種配置的最佳最小餘額均在 K=20 |
+| B2 | 每卡 22 GiB 保留 2 GiB，只套簡化公式 | 128K 完整 KV 通過 K=19、20、21。256K 只通過 20。512K、1M 均無切點。1M 外移至僅剩 32K 常駐又有 19、20、21 |
+| B3 | P2 案例、缺工作區上界、轉換增加一份副本 | 重現已知小計，未取得上界只能試算。補成本後重新驗證，不能沿用靜態結論 |
+| B4 | GPU A 差 1 byte、GPU B 尚有剩餘，另測 RAM 足但固定頁不足 | 分別拒絕超支的池，不能用其他池餘額抵銷 |
+| B5 | 同快照重跑、交換卡序、只允許整層、無 peer access | 同輸入同計畫。交換後頭尾和狀態跟著擁有者，整層不拆，主機中轉如實列帳 |
+| B6 | 載入途中預算縮減、第二張卡失敗 | 排空後所有池回到基線或記錄無法回收的後端成本。固定模式不重試，自動模式至多一次 |

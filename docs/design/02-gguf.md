@@ -1,0 +1,157 @@
+# 02　GGUF 載入與 Qwen4 相容性
+
+[模組契約](01-modules.md) · [記憶體配置](03-placement.md) · [本機檔案調查](../qwen4-workstation.md)
+
+P0 要分清楚三件事。檔案能否安全讀取、這組分片是否符合指定模型，以及某個後端能否執行。三者分別報告，只有最後一項通過實機測試才能宣稱後端相容。
+
+## 1. 分片清單
+
+首個驗收組合固定為已調查的 Qwen4-35B-A3B UD-Q8_K_XL。以下 JSON 描述原始來源，檔名相對於由呼叫者指定的模型目錄。摘要來自[本機完整檔案核對](../qwen4-workstation.md)。換版本時建立新清單，不用舊摘要核對新檔。
+
+```json
+{
+  "schema": 1,
+  "profile": "qwen4-35b-a3b-ud-q8",
+  "format": "gguf-v3-le",
+  "shards": [
+    {
+      "role": "backbone_with_nextn",
+      "split": 0,
+      "path": "Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf",
+      "bytes": 40530169952,
+      "sha256": "fd55f4db710a8b485d1cbc9fdf251e3e66291c23b97c7215cd97f327687fa9c7"
+    },
+    {
+      "role": "ple",
+      "split": 1,
+      "path": "Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf",
+      "bytes": 21760487616,
+      "sha256": "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+    }
+  ]
+}
+```
+
+第二片雖然檔名有 Q6，內容是 Q8_0 共用表。以清單角色、序號、雜湊、實際張量判斷。拒絕重複檔案身分、序號顛倒或遺漏。沒有清單時只做探索，列出候選及缺件，不自動改名或補抓。Strata 的 `trunk40`、pack 與 `mtp-rt` 是獨立的衍生物路徑，不能與上述兩片拼成三片模型。
+
+## 2. 從檔案到 VerifiedModel
+
+1. **開檔**。以唯讀方式開啟，記下檔案身分與大小。清單中的相對路徑解析後須落在指定來源目錄。持有不允許替換或寫入的租約。若後端自行依路徑重開，載入前後均比對檔案身分，變更時中止。
+2. **讀目錄**。首版只執行 little-endian GGUF v3。讀 magic、版本、張量數、鍵數，再讀有型別的鍵值及張量目錄。拒絕截斷、重複鍵、未知值型別、非法維度及超界字串。對字串使用實際 byte 長度，無尾端 NUL 假設。未知但型別可解讀的非必要鍵保留於檢查報告。
+3. **限制資源**。首輪建議每片最多 256 MiB 目錄、65,536 鍵、1,000,000 張量、每陣列 4,194,304 元素、巢狀深度 4。這是 LayerFerry 檢查器的保護值。每次分配前以剩餘檔案長度、累計預算及整數上限驗算，超過時報 `LIMIT_EXCEEDED`，不能直接判定檔案損壞。
+4. **驗區段**。先完成各片自己的對齊與區間檢查，再建立全域名稱索引。兩片均須宣告 `split.count=2`、`split.tensors.count=912`，依序為 911 與 1 個張量。第二片可以只有三個 split 鍵。不得要求它再提供架構或詞表。
+5. **驗模型**。依下節比對名稱、型別、形狀、層幾何、輸入規則和必要算子。目錄檢查成功產生 `ModelSpec`，僅含檔案參照和視圖。以有界緩衝串流計算每片完整 SHA-256，全部吻合才產生 `VerifiedModel`。目錄摘要只可加速探索。
+6. **驗執行能力**。逐項核對目標裝置、型別、算子、布局和後端建置。通過[規劃與預算複查](03-placement.md)後才配置權重。載入中若取消、轉換失敗或實際放置不符，等待已提交工作完成，逆序釋放資源。
+
+### 張量區間算法
+
+按 [GGUF 格式](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md) 與 b11941 的 [GGML 型別](https://github.com/ggml-org/llama.cpp/blob/b11941/ggml/include/ggml.h) 和 [Q8_0 定義](https://github.com/ggml-org/llama.cpp/blob/b11941/ggml/src/ggml-common.h) 計算。以下為首版支援集合。其他型別可列出名稱和代碼，但不能猜測長度或繼續載入。
+
+| 代碼 | 型別 | 每區塊元素 | 區塊 bytes |
+| ---: | --- | ---: | ---: |
+| 0 | F32 | 1 | 4 |
+| 1 | F16 | 1 | 2 |
+| 8 | Q8_0 | 32 | 34 |
+| 30 | BF16 | 1 | 2 |
+
+```text
+A = general.alignment，缺省 32，要求正數且為 8 的倍數
+align(x,A) = x + ((A - x mod A) mod A)
+data_start = align(tensor_directory_end, A)
+row_bytes = (ne[0] / block_elements) × block_bytes
+length = row_bytes × product(ne[1:])
+start = data_start + tensor.offset
+end = start + length
+```
+
+維度數限 1–4，維度皆正，空乘積為 1。`ne[0]` 必須是每區塊元素數的整數倍，offset 須對齊，所有加乘不得溢位，且 `end ≤ file_bytes`。依 start 排序後，前段 end 不得超過下一段 start。允許對齊空隙，不能拿相鄰 offset 的差值當權重長度。檔案層拒絕重疊，只有已驗證的父張量才能建立內部切片視圖。
+
+另做 b11941 相容性檢查。該版 GGUF 讀取器要求[對齊值為 2 的冪](https://github.com/ggml-org/llama.cpp/blob/b11941/ggml/src/gguf.cpp#L580-L594)，且[依目錄原順序累加填充後大小](https://github.com/ggml-org/llama.cpp/blob/b11941/ggml/src/gguf.cpp#L734-L763)。從預期 offset 0 開始，每項須等於預期值，之後累加 `align(length,A)`。例如 A=24 雖是 8 的倍數，仍不能交給該後端。不得先排序再宣稱原順序相容。本機三個目錄皆按原順序通過 A=32 的檢查。
+
+## 3. 目標模型規格
+
+這裡的數值來自上述固定分片的目錄。[模型卡](https://huggingface.co/Qwen/Qwen4-35B-A3B)提供主網路結構，首版不將此組形狀硬套到其他 GGUF。
+
+| 檢查群組 | 必須成立 |
+| --- | --- |
+| 主網路 | `general.architecture=qwen4exp`。總層 41 減 NextN 1 得 40，隱藏寬度 2,048，殘差 4 路、低秩 256。原生上限 1,048,576 |
+| 層型別 | `qwen4exp.attention.recurrent_layers` 和 `qwen4exp.attention.compress_ratios` 長度各 41。前 40 層重複十次 GDN、GDN、GDN、QSA，對應循環旗標 true、true、true、false 和壓縮率 0、0、0、4。第 40 層為 false、4，保留給 MTP |
+| GDN | 卷積寬度 4、狀態寬度 128、16 組 K、32 組 V、內寬 4,096。QKV 共 8,192 通道 |
+| QSA | 16 個 Q 頭、2 個 KV 頭、每頭 256 維。索引器 4 個查詢頭、鍵寬 128、預算 2,048。RoPE 維度 64、分段 [11,11,10,0]、基底 10,000,000 |
+| MoE | 每層 256 個路由專家，選 8 個，另有一個共享專家。兩種專家中間寬度均為 512 |
+| PLE | 零起算第 1 層，n-gram 長度 3，每種長度 8 頭，每列寬度 128，卷積寬度 4 |
+
+### 原始張量清單
+
+形狀依 GGUF 軸順序，首軸連續。表內各層名稱加上 `blk.i.`，除明列完整尾碼的 `ssm_a`、`ssm_dt.bias` 外均加 `.weight`。大括號展開為獨立名稱。張量型別須逐一核對，不能從檔名或 `general.file_type` 推斷。
+
+| 範圍 | 名稱 | 形狀 | 型別 |
+| --- | --- | --- | --- |
+| 全域 | `token_embd`、`output` | 2048 × 248320 | Q8_0 |
+| 全域 | `output_hc_down`、`output_hc_up` | 8192 × 256、256 × 8192 | Q8_0 |
+| 全域 | `output_hc_norm` | 8192 | F32 |
+| 各主層 | `hc_{attn,ffn}_norm` | 8192 | F32 |
+| 各主層 | `hc_{attn,ffn}_down_inject` | 8192 × 260 | Q8_0 |
+| 各主層 | `hc_{attn,ffn}_up` | 256 × 8192 | BF16 |
+| 各主層 | `ffn_gate_inp`、`ffn_gate_inp_shexp` | 2048 × 256、2048 | F32 |
+| 各主層 | `ffn_{gate,up}_exps`、`ffn_down_exps` | 2048 × 512 × 256、512 × 2048 × 256 | Q8_0 |
+| 各主層 | `ffn_{gate,up}_shexp`、`ffn_down_shexp` | 2048 × 512、512 × 2048 | BF16 |
+| GDN | `attn_qkv_gate`、`ssm_out` | 2048 × 12288、4096 × 2048 | BF16 |
+| GDN | `ssm_beta_alpha` | 2048 × 64 | Q8_0 |
+| GDN | `ssm_a`、`ssm_dt.bias`、`ssm_norm`、`ssm_conv1d` | 32、32、128、4 × 8192 | F32 |
+| QSA | `attn_q`、`attn_{k,v}`、`attn_output` | 2048 × 8192、2048 × 512、4096 × 2048 | BF16 |
+| QSA | `attn_{q,k}_norm`、`indexer.{q,k}_norm` | 256、128 | F32 |
+| QSA | `indexer.q_proj`、`indexer.k_proj` | 2048 × 512、2048 × 128 | BF16 |
+| 第 1 層額外 | `ple_key`、`ple_value` | 2048 × 8192、2048 × 2048 | BF16 |
+| 第 1 層額外 | `ple_norm_{conv,key,query}`、`ple_conv1d` | 8192、4 × 8192 | 前三個 F32，卷積 F16 |
+| 第二片全域 | `per_layer_token_embd` | 128 × 160003584 | Q8_0 |
+
+第一片主網路張量共 `5 + 30×21 + 10×24 + 6 = 881` 個。另有 `blk.40` 的 30 個張量。它沿用 QSA 層名稱，但路由專家及兩個 down_inject 為 BF16，共享閘門輸入為 2048 × 1。另加 `nextn.` 下的 `hc_head_up`、`hc_head_down`、`eh_proj`（BF16，256 × 8192、8192 × 256、4096 × 2048）及 `enorm`、`hc_head_norm`、`hnorm`（F32，2048、8192、8192），均有 `.weight`。停用 MTP 時仍驗檔案，後端若實際配置了這些張量也必須計費。
+
+## 4. 合併張量與邏輯視圖
+
+`TensorView` 保存來源分片、父張量、實體區段、形狀、型別和各軸步幅。依 [Strata 轉換規則](https://github.com/Niko1221/Strata/blob/v0.2.28/terminal/tools/qwen4_split_gguf.py) 驗證下表。直接使用原始兩片時，可只建唯讀視圖，不必產生第二份權重檔案。
+
+| 範圍 | 原張量 | 沿第二軸的列範圍與視圖名稱 |
+| --- | --- | --- |
+| 30 個 GDN 層 | `attn_qkv_gate` | [0,8192) → attn_qkv，[8192,12288) → attn_gate |
+| 30 個 GDN 層 | `ssm_beta_alpha` | [0,32) → ssm_beta，[32,64) → ssm_alpha |
+| 40 個主層 | `hc_attn_down_inject` | [0,256) → hc_attn_down，[256,260) → hc_attn_inject |
+| 40 個主層 | `hc_ffn_down_inject` | [0,256) → hc_ffn_down，[256,260) → hc_ffn_inject |
+
+每個視圖的檔案起點為父張量 start 加起始列乘 row_bytes。兩段須無縫覆蓋父張量。QSA 的 `attn_q` 按頭交錯排列查詢和閘門，不可套用 GDN 的連續切法。主網路拆出 `881 + 30×2 + 40×2 = 1021` 個邏輯張量，資料長度仍為 38,800,790,016 bytes。
+
+三個 `_exps` 張量各自按第三軸取專家 e，每段 `2048×512÷32×34 = 1,114,112` bytes。e 的區間為各自父張量起點加上 `[e×1114112,(e+1)×1114112)`。三段組成一位專家，檔案中不保證互相相鄰。若後端必須整塊配置或另行打包，規劃器只能採用可實現的配置粒度及實際額外成本。
+
+## 5. 詞表、模板與後端接入
+
+- 核對 `tokenizer.ggml.model=gpt2`、`tokenizer.ggml.pre=qwen4`、248,320 個 token、相同數量的類型、247,587 個合併規則。token ID 必須在詞表內。單獨記錄模板原始 bytes、詞表及特殊 token 設定的摘要。
+- `tokenizer.ggml.eos_token_id=248046`、padding 為 248044，預設不自動加 BOS/EOS。PLE 的歷史分隔符號是 248044。生成停止集合依明確輸入契約建立，PLE 僅依其鍵切斷歷史。固定 token 重放不再套模板，聊天模式先渲染一次再分詞，沒有可驗證的模板時拒絕聊天模式。
+- PLE 的 16 組 offset 與詞彙大小必須成對、非空、不越界。此版本從 0 開始，各區間首尾相接，最後一組結束於 160,003,086。表末另有 498 列填充。不可將填充當作詞彙，也不可要求最後一個有效 ID 等於最後一列。具體查表測例見[長上下文](05-context.md)。
+- 首輪以 b11941 [標頭](https://github.com/ggml-org/llama.cpp/blob/b11941/include/llama.h)和[載入器](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model-loader.cpp)配對建置。用 `llama_model_load_from_splits(paths,2,params)` 明確傳入第一片、第二片，保持 UTF-8 路徑儲存有效。載入失敗需保留原始錯誤及分片序號。尚未確認此版本能執行本機檔案。
+- 核對 [Qwen4 計算圖](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp) 的 PLE、四路殘差、GDN 的 sigmoid 輸出閘門、QSA 索引、路由與共享專家。SM 7.5 的 BF16 先查後端支援，若指定轉換則將來源、目標型別、峰值、數值容差列入計畫。不得隱式降精度。
+- managed 的 `llama_decode` 回傳 0 才可提交。依該版標頭，1 表示沒有可用 KV 槽，−1 表示非法輸入，2 或小於 −1 可能保留部分已處理的微批次。部分成功不可原地重送，依[還原契約](05-context.md)處理。測試時要求指定位置的 logits，使用下一次 forward 前先複製必要資料。
+
+### 固定輸入識別的重算方式
+
+本機第一片與衍生 trunk 的兩項輸入摘要一致。模板取 `tokenizer.chat_template` 的原始 UTF-8 內容，不含長度欄，不改換行。完整輸入設定取該鍵與所有 `tokenizer.ggml.` 前綴的鍵，本例共 11 項。按鍵的 UTF-8 bytes 升序排列，對每一項依次送入「8 bytes 小端鍵長度、鍵 bytes、4 bytes 小端 GGUF 值型別、原始編碼值」。字串與陣列保留 GGUF 的內部長度、元素型別及內容。這是 LayerFerry 的比對方法，不等於整檔摘要。
+
+| 項目 | SHA-256 |
+| --- | --- |
+| 模板，11,373 bytes | `50383841da44f207c2963a785171af043576cd160e905140878537cf72dd4e78` |
+| 完整輸入設定，11 項 | `41c3ea7e9f06c035b8f864be923170db29f46e3eef3892430491803af8c6fff3` |
+
+執行時另記實際模板覆寫、模板參數、分詞器建置與是否解析特殊符號。若兩個後端的渲染文字或 token ID 不一致，先改成明確的固定 ID 重放，原聊天路徑保留未通過紀錄。
+
+## 6. 驗收
+
+| 編號 | 測例 | 預期結果 |
+| --- | --- | --- |
+| L1 | 清單中的兩片與既有 trunk 目錄 | 原始 912 個張量、主網路 1,021 個視圖，名稱、形狀、型別、編碼長度吻合[逐層帳](../q8-layers.csv) |
+| L2 | 序號反轉、第二片遺失、錯誤 PLE、同檔兩次 | `SHARD_MISMATCH` 或 `DIGEST_MISMATCH`，不能掃目錄猜替代品 |
+| L3 | 截斷、重疊、未對齊、整數溢位、Q8_0 首軸 33，另測 A=24 | 非法區段報 `INVALID_RANGE` 並定位可疑區段。A=24 的合法對齊檔另報後端不相容 |
+| L4 | 未知量化、漏一個 gate、錯誤壓縮率、兩種表示同時出現 | 回報第一個不相容鍵與完整缺件表，對模型不支援與後端不支援分開分類 |
+| L5 | 比較各視圖首尾列、專家 0 與 255，修改一個權重 byte | 前者與同版本衍生檔逐列核對，後者即使目錄不變也必須摘要失敗。故障注入只對合成檔進行 |
+| L6 | 繁中、程式碼、空白、換行、特殊符號、已切詞序列 | 比對模板結果、token ID、PLE 列號、第一步 logits。模板不一致時停止做速度比較 |
+
+2026-12-20 已用本機檔案驗算 L1 的目錄和區間，並核對三個目錄摘要。這次未重跑整檔雜湊、載入計算圖、執行 L5 的內容比對或生成文字。
