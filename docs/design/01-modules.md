@@ -47,22 +47,22 @@ LayerFerry/
 
 ## 2. 共享資料與生命週期
 
-所有範圍採零起算的半開區間 `[begin,end)`。尺寸與檔案位置為受檢查的無號 64 位整數，差額允許負值，時間採單調時鐘的整數 ns。JSON 使用 UTF-8，超過精確可互換整數範圍的欄位一律以十進位字串保存。未取得的量測值使用 `null` 並附原因。
+所有範圍採零起算的半開區間 `[begin,end)`。尺寸與檔案位置為受檢查的無號 64 位整數，差額允許負值，時間採單調時鐘的整數 ns。JSON 使用 UTF-8，超過精確可互換整數範圍的欄位一律以十進位字串保存。未取得的量測值使用 `null` 並附原因，見[錯誤處置與缺值](#f11-錯誤處置與缺值)。
 
 | 契約 | 必要內容 | 建立者與有效期 |
 | --- | --- | --- |
-| `ModelSpec` | 分片角色、檔案身分、張量視圖、各層幾何、輸入規則、最高位置、必要算子 | model。檢查後唯讀，底層檔案租約保持到最後一個映射釋放 |
+| `ModelSpec` | 分片角色、檔案租約及暫時識別、張量視圖、各層幾何、輸入規則、最高位置、必要算子 | model。檢查後唯讀，底層檔案租約保持到最後一個映射釋放 |
 | `WeightGroup` | 角色、檔案區間、最小可切分單位、使用層、讀取時機與允許位置 | model 依架構建立。planner 決定常駐及計算位置，實際分配由 backend 回報 |
-| `ReadTicket` | 請求與 epoch、輸入身分、列號、來源區段、目的緩衝、讀者與完成事件 | storage 持有至 I/O 排空，消費端再持有結果至最後傳輸完成。預取無權提交序列 |
+| `ReadTicket` | 請求代次、epoch、實體讀取代次、輸入身分、列號、來源區段、目的緩衝、讀者與完成事件 | storage 持有至 I/O 排空，消費端再持有結果至最後傳輸完成。預取無權提交序列 |
 | `HardwareSnapshot` | 取樣時間、裝置 ID、顯存與 RAM 可用量、處理器群組、雙向傳輸能力、校準識別 | hardware。只供一次規劃，載入前重取動態預算 |
 | `BackendCaps` | 後端建置識別、執行模式、支援的算子與型別組合、記憶體布局、可觀測資料、取消與恢復能力 | backend。更換建置、驅動或裝置後重新查詢 |
-| `RunSpec` | 目標位置上限、每塊輸入上限、裝置順序、預留、KV 策略、允許的 CPU 分工、驗收模式 | CLI 完成合併後凍結，將使用者硬限制與偏好分欄 |
+| `RunSpec` | 目標位置上限、每塊輸入上限、裝置順序、預留、KV 編碼與常駐策略、專家容量目標及 CPU 許可、驗收模式 | CLI 完成合併後凍結，將使用者硬限制與偏好分欄 |
 | `PlacementPlan` | 上述輸入識別、逐層擁有者、專家表、逐池峰值、傳輸路徑、狀態布局、限制與選擇理由 | planner。載入前不可變，實際配置不同需另立計畫 |
 | `LoadedModel` | 計畫、實際放置、已配置的池、檔案租約、裝置工作者 | engine 持有。最後一個請求及非同步工作結束後才可銷毀 |
-| `Sequence` | `sequence_id`、`epoch`、已提交位置、待送回模型的 token、狀態及配額 | 一個請求一個寫入者。重用槽位前增加 epoch |
-| `StepTicket` | `request_id, sequence_id, epoch, version, step_id, [begin,end)`、已保留頁與事件 | 每個步驟只可提交一次或中止一次。完成前持有所有輸入與輸出 |
+| `Sequence` | `RequestKey`、`sequence_id`、`epoch`、已提交位置、待送回模型的 token、狀態及配額 | 一個請求一個寫入者。重用槽位前增加 epoch |
+| `StepTicket` | `RequestKey, sequence_id, epoch, version, step_id, [begin,end)`、輸出列需求、映射、預留頁與事件 | 每個步驟只可提交一次或中止一次。完成前持有所有輸入與輸出 |
 
-儲存的計畫以 `schema=1` 識別本文件格式，與產品版本分離。模型識別取有序檔案角色、完整內容摘要及輸入契約。計畫識別再納入後端建置、可用裝置、布局、實際選項和放置結果。各欄以型別和長度區隔，動態時間、路徑別名和顯示名稱不參與身分。相同權重但模板不同會產生不同輸入識別。舊計畫重用前須重新驗算預算，未知 schema 拒絕讀取。
+儲存的計畫以 `schema=1` 識別本文件格式，與產品版本分離。目錄試算使用[暫時識別](02-gguf.md#f07-模型身分與試算升級)。正式模型識別取有序檔案角色、完整內容摘要及輸入契約。計畫識別再納入後端建置、可用裝置、布局、實際選項和放置結果。各欄以型別和長度區隔，動態時間、路徑別名和顯示名稱不參與身分。相同權重但模板不同會產生不同輸入識別。舊計畫重用前須重新驗算預算，未知 schema 拒絕讀取。
 
 ## 3. 介面與控制權
 
@@ -81,24 +81,27 @@ RowStore.open(verified_model, table_plan)      → RowStore
 RowStore.issue(scope, ordered_row_ids)         → ReadTicket
 RowStore.collect(read_ticket)                  → PackedRows
 RowStore.cancel_and_drain(read_ticket)         → DrainReport
-Engine.admit(loaded, request)                  → Sequence
-Context.begin(sequence, token_range)           → StepTicket
+Engine.accept(request)                         → RequestKey
+Engine.admit(loaded, key)                      → Sequence
+Context.begin(sequence, token_range, row_spec) → StepTicket
 Backend.forward(loaded, ticket, token_ids)      → Completion
-ExpertDispatcher.dispatch(ticket, layer, rows) → LayerCompletion
+ExpertDispatcher.dispatch(ticket, visit, rows) → LayerCompletion
 Context.commit(ticket, completion)             → CommittedStep
 Context.abort(ticket, cause)                   → AbortResult
-Engine.cancel(request_id)                     → CancelReceipt
-Engine.close()                                → DrainReport
+Context.sample(sequence, version, logits_lease) → CommittedSample
+Engine.cancel(key)                             → CancelReceipt
+Engine.close()                                 → DrainReport
 ```
 
-`Backend.layout` 是純查詢。規劃器取得候選布局的成本函式，不持有可執行的裝置物件。`Completion` 包含各層的完成事件、錯誤來源和輸出租約。執行期等完成並驗證後才可提交。結束時先停收新工作，排空傳輸、算子與 CPU 工作池，再回收狀態、模型和映射。
+`Backend.layout` 是純查詢。規劃器取得候選布局的成本函式，不持有可執行的裝置物件。`Completion` 包含各層完成事件、實際列映射、錯誤來源和輸出租約。執行期等完成並驗證後才可提交。結束時先停收新工作，排空傳輸、算子與 CPU 工作池，再回收狀態、模型和映射。
 
 | 交接 | 成功條件 | 失敗時誰負責 |
 | --- | --- | --- |
 | `inspect → verify → load` | 同一組檔案與目錄、內容摘要相符、驗算過的計畫引用同一模型 | model 關閉未交接的檔案。backend 回收已經接手的配置 |
-| `admit → begin` | `request` 含唯一 ID、輸入形式、最大輸出數和停止規則。文字先渲染及分詞，固定 ID 直接驗範圍。配額足夠才發票 | engine 回報拒絕原因，context 釋放未使用的預留 |
+| `accept → admit → begin` | 接受時綁定[請求身分](07-runtime.md#f17-取消身分與過期回執)和截止時間。請求明列輸入形式、最大輸出數與停止規則。入場先渲染分詞或驗固定 ID，預算足夠才發票 | engine 拒絕非法或已過期請求，context 釋放未用預留 |
 | `begin → forward` | token 數恰為 end−begin，輸入版本與票號一致，未取消。每個步驟即使重試也使用新 step_id | 尚未排程的錯誤同步回傳。已送出的工作須回傳可排空的事件 |
 | `forward → commit / abort` | `CommittedStep` 回傳新版本、已提交位置、可選輸出及終止理由。`AbortResult` 回傳保留的舊版本或隔離狀態 | context 在排空後回收私有狀態，engine 決定是否可重放 |
+| `restore → sample` | 僅限[已有已驗證 logits](05-context.md#f15-精確命中後取樣)的已提交版本。`CommittedSample` 回傳新版本、輸出序號和原位置 | 競爭失敗不推進位置、不消耗取樣配額，不重發已提交的輸出 |
 
 | 模式 | 可做的事情 | 禁止推論的結論 |
 | --- | --- | --- |
@@ -106,23 +109,32 @@ Engine.close()                                → DrainReport
 | `managed` | llama.cpp 控制計算圖、KV 和路由。LayerFerry 管理請求與邏輯提交，讀取可取得的實際結果 | 比例參數不能證明精確切點。未觀測的專家或峰值不能列入驗收通過 |
 | `controlled` | 後端接受啟用功能所需的放置及事件契約，LayerFerry 按階段控制切層、查表、專家或分頁 | 未通過所需能力檢查時不得靜默退回 managed |
 
-能力按項目回報 `supported / unsupported / unknown`，至少包括 `explicit_splits, logits, output_row_mapping, exact_layers, external_ple_rows, expert_dispatch, external_pages, state_restore, device_events`。有原始碼、符號或參數只算候選，需記錄對應驗證才可改為 supported。P0 的相容性探測先以獨立測試工具對固定後端做載入與小輸入檢查，保存版本、輸入與結果。正式執行只能使用已確認的必要能力。P2 驗收要求可證明層區間與傳輸，P3 要求實際 CPU 與 GPU 工作證據，P4 需有跨卡還原測試。
+能力按項目回報 `supported / unsupported / unknown`，至少包括 `explicit_splits, logits, output_row_mapping, exact_layers, external_lookup_rows, skip_full_table_load, direct_read, buffered_read, expert_dispatch, external_pages, state_restore, sample_from_logits, device_events`。有原始碼、符號或參數只算候選，需記錄對應驗證才可改為 supported。P0 的相容性探測先以獨立測試工具對固定後端做載入與小輸入檢查，保存版本、輸入與結果。正式執行只能使用已確認的必要能力。P2 驗收要求可證明層區間與傳輸，P3 混合組要求實際 CPU 與 GPU 工作證據，P4 需有跨卡還原測試。
 
 ### 控制範圍和對帳
 
-每次啟動建立 [RunManifest](07-runtime.md)，先凍結硬限制，再套用能力。`controlled` 按當次啟用的功能判定。P2 固定 A 除原始分片與 logits，還需要 `exact_layers, output_row_mapping, device_events`。本機 Qwen4 磁碟查表另要求 `external_ple_rows`，無 PLE 的模型省略此項。P3 使用 CPU 專家才加 `expert_dispatch`，P4 使用主機 KV 和跨卡快照才分別要求 `external_pages` 和 `state_restore`。P0 的探測結果可為 unknown，正式模式缺任何必要項均拒絕。`managed` 不能以另一個建置的成功紀錄取得能力。
+每次啟動建立 [RunManifest](07-runtime.md)，先凍結硬限制，再套用能力。`controlled` 按當次啟用的功能判定。P2 固定 A 要求 `explicit_splits, logits, exact_layers, output_row_mapping, device_events`，再依查表方式套用下表。P3 的混合組與策略 B 須有 `expert_dispatch`。P4 依功能分別要求 `external_pages`、`state_restore` 和 `sample_from_logits`。未支援最後一項時只可回到較早的完整狀態重算。P0 的探測結果可為 unknown，正式模式缺任何必要項均拒絕。`managed` 不能以另一個建置的成功紀錄取得能力。
 
 - `Backend.translate(plan) → BackendRequest` 產生裝置順序、層位置、輸出頭及張量覆寫。回傳有損轉換清單，不能表達的硬限制報 `CAPABILITY`。[Strata 的啟動紀錄](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/run_manifest.hpp#L1-L9)與[派送計數](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/dispatch_stats.hpp#L1-L8)分別啟發配置和實際運算兩份證據。
 - `Backend.load` 後先比較 `planned_device / allocated_device`、常駐型別、實體區間和副本。在私有測試序列跑最短路徑，收集 `executed_device, kernel, input_rows, output_rows, bytes, fallback_reason`。能在載入時判定的錯誤須在 Ready 前拒絕。只在特定形狀出現的偏差最晚在該步提交前拒絕，註銷該能力紀錄。探測序列清空後才接正式請求。
-- 回報區分模型、請求與步驟。共用資料按 `allocation_id` 去重，事件另有 `event_id, dependency_ids, stream_id, plan_id`。只有匯總數據時填 `unknown`，不能拿期望值填補。
+- 回報區分模型、請求與步驟。共用資料按 `allocation_id` 去重，事件另有 `event_id, dependency_ids, stream_id, plan_id`。只有匯總數據時逐項量測填 `null` 並附 `aggregate_only`，不能拿期望值填補。
 
 **雙卡轉換反例。** 對原始 41 層含一個 NextN 的兩片，b11941 [讀取全部層](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model.cpp#L1345-L1348)，[全卸載另計輸出位置](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model.cpp#L2298-L2300)。指定層分割、`n_gpu_layers=-1`、比例 a:b、無自動調整與覆寫時，[分配函式](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model.cpp#L1563-L1617)把 `i / 42 < a / (a+b)` 的位置給首卡。只數主層 0–39，1:1 得 21+19，21:19 得 23+17，20:22 才是 20+20 的探測候選。省略比例時按可用顯存。輸入層預設指定 CPU，因此仍須另驗 embedding。改用 40 層 trunk、其他版本或 Strata 時重建位置規則。M2／M3 同時驗證比例、實體配置與執行事件。
 
-### 磁碟查表的介面
+### F01 受控查表能力
 
 `Backend.load` 對啟用的外部表呼叫 `RowStore.open`，模型結束時排空讀取再關閉來源。`scope` 包含模型、請求、epoch、token 範圍與輸入識別。model 計算列號，storage 只處理已驗證的檔案區間，`PackedRows` 附 token 與頭的原始次序、型別、形狀及租約。前向運算在消費層之前收取結果。預取命中時先核對 scope，未命中則用當前 ticket 的輸入重求。
 
-新增能力項 `external_lookup_rows`、`skip_full_table_load` 及磁碟讀取器的 `direct_read`。三項均確認後才能採用受控的直接讀方案。`IO` 錯誤附操作、分片角色、位移、期望和實際長度。取消時等 I/O、CPU 與 GPU 工作者排空。此能力與 KV 的 `external_pages` 獨立。
+能力值只取 `supported / unsupported / unknown`。同一條路徑的所有必要項都有相同條件下的通過證據才能放行。有一項不支援就拒絕，否則有缺項記為未知，僅可繼續隔離探測。舊設計的 `external_ple_rows` 只保留作相容顯示，直接讀時由三項檢查合成，不能作為能力輸入，僅有此欄時各子項仍為未知。這些能力與 KV 的 `external_pages` 獨立。
+
+| 模型與要求 | 同時成立的證據 | 由誰驗 |
+| --- | --- | --- |
+| 模型無外部表 | 不適用，跳過讀取器、費用和檔案探測 | model 驗描述 |
+| 受控 `disk + direct` | `external_lookup_rows`、`skip_full_table_load`、`direct_read` | backend 驗列注入與原表零配置，storage 驗該檔案、位置、長度與緩衝對齊 |
+| 受控 `disk + buffered` | 前兩項加 `buffered_read` | 重跑定位與短讀測試，分列系統快取 |
+| `mapped` 或 `ram` | 另立對照計畫，驗證映射或整表容量與實際來源 | 只可計入對照組，不能通過 P2 磁碟條件 |
+
+M3、W5、R2 對 direct 三項跑 27 種組合，只有全 supported 可放行。另驗舊旗標與細項相反、列注入正確但仍配置整表、明確 direct 僅有 buffered，以及同一檔案換讀取粒度。檔案支援不代表整條計算圖通過，載入後還要核對[實際副本與列內容](06-model-placement.md)。
 
 ## 4. 組態與一次請求
 
@@ -138,6 +150,13 @@ Engine.close()                                → DrainReport
   "context_tokens": 4224,
   "chunk_tokens": 512,
   "kv_policy": "all",
+  "kv_codec": "lf-kv-i8-v1",
+  "page_tokens": 256,
+  "index_type": "f32",
+  "boundary_type": "f16",
+  "output_rows": "last_per_chunk",
+  "strategy": "A",
+  "gpu_expert_percent": 100,
   "cpu_experts": false,
   "weight_policy": {
     "ple": {
@@ -158,14 +177,30 @@ Engine.close()                                → DrainReport
 
 明確給 `cut` 時不得改切點。`auto` 才進入候選搜尋。2 GiB 是每卡示例餘量，工作區需另計。`cpu_experts=false` 僅禁止 CPU 計算路由專家，CPU 仍負責列號、讀取與中轉。`weight_policy` 的儲存模式及快取大小見[第 06 章](06-model-placement.md)。首版只接受一個槽位。帶有媒體、草稿或多槽的輸入在沒有該能力時直接拒絕。CLI 預計把生成內容寫到標準輸出，診斷走標準錯誤，結構化報告送至另行指定的檔案。
 
-### P2 共用案例
+### F05 雙卡基準與通過條件
+
+`schema=1` 是設計格式。上例是測試設定的一部分，合併後須將下列各欄寫入同一份 [RunManifest](07-runtime.md)，缺欄就不產生可比較的 P2 結果。`all` 指常駐位置，編碼獨立固定。若每列從 1,056 改為 1,088 bytes，17 頁 × 256 × 5 層使每卡增加 696,320 bytes，須重新規劃。
+
+| 凍結時點 | 必填內容 |
+| --- | --- |
+| 測試前 | 原始兩片有序摘要、輸入契約、引擎及 DLL 建置、卡序 UUID、20+20、單槽、停用媒體、MTP、前綴與圖重播。保持主網路原編碼，記錄算子累加精度、FP32 logits 和狀態格式，轉換另組 |
+| 規劃前 | 上例全部欄位、各卡上限與預留、主機實體與提交預留、固定頁上限、路徑、允許功能及六個正值期限。預算快照、探測與校準各有識別，載入前重查 |
+| 入場前 | `case_id, input_kind, input_ids_sha256, stop_ids, max_output_tokens, output_row_ids, expected_path`。聊天另存渲染器、參數和模板摘要。基準用固定 ID、停止集合 {248046}、最多 128 個、無停止字串。重放另存續段摘要與要求步數 |
+
+**固定工作量。** `p2-replay-v1` 使用 `id[t]=(17×t+42) mod 8192`。提示取 `[0,4096)`，強制續段取 `[4096,4224)`。每個 ID 以 4 bytes 無號小端依序串接，不加長度，兩段 SHA-256 分別為 `bb366ac342982b9205a3963b188231a2061f94081c6469932ff4110bb6fc5e89` 及 `cad4a00d36f175913c039f4b8836fb9eb300817137d057840fb1c524b3c0c29d`。每步保留實際 logits 與貪婪 ID 作比對，只把規定的下一個 ID 當作強制結果。末個 ID 留在尾端。此組驗證工作量，不計入自然生成。
+
+**自由生成。** `p2-greedy-v1` 先以相同提示跑貪婪解碼。另用 [L6 的文字與自然輸入](02-gguf.md)建立固定案例，在看候選結果前公布來源、完整 ID 摘要及停止條件。停止 ID 計入取樣數，不顯示、不補長。若第 n 個停止，forward 次數為 `8+n−1`，已處理位置為 `4096+n−1`。M6 用停止注入測 n=1、17、128，應有 8、24、135 次，另測第 128 個非停止 ID 由上限終止。
+
+**通過條件。** 報告分列 `stop_correct, replay_complete, generated_128, placement_verified, numeric_verified, budget_verified`。提早停止可通過停止規則。P2 全部通過還須有固定重放完成、至少一份事先凍結的真實 Q8 貪婪案例取樣滿 128 個、實際層及查表事件符合計畫、數值與所有池峰值合格。合成停止注入不算真實生成。完整公布所有提早停止及失敗案例。
+
+#### 一次完整請求
 
 1. 先驗兩片與後端能力，核對 GPU A 負責 `[0,20)`、GPU B 負責 `[20,40)`。以實際分詞後 4,096 個輸入與 128 個輸出保留 4,224 個位置。模板及特殊 token 已含在輸入中。
 2. 依序送八個 512 token 區塊。每塊先跑 A，再把殘差經選定路徑交給 B。單序列第一版一次只提交一塊。兩卡完成同一區間才更新對外可見位置。
 3. 最後一個輸入位置的 logits 產生第一個輸出。若剛好輸出 128 個且未提前結束，另有 127 次單 token forward，共 135 次提交。最後已處理 4,223 個位置，另有 1 個輸出尚未送回模型。
 4. 結束時可直接釋放。若要保存完整對話，先把最後一個 token 再送入一次且不再取樣，或把它明確記為待處理尾端。報告分列這次額外運算，不能重複輸出。
 
-貪婪取樣選最大有限 logit，同分取較小 ID。檢查未遮罩值的非有限數，合法遮罩與取樣前的原始 logits 分開保存。遇停止 token 即停止，不把停止控制符顯示成文字。分開記錄取樣數、送回模型數與可見輸出量。基準測試若要求恰好 128 步，另做固定 token 重放，不把提早終止的自由生成填長冒充成功。
+貪婪取樣選最大有限 logit，同分取較小 ID。檢查未遮罩值的非有限數，合法遮罩與取樣前的原始 logits 分開保存。若所有 ID 都被合法遮罩則報 `NO_VALID_TOKEN`，不取樣、不發布。遇停止 token 即停止，不把停止控制符顯示成文字。分開記錄取樣數、送回模型數與可見輸出量。基準測試若要求恰好 128 步，另做固定 token 重放，不把提早終止的自由生成填長冒充成功。
 
 ### 共用案例的計數對照
 
@@ -183,21 +218,43 @@ Engine.close()                                → DrainReport
 
 若 8 塊 prefill 共 r 列實際進入末層 FFN，其他層不裁列，127 個 decode 各處理一列，則路由數為 `8 × (39 × 4096 + r + 40 × 127)`。每塊只算最後一列時 r=8，總數 1,318,656，A 為 675,680，B 為 642,976。M6、D3 依各層實際有效列及已核准的裁列條件驗算。無法解釋的缺列仍失敗。P2 預設每塊要求末列，證明後端是否裁列，全列偵錯另跑，分開列帳及比較。
 
+### F03 微批次與裁列映射
+
+`RowSpec` 使用 ticket 內的原始列號。`output_row_ids` 嚴格遞增、無重複且小於 `end−begin`。每個微批次附 `input_map[micro_row] → ticket_row`，每次裁列或重排再附 `source_map[compact_row] → micro_row`。兩表合成後才查 `ticket_row → (RequestKey, sequence_id, epoch, begin + ticket_row)`。多槽的每列先確定所屬 ticket，絕不共用全批的 begin。
+
+1. model 依原始位置組裝 PLE，狀態算子覆蓋整段。末層若允許裁列，殘差、注入、FFN、路由結果用同一份映射。保留每次造訪的實際列、logits 目的列及取樣來源。
+2. P2 的八個 prefill 塊各要求 `[511]`，單列 decode 要求 `[0]`。後端可算更多 FFN 列，額外列仍須列帳。前七塊不取樣。末塊若拆成兩份 256 列，第一份沒有要求輸出列，第二份緊密列 0 對應微批次列 255、原始列 511、絕對位置 4,095。不得改成每個微批次都要求末列。無法表示空需求時須明列多算成本或拒絕。
+3. 提交前核對實際有效列集合、反向索引、共享與路由遮罩、輸出序號及狀態位置。M6、D3、W4、R5 故意把 `511,1023,…,4095` 換成 `0,512,…,3584`，即使路由總數仍為 1,318,656，也要在首個歧異處報 `ROW_MAP_MISMATCH`。另測重複、缺列、跨槽錯配與圖重播沿用舊表。
+
 ## 5. 錯誤、取消與觀測
 
-引擎依序經過 `Empty → Inspected → Planned → Loading → Ready → Draining → Closed`。在尚未提交的載入失敗時逆序清理，成功清理才可回 Planned。裝置失效或無法確認排空時進入 Failed，禁止重用該實例。請求由 Queued 進入 Prefill，再進入 Decode，最後只出現一個 Finished、Cancelled 或 Failed 事件。
+引擎依序經過 `Empty → Inspected → Planned → Loading → Ready → Draining → Closed`。在尚未提交的載入失敗時逆序清理，成功清理才可回 Planned。裝置失效或無法確認排空時進入 Failed，禁止重用該實例。請求由 Queued 進入 Prefill，按需進入 Decode。精確命中可直接取樣，任一階段均可取消或失敗。停止生成後排清交付，最後只出現一個 Finished、Cancelled 或 Failed 事件。
 
-| 錯誤類別 | 例子 | 預定處理 |
+### F11 錯誤處置與缺值
+
+`category` 決定處置範圍，`code` 給出首因，`phase` 指向發生階段。下表的結束碼供單次 CLI 使用。0 表示要求的操作已完成。成功的 inspect 可以含試算，bench 缺必要證據則回 9。服務逐請求回傳相同錯誤物件，不因請求錯誤退出整個程序。
+
+| 類別與結束碼 | 代碼舉例與時點 | 本次操作的處置 |
 | --- | --- | --- |
-| `INPUT`、`MODEL` | 非法參數、分片不符、張量越界 | 附欄位、分片與期望值，不分配模型顯存 |
-| `CAPABILITY`、`BUDGET` | 無法控制專家、某卡或主機不足 | 列出缺口與可行替代，固定設定下不重試 |
-| `PLACEMENT`、`STATE` | 實際切點錯誤、序列位置或 epoch 不符 | 禁止提交，隔離失效資源 |
-| `BACKEND`、`NUMERIC` | 算子錯誤、非有限結果 | 排空工作，丟棄尚未提交的結果，保留首個失敗位置 |
-| `CANCELLED` | 排隊時取消、傳輸中取消 | 原子標記、停止新派送，等待現有事件。重複取消回傳相同終態 |
+| `INPUT` 2 | `EMPTY_INPUT, CONTEXT_LIMIT, NO_VALID_TOKEN, OPTION_CONFLICT` | 解析或入場即拒絕，既有模型保留。步中遮罩無解只中止該步並結束請求 |
+| `MODEL` 3 | `INVALID_RANGE, SHARD_MISMATCH, DIGEST_MISMATCH, LIMIT_EXCEEDED` | 關閉未交接租約。限制超標區分於內容不符，不以舊計畫替代 |
+| `CAPABILITY` 4 | `DIRECT_IO_UNSUPPORTED, UNSUPPORTED_OP, UNVERIFIED_CAPABILITY` | 探測缺項、形狀或指定路徑不支援時列出必要證據，不降級 |
+| `BUDGET` 5 | `EXPERT_CAPACITY, POOL_LIMIT, RESOURCE_RACE, OOM` | 列出池和缺額。僅在自動載入期間遭遇後兩碼，且尚未接受請求時，可排空後重規劃一次 |
+| `PLACEMENT` 6 | `DEVICE_MISMATCH` | 拒絕與計畫不符的配置與執行位置，失效能力須重測 |
+| `STATE` 6 | `ROW_MAP_MISMATCH, STALE_EPOCH, DEPENDENCY_CYCLE` | 拒絕錯誤步驟，隔離不可信狀態。已過期回呼只清自身租約 |
+| `IO` 7 | `SHORT_READ, READ_FAILED, WRITE_FAILED, DELIVERY_UNKNOWN` | 附操作、分片、位移、期望和實際長度。停止相依工作，排空後回收。交付不明禁止重送 |
+| `BACKEND` 8 | `KERNEL_FAILED, DEVICE_LOST, TIMEOUT` | 記錄算子或期限，排空相依工作。致命裝置錯誤或排空逾期則隔離實例 |
+| `NUMERIC` 8 | `NONFINITE, INVALID_ROUTE` | 附首個層、列與 slot，拒絕發布非有限值或非法路由 |
+| `EVIDENCE` 9 | `INCOMPLETE, MISMATCH` | 核對缺件或判準失敗，保存原始證據，不能改記為通過 |
+| `CANCELLED` 130 | `USER_CANCELLED` | 停派、撤銷未核發寫入的項目、排空。依原身分回傳同一終態 |
 
 每個 `Error` 帶 `category, code, phase, retryable, detail`，可附裝置、層、位置與底層錯誤。取消與提交共用同一個序列鎖決定先後。已交付的文字不能撤回。取消取得鎖後不再核發寫入資格，已核發的寫入須完成或標記交付結果未知，見[輸出順序](07-runtime.md)。慢讀者以有界輸出佇列施加背壓，不得持鎖等待讀者。
 
-事件最少含 `run_id, request_id, sequence_id, epoch, step_id, phase, begin, end, start_ns, duration_ns, device_id, status`。搬運事件另列方向、用途與實際 bytes。不同裝置時鐘不可直接相減，缺少校準時只報主機包圍時間和各卡局部耗時。預設不輸出提示原文、路徑、token 或 logits。診斷重放資料與一般摘要分開。
+`retryable` 表示呼叫者可在條件改正後建立新請求，不授權內部自動重送。預設 false。只有明確未接收的暫時忙碌、沒有交付且已證明回收的暫時資源競爭可為 true。佇列滿用 `BUDGET/QUEUE_FULL`。同一請求的私有步重放另依[提交後的失敗與交付](05-context.md#f04-提交後的失敗與交付)，與載入重規劃分開計次。保存首因和後續清理錯誤，隔離優先於重試。`delivery_status=delivery_unknown` 可與 Failed 或 Cancelled 並存，不能報 Finished。
+
+數值缺失一律使用 `value=null` 並附 `reason`，如 `not_observed, aggregate_only, not_applicable, no_visible_text`。實測零填 0。`unknown` 只用於能力或分類狀態。M4、B6、W5、R6、R7 各測載入時短讀、第一步短讀、已有輸出後短讀、斷管及載入競爭，核對首因、已發布序號、租約及實際嘗試次數。
+
+事件最少含 `run_id, instance_id, request_id, request_generation, sequence_id, epoch, step_id, phase, begin, end, start_ns, duration_ns, device_id, status`。搬運事件另列方向、用途與實際 bytes。不同裝置時鐘不可直接相減，缺少校準時只報主機包圍時間和各卡局部耗時。預設不輸出提示原文、路徑、token 或 logits。診斷重放資料與一般摘要分開。
 
 ## 6. 契約驗收
 
@@ -208,4 +265,4 @@ Engine.close()                                → DrainReport
 | M3 | 預計切點 20、實際 21，或要求 controlled 但只支援 managed | 拒絕進入 Ready，報期望與實際 |
 | M4 | 在第二張卡載入、最後一塊 prefill、首次 decode 分別注入失敗 | 不洩漏映射與事件，不交付失敗步的輸出 |
 | M5 | 已排隊、派送中、提交前後各取消兩次 | 單一終態、無重複提交、槽位不接受舊事件 |
-| M6 | P2 共用案例完整生成，另測第一步即停止 | 前者 8+127 次 forward，後者 8+0 次。均不額外取樣 |
+| M6 | P2 共用案例完整生成，另測第一步即停止 | 逐列對帳。核對 8+127、8+0、8+16 次 forward 和精確命中的零次 forward 取樣，重放與生成分開 |

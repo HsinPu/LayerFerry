@@ -48,13 +48,22 @@ PLE 是根據 token ID 查詢的唯讀大表。CPU 在 token 已知時就能算�
 
 例如本機 [Qwen4 規格](02-gguf.md)有 40 個主層，各 256 選 8，共 10,240 位。第 1 層消費一張 n-gram 表。另以 [Qwen3-30B-A3B 官方組態](https://huggingface.co/Qwen/Qwen3-30B-A3B/blob/main/config.json)作規劃對照，48 層、每層 128 選 8、沒有指定純 MLP 層，得 6,144 位。不能因同屬 Qwen 就要求 Qwen3 提供 Qwen4 的第二片。這個對照只驗模型描述，尚未驗證第二種模型載入。
 
-### 混合層與重複使用的權重
+### F20 重複造訪與狀態鍵
 
 [HY4 的載入器](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/hy4flash_gguf/engine.cpp#L110-L116)跳過前導的一般 FFN 才編排專家。[Inkling2 的執行迴圈](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/inkling2/cuda/ink_runner.cuh#L6464-L6494)分開實體層和造訪次序。另有[固定 512 選 10 的核心](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/kernels/cuda/native_router.cu#L45-L56)，即使名稱相同也不能當作 256 選 8 的後端。據此擴充分配器的描述方式。
 
 - `physical_layer_id` 標示實體層，`moe_ordinal` 只在含有路由專家的實體層遞增，一般層留空。`weight_group_id` 連到實際區間，同一份常駐資料只付一次，獨立副本另付。
 - `visit_id` 按執行順序遞增。由明確的 `state_id` 決定各次造訪讀寫的狀態，預設分離。只有模型規格要求共享時才可別名。交接、路由與暫存按實際造訪次數和生命週期估算。無法表達狀態或回到前一張卡的後端，拒絕該候選。
 - W2 增加合成例。三個實體層依次是一般 FFN、4 選 2、8 選 1。執行順序為 `[0,1,2,1]`，MoE 序號為 `[空,0,1,0]`。權重表只有 12 個路由專家鍵。N 列共 3 次 MoE 造訪、5N 次路由指派。第 1 層兩次造訪用不同狀態，若第 2 層在另一張卡，還有一次回程。首輪只驗描述、計費及拒絕條件。
+
+| 用途 | 唯一鍵與規則 |
+| --- | --- |
+| 來源與權重 | `(model_id, physical_layer_id, weight_group_id, expert_id)`。缺少專家的群組省略最後一項，副本另用 allocation_id 計費 |
+| 運算與回執 | `(ticket_id, visit_id, ticket_row, slot)`。visit 記錄所用實體層、狀態與執行卡。前一造訪的遲到事件只釋放自身資源 |
+| 可變狀態 | `(sequence_id, epoch, state_id, state_kind)` 下按版本查 KV 頁號、QSA 索引、GDN 矩陣與卷積、PLE 歷史。跨槽共用只許不可變引用，寫入前另建私有版本 |
+| 計畫與快照 | 序列化有序 `visit_id → (physical_layer_id, state_id, owner)`，納入計畫及快照相容性。共享 state_id 須有模型宣告、相容布局及明確讀寫先後，未宣告別名一律拒絕 |
+
+W2 的四次造訪預設 state_id 為 0、1、2、3。以有狀態的合成層 1 寫入兩個不同值到同一邏輯頁號，D1、D4 將造訪 1 的事件延至造訪 3 才回傳。C5 還原後兩值須仍不同，調換映射後拒絕快照。若僅描述通過，能力仍標未驗證。
 
 ### 放置計畫必須能回答的問題
 
@@ -64,7 +73,7 @@ PLE 是根據 token ID 查詢的唯讀大表。CPU 在 token 已知時就能算�
 | `resident` | 長期保留在哪個池，按整張量、專家 ID 區間或列快取計費。唯讀副本另列 |
 | `compute` | 哪個裝置計算，哪一層接收結果。硬碟只提供資料 |
 | `transfer` | 觸發時機、路徑、傳輸型別、最大在途量、完成事件與失敗處理 |
-| `observed` | 實際載入區段、裝置配置、快取命中、I/O 與運算事件。無資料填 unknown |
+| `observed` | 實際載入區段、裝置配置、快取命中、I/O 與運算事件。數值缺失填 null 並附原因，分類不明填 unknown |
 
 以查表權重為例，來源是第二片，長期保留在磁碟，RAM 快取可以為零，GPU 只收本批需要的資料，消費者為 `owner(blk.1)`。若切點改成 1，消費者隨之移到 GPU B，磁碟檔案不變。若後端只能整表載入，明確標記不支援這項政策。
 
@@ -113,7 +122,7 @@ PLE 是根據 token ID 查詢的唯讀大表。CPU 在 token 已知時就能算�
 
 [Strata 的一般引擎](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/program/generate.cpp#L1228-L1236)與 [q4lite](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/q4lite/q4_main.cpp#L401-L427)有不同選擇規則。前者提供直接讀、映射與 RAM 模式，後者還按剩餘空間選擇。其[列讀取器](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/ngram/ple_reader.cpp)使用有限快取與非同步工作。本機 Q8 表的列長由 [Q8_0 型別](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/kernels/ngram.cpp#L220-L229)與實際形狀計算，不能沿用其他量化表的 90 bytes。這些是來源參考，不能據此判定目前 Strata 服務的讀取模式。
 
-[llama.cpp b11941 的查表圖](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1299-L1314)會從模型張量擷取各列。只設定 mmap 或將張量指派到 CPU，無法證明使用了受限的直接讀取器。P0 必須確認能否跳過整表常駐並注入等價的列向量。若無法控制，保留後端代管基準，把直接讀路徑列為需要擴充的能力。
+[llama.cpp b11941 的查表圖](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1299-L1314)會從模型張量擷取各列。只設定 mmap 或將張量指派到 CPU，無法證明使用了受限的直接讀取器。P0 按[受控查表能力](01-modules.md#f01-受控查表能力)確認能否跳過整表常駐並注入等價的列向量。若無法控制，保留後端代管基準，把直接讀路徑列為需要擴充的能力。
 
 **比對時先辨識實際入口。** [v0.2.35 的程式選擇](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/strata_control/qwen4_family.py#L242-L267)和[套件清單](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/strata_control/qwen4_family.py#L275-L282)把一般 Qwen4 發行路徑導向主程式。`q4_lite` 也可能只是編譯時的[模型幾何名稱](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/geometries/q4_lite.hpp#L7-L24)。獨立 `q4lite` 原始碼仍存在，不能據此推斷本機 Q8 的 CPU、PCIe 或專家快取策略。每次比對都要核對輸入為原始 GGUF、轉換後 pack 或 .strata，實際執行檔、啟動參數及引擎回報分欄。
 
@@ -122,8 +131,8 @@ PLE 是根據 token ID 查詢的唯讀大表。CPU 在 token 已知時就能算�
 | 責任方 | 受控模式必須完成的工作 | 驗證或失敗方式 |
 | --- | --- | --- |
 | loader | 仍然驗證兩片及完整表的形狀、型別、位移與摘要。只保留來源描述和租約，跳過原表的資料配置、映射、預取及轉換 | 建圖前後核對分配紀錄，若第三方載入器必須綁定整表，回報 `CAPABILITY` |
-| model／storage | `issue → collect` 回傳按 token、head 排列的 Q8_0 列，附列號、有效長度、scope、來源版本和完成狀態 | 驗證預取與實際列號完全相同。任何列不完整就讓該步失敗，不能補零繼續 |
-| backend | 在[原查表結果](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1298-L1312)處以單一輸入替代整表 gather，按本次微批次的列映射供給 `[N,16,128]`，連續順序為 token、頭、維度，最後一維最快。保留原有投影、門控、卷積與殘差 | 逐階段比對原始列、解碼向量、投影、第 1 層輸出及最終 logits，見[數值驗收](08-verification.md) |
+| model／storage | `issue → collect` 回傳按原始 ticket_row、head 排列的 Q8_0 列，附列號、有效長度、scope、來源版本和完成狀態 | 驗證預取與實際列號完全相同。任何列不完整就讓該步失敗，不能補零繼續 |
+| backend | 在[原查表結果](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1298-L1312)處以單一輸入替代整表 gather，按本次[微批次與裁列映射](01-modules.md#f03-微批次與裁列映射)供給 `[N,16,128]`，連續順序為 token、頭、維度，最後一維最快。保留原有投影、門控、卷積與殘差 | 逐階段比對原始列、解碼向量、投影、第 1 層輸出及最終 logits，見[數值驗收](08-verification.md) |
 | runtime | `PackedRows` 持有到上傳完成，裝置輸入持有到解碼及最後讀者完成。每次圖重播前重新綁定輸入或填入固定地址，等待本步完成事件 | 同一形狀連跑兩組不同 ID，打亂預取完成次序，驗證不重用前一步內容 |
 
 這個接點是待驗證的後端擴充。b11941 有[延遲載入宣告](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L178-L196)和[按列預取](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1236-L1245)，[延遲載入可能另開映射](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model-loader.cpp#L1304-L1309)。若只能取代列號而無法跳過原表配置，僅列代管基準。W5 分別核對私有提交、固定頁、映射工作集和 GPU 副本，缺少觀測能力就標未驗證。
@@ -172,17 +181,39 @@ for block in [first_block, last_block + 1):
 ```
 
 1. **先求列號**。依[第 05 章 n-gram 規則](05-context.md)由當前 token 和最近兩個 ID 算出 8 個二元、8 個三元列號。雜湊乘法按規格取低 64 位。檔案位址另用受檢查的 uint64 加乘，驗證每頭合法範圍、張量與檔案邊界。資料缺失、填充列、非法 ID 都必須報錯。
-2. **查快取、去重**。快取限定在已驗證的檔案與張量身分下，依 row_id 分成四路組相聯，每組優先用空槽，再淘汰最近最少使用的列。命中時立即複製到本批輸出。未命中按「分片身分、區塊位置、讀取粒度」合併在途請求，保留各片段對應的 `(token_index, head, dst_offset, length)`。同塊只發一次讀取，跨塊的列需等兩段齊全才可進快取。
-3. **讀取及組裝**。同優先級按檔案位置排序。單一讀取工作者管理快取及佇列，當前批優先，預取保留至少一個額度給當前批。只允許一筆在途時關閉背景預取。讀取區塊就緒後按片段填回 `[token][head][136 bytes]`，不可按完成先後排序。預設不把完整 4 KiB 區塊都留在列快取。
+2. **查快取、去重**。快取限定在已驗證的檔案與張量身分下，依 row_id 分成四路組相聯，每組優先用空槽，再淘汰最近最少使用的列。命中時立即複製到本批輸出。未命中按「分片身分、區塊位置、讀取粒度」合併在途請求，保留各片段對應的 `(token_index, head, dst_offset, length)`。可合併期間同一塊只發一次。跨塊的列需所有片段齊全才可進快取。
+3. **讀取及組裝**。同優先級按檔案位置排序。單一讀取工作者管理快取及佇列，當前批優先，預取保留至少一個額度給當前批。只有一筆在途額度時不接受強制預取，解析規則如下。讀取區塊就緒後按片段填回 `[token][head][136 bytes]`，不可按完成先後排序。預設不把完整 4 KiB 區塊都留在列快取。
 4. **交給消費層**。先以 CPU 解碼成 FP32 的結果作參考。目標路徑只把緊密排列的 Q8_0 列上傳至消費卡，GPU 還原為每個 token 16 × 128 個值。參考路徑若傳 FP32，傳輸量為每 token 8,192 bytes，必須另記。在第 1 層套用 PLE 前等待對應傳輸及解碼事件。
-5. **保證完整性**。明確指定磁碟模式時，已驗證檔案的租約持續到最後事件完成。若讀取失敗、意外短讀或身分改變，當步中止，不交付殘缺列。若其他模型的合法資料落在不足一個讀取單位的檔尾，規劃時即檢查。僅在允許時另以同一檔案身分做有界 buffered 尾讀，否則拒絕該直接讀方案。本機最後可用列位於完整區塊內。
+5. **保證完整性**。明確指定磁碟模式時，已驗證檔案的租約持續到最後事件完成。若讀取失敗、意外短讀或身分改變，當步中止，不交付殘缺列。若其他模型的合法資料落在不足一個讀取單位的檔尾，規劃時即檢查。僅在允許時另以同一檔案身分做有界 buffered 尾讀，否則拒絕該直接讀方案。本機 4 KiB 條件下最後可用列位於完整區塊內。
+
+### F10 讀取粒度與快取順序
+
+1. `max_inflight ≥ 1`，`prefetch_chunks` 取 0 或 1。明確指定單槽與預取 1 互斥，解析期報 `INPUT/OPTION_CONFLICT`。若單槽已定、預取來自自動偏好，解析成 0，保留要求、實際值及原因。預取為硬限制時，自動在途數只列舉至少 2 的選項。E2 的 1、8、32 與 0、1 交叉後留下五對合法組合，每個快取容量各驗一次，另保留一筆互斥反例。等效組去重。
+2. `read_bytes=B` 須為正，實際對齊與檔案路徑探測通過才准直接讀。列長 L 的片段上界為 `ceil((B−1+L)/B)`，每列實際數為 `last_block−first_block+1`。依上界預留描述，或對已知請求精確計費。位置、乘加、對齊及末塊結尾都驗溢位。只在允許且已驗證 buffered 尾讀時切換最後一塊，另計池與 bytes。P2 純 direct 不允許補讀。
+3. 本機最後合法列 160003085 的結尾為 21,760,419,888。B=4,096 向上對齊至 21,760,421,888，仍在檔內。B=262,144 則至 21,760,573,440，超出檔尾 85,824 bytes。W3、W5 要在派送前辨識，不能拿 4 KiB 的結論套用其他粒度。
+4. cache_rows=0 跳過查找和插入，仍可合併在途工作。其餘以 `sets=cache_rows/4`、`set=row_id mod sets` 定組，完整身分與列號作標籤。單一工作者依邏輯請求順序（當批優先，再按票、原始列、頭）分配遞增存取序號。批內依該順序查詢、合併，命中立即複製。未命中僅在整列有效後按邏輯序號更新，保留每組最近四個不同有效鍵，取同鍵最大序號。亂序完成不得使較舊列擠掉較新的列，失效預取不更新。序號不得環回。
+5. W4 以同組 `0,S,2S,3S,4S`（S 為組數）依序存取，空快取後應留最後四列。再命中 S、加入 5S，應淘汰 2S。反轉完成順序及加入第九個衝突鍵，先核對快取的有效鍵、內容與發送次數，再和快取關閉時的模型輸出比較。
 
 ### Prefill、decode 與取消
 
-- **Prefill**。已知提示可提前計算下一塊的列號，使用原始輸入跨塊取前兩個 ID。僅預取已確定的唯讀內容，不建立第二個可提交步驟。預取鍵含請求、epoch、位置範圍及輸入身分。編輯或取消後不再採用舊結果。
+- **Prefill**。已知提示可提前計算下一塊的列號，使用原始輸入跨塊取前兩個 ID。僅預取已確定的唯讀內容，不建立第二個可提交步驟。預取鍵含 RequestKey、epoch、位置範圍、前文與輸入身分。編輯或取消後不再採用舊結果。
 - **Decode**。新 token 確定後才發出下一步查表。讓 I/O 與 embedding、第 0 層盡量重疊，等到消費層還未就緒才算可見等待。最後一次取樣若不用送回模型，不需要為它讀表。不推測尚未產生的 ID。
 - **Windows I/O**。依[磁區對齊要求](https://learn.microsoft.com/en-us/windows/win32/fileio/file-buffering)檢查位置、長度及緩衝位址。擬使用 `FILE_FLAG_NO_BUFFERING`、`FILE_FLAG_OVERLAPPED` 和 [ReadFile](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile)。每筆在途請求保有獨立 OVERLAPPED、緩衝與讀者清單，支援超過 4 GiB 的位移。
 - **取消**。移除取消者的讀取需求。若仍有有效讀者就讓讀取完成，無讀者才對個別請求呼叫 [CancelIoEx](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex)。發出取消不代表傳輸已結束。等實際完成後才釋放緩衝、關閉檔案或重用槽位。遲到結果不得寫入下一個 ticket。
+
+### F09 合併讀取與取消代次
+
+`BlockKey=(verified_shard_id, file_lease, io_mode, block_no, read_bytes)` 對應可加入的工作。`ReadId=(BlockKey, generation)` 對應一次實際 I/O。等待者另帶 `RequestKey, epoch, read_ticket, fragment_id, dst_lease`。跨步只共用已驗證的不可變區塊，絕不共用目的地址的寫入權。
+
+| 狀態與事件 | 必須在讀取器內依序完成的動作 |
+| --- | --- |
+| `queued / issued` 新讀者 | 僅在代次仍可加入時登記。預取轉必要工作沿用 ReadId、提高優先級，不能再收一次在途額度 |
+| 讀者取消 | 只移除自己的片段。仍有讀者則繼續。未發出的最後一位離開就取消排程並歸還額度 |
+| `issued → cancelling` | 最後讀者離開時，先在鎖內標記不可加入並從合併表移除，再在鎖外送實體取消。仍保留事件、來源、緩衝與額度 |
+| 同鍵再到 | 有剩餘額度用新代次和獨立緩衝，否則排隊等舊事件。不得附著到 cancelling，也不能持鎖等 I/O |
+| `issued 或 cancelling → completed → drained` | 先查 ReadId，再核對有效讀者及片段。取消中即使回傳成功也不得填新列。舊代次只能刪除相同代次的項目，讀取區塊複製完最後片段即可歸還 I/O 槽位。PackedRows 與裝置緩衝各等自己的最後讀者和傳輸事件 |
+
+W6、R4、D5 在一個及兩個 I/O 槽位分別測甲取消、乙立即重讀同塊，注入舊讀成功、已取消、短讀。僅在兩槽例另測舊讀晚於新讀完成，單槽時新讀必須等舊讀排空。乙只能取得自己有效代次的完整資料。若甲離開時乙已加入，底層工作不取消。真實媒體或檔案身分失效另使所有相依讀者失敗。取消後完成 bytes 獨立列帳，逾期未排空的槽位隔離。冷專家共用此狀態機，實體鍵再帶專家與投影區段。
 
 ### 記憶體與流量要分開算
 
@@ -207,13 +238,13 @@ for block in [first_block, last_block + 1):
 
 1. 先驗必要能力和 RAM 餘量。在驗證過的檔案上以固定列號重放 W3，再以真實校準前綴分別量單 token、512 列、閒置後首讀及同時回讀主機 KV。記錄空快取、暖快取、佇列等待、完成延遲及消費層可見等待。將直接讀、一般讀、映射及預載分組。不能為比較而自動讀入整表。
 2. [主引擎的常駐判斷](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/program/generate.cpp#L7363-L7374)和[慢碟探測](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/program/generate.cpp#L7502-L7515)是兩個決策。LayerFerry 在 `auto` 下只能從允許清單、容量及同負載量測選路。明確指定直接讀時，即使慢也只報告等待，不轉映射或 RAM。來源磁碟、I/O 粒度、引擎或並行策略改變後，舊量測只供參考。
-3. 首版不發背景保活讀取。外部基準若有[保活工作](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/ngram/ple_reader.cpp#L186-L223)，將其和驗證、預取、必要讀取、取消後完成的 bytes 分開。未觀測的媒體流量填 unknown。若長時間沒有進度，依[第 07 章](07-runtime.md)隔離未排空的租約。
+3. 首版不發背景保活讀取。外部基準若有[保活工作](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/ngram/ple_reader.cpp#L186-L223)，將其和驗證、預取、必要讀取、取消後完成的 bytes 分開。未觀測的媒體流量填 `null`，附 `not_observed`。若長時間沒有進度，依[第 07 章](07-runtime.md)隔離未排空的租約。
 
 ## 5. 自動分配的順序與失敗判斷
 
 1. **辨識需要的群組**。校對來源區間、每層計算相依性及可分割粒度。沒有 PLE 的模型跳過整條查表路徑。比較指定路徑所在磁碟與後端的實際能力。
 2. **先保留硬限制**。固定位置上限、KV 精度、輸入塊大小、槽位、卡序和允許的儲存政策。依[逐池帳](03-placement.md)同時保留固定權重、狀態、工作區、傳輸和所選查表模式的緩衝。若只支援整表複本，不能沿用直接讀的低 RAM 預估。
-3. **為每個切點分配完整專家**。依各卡剩餘 bytes 和[專家優先順序](04-experts.md)放置。未能放入且允許 CPU 的部分留 RAM，實際計算也交給 CPU。若後端還保留 GPU 專家的 CPU 副本，需按額外副本重算。
+3. **為每個切點分配完整專家**。A 先驗[指定比例或鍵清單](04-experts.md#f06-專家容量與三裝置證據)，其餘依各卡餘額和排序放置。CPU 只計算經許可且有對應 RAM 權重的專家。B 另依[跨卡專家計畫](03-placement.md#f19-跨卡專家計畫)建立計畫。若後端還保留 GPU 專家的 CPU 副本，需按額外副本重算。
 4. **辨別超支在哪裡**。僅 GPU 超支時，比較允許的其他切點、CPU 專家及 KV 外移。僅主機超支時，先核對多餘副本，再嘗試允許的較小列快取、更多專家或 KV 留在 GPU。若是固定頁額度不足，檢查上傳與中轉緩衝。縮小普通 RAM 快取無法直接解決固定頁不足。不得擅改明確的容量值。
 5. **比較候選**。同等硬限制下套用第 03 章排序。有量測時把查表造成的可見等待和啟動成本分開列入報告，不把已和第 0 層重疊的 I/O 時間再加一次。缺量測時只給容量結論。輸出每組權重的預計位置、實際位置與差異，資料不完整就保留 `estimate_only`。
 
@@ -225,7 +256,7 @@ for block in [first_block, last_block + 1):
 
 1. **入場。** 獨立啟用的 E4 實驗先選磁碟到普通 RAM、由 CPU 算的路徑。權重來源鍵含模型摘要、實體層、專家、量化與布局，快取槽另有代次。最小進度預留包含一個完整專家、對齊讀取空間、解碼與輸出和[其他必要傳輸](07-runtime.md)。不夠就拒絕。首輪不在磁碟上寫回唯讀權重。
 2. **分批。** 當層路由確認後按鍵合併多列，先處理常駐鍵，再把尚缺的鍵放進有限槽位。每個鍵一次完成其所有列。槽位不等大時以實際 bytes 規劃，分批不能重複提交同一列的同一 slot。保留原始 slot 給合併器。只有實際缺失集合才授權必要讀取。
-3. **提升與完成。** 對照[兩級工作佇列](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/ssd_stream_scheduler.hpp#L256-L294)與[取消測例](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/tests/core/ssd_stream_test.cpp#L117-L136)。已在途的預取改為必要讀取時保留同一 I/O 識別及目的地，加入等待者。新槽先重設三個投影的完成狀態。第一版實驗等 gate、up、down 全數到齊且區段合法才執行。短讀或錯誤阻止整步提交。最後讀者及 I/O 均完成後才能換出。
+3. **提升與完成。** 對照[兩級工作佇列](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/ssd_stream_scheduler.hpp#L256-L294)與[取消測例](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/tests/core/ssd_stream_test.cpp#L117-L136)。仍可加入的在途預取改為必要讀取時保留同一 I/O 識別及目的地，加入等待者。新槽先重設三個投影的完成狀態。第一版實驗等 gate、up、down 全數到齊且區段合法才執行。短讀或錯誤阻止整步提交。最後讀者及 I/O 均完成後才能換出。
 4. **驗收。** 依 D2、D5、W6 跑空快取、已命中、誤預取、同鍵兩位等待者取消其中一位、換模型後舊讀取晚到及只有一槽的情境。分開記錄要求鍵數、實體區間數、有效 bytes、對齊後請求量、非必要讀取量、各層等待及首個 decode 的命中。和相同專家固定在 CPU RAM 的方案比較，不能把 NVMe 壓力造成的 PLE 等待漏掉。
 
 **本機檔案反例。** 用[第 04 章兩列測例](04-experts.md)的 CPU 路由 2、5、5、9。若合併兩列，空快取只缺三位專家。由[逐張量表](../q8-placement.csv)可得每段投影 `stride = 1,114,112` bytes，起點為 `tensor.offset_bytes + expert_id × stride`。本機 120 個路由張量共 30,720 個投影區段，起點除以 4,096 的餘數都是 1,120。逐段獨立擴讀 273 個區塊，從緩衝位移 1,120 取回有效資料。讀取對齊區域不得越過檔尾，相鄰區段重疊時才合併實際讀取。邏輯權重成本保持不變。
@@ -275,10 +306,10 @@ for block in [first_block, last_block + 1):
 | 編號 | 驗收條件 | 預期 |
 | --- | --- | --- |
 | W1 | 完整兩片、停用 MTP、切點 20 和 21、CPU 25% | 912 個來源張量各歸類一次，所有區段不漏不重。每卡、主機、磁碟角色與 CSV 一致 |
-| W2 | 無 PLE、混合層、不同 top-k、重複造訪、缺必要表 | 一般層不占專家序號，共用權重不重算。無表時零查表成本，缺必要表或能力時拒絕 |
+| W2 | 無 PLE、混合層、不同 top-k、重複造訪、缺必要表 | 一般層不占專家序號，共用權重不重算，造訪狀態及頁表不混用。無表時零查表成本，缺必要表或能力時拒絕 |
 | W3 | 上述 36 列、跨塊、同塊多列、4 GiB 以上位移、第一個填充列 | 三組摘要一致，填充列在送出 I/O 前拒絕。短讀、錯檔和越界不能交付 |
-| W4 | 跨塊 prefill、逐步 decode、快取關閉、快取衝突與預取開關 | 所有列順序、PLE 向量、卷積狀態和 logits 與同量化 RAM 參考符合既定容差。取樣後未送回的 token 不多讀一次 |
+| W4 | 跨塊 prefill、逐步 decode、快取關閉、同組衝突、反序完成及預取互斥 | 所有列順序、PLE 向量、卷積狀態和 logits 與同量化 RAM 參考符合既定容差。取樣後未送回的 token 不多讀一次 |
 | W5 | 固定頁超支、硬碟不可直接讀、後端額外載入整表、RAM 不足 | 依硬限制拒絕或提供允許的候選，不能把整表載入報成 disk。釋放資源後計畫可重算 |
-| W6 | 在途取消、預取失效、延遲完成、讀取錯誤和重新載入不同權重 | 無讀者才取消共享讀取。排空後才重用，舊結果不覆寫新序列，跨模型不誤命中 |
+| W6 | 在途取消、預取失效、延遲完成、讀取錯誤和重新載入不同權重 | 無讀者才取消，取消中同鍵改用新代次。排空後才重用，舊結果不覆寫新序列，跨模型不誤命中 |
 
 依[研究協定 E2](../research.md)比較不同儲存模式。至少分列 `requested_rows, distinct_rows, row_cache_hits, merged_blocks, completed_read_bytes, h2d_bytes, wait_at_ple_ns, host_peak_bytes, device_peak_bytes`。另報驗證時間、prefill、單步 decode 的中位數與尾延遲。上面的同步抽查尚未驗收非同步、GPU 等價性、快取效能或整個模型的常駐量。

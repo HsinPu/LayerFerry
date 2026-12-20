@@ -14,13 +14,13 @@
 | --- | --- | --- |
 | `ExpertKey` | `layer_id, expert_id` | 40 × 256 個鍵。共享專家另列，不占選取名額 |
 | `ExpertLocation` | `key, storage, compute, replica_ids, weight_views, plan_id` | 記錄原始位置、實際運算裝置和三個矩陣的視圖。副本不得造成重複執行 |
-| `Route` | `ticket_id, layer_id, row, slot, expert_id, weight` | row 是本塊列號，絕對位置為 begin + row。slot 是原始 top-8 次序 |
+| `Route` | `ticket_id, visit_id, physical_layer_id, ticket_row, slot, expert_id, weight` | ticket_row 按[微批次與裁列映射](01-modules.md#f03-微批次與裁列映射)反查，位置為該票 begin 加 ticket_row。slot 是原始 top-k 次序 |
 | `DispatchBatch` | `destination, row_map, expert_offsets, assignments, input_lease, output_lease, result_kind` | 一個目的地可含多位專家。保留反向索引及輸出是否加權 |
-| `LayerCompletion` | `ticket_id, layer_id, plan_id, events, received_mask, first_error` | 每列 8 個路由位元與一個共享完成位元。CPU 工作、傳輸與 GPU 都完成才可合併 |
+| `LayerCompletion` | `ticket_id, visit_id, state_id, plan_id, events, received_mask, first_error` | 每列 8 個路由位元與一個共享完成位元。CPU 工作、傳輸與 GPU 都完成才可合併 |
 
-`ticket_id` 對應 `(request_id, sequence_id, epoch, step_id)`。同一層、同一列、同一 slot 只允許填入一次。計畫載入時要求 10,240 個鍵完整覆蓋、每鍵一個計算者、gate／up／down 同一計算者，且具備對應的量化算子。禁止只把部分權重搬到遠端後假設該處能直接計算。
+`ticket_id` 對應 `(RequestKey, sequence_id, epoch, step_id)`。同一造訪、同一原始列、同一 slot 只允許填入一次。計畫載入時要求 10,240 個鍵完整覆蓋、每鍵一個計算者、gate／up／down 同一計算者，且具備對應的量化算子。禁止只把部分權重搬到遠端後假設該處能直接計算。
 
-上述簡寫適用每個實體層只執行一次的 Qwen4，`visit_id = layer_id`。支援[重複使用實體層](06-model-placement.md)時，權重與位置按實體鍵查詢，派送、回執、合併遮罩及狀態版本再帶 `visit_id`。D1 與 D4 要把前一次造訪的遲到回執送進下一次，驗證不能代填新結果。首版未實作這種模型時在載入前拒絕。
+上述簡寫適用每個實體層只執行一次的 Qwen4，`visit_id = layer_id`。支援[重複造訪與狀態鍵](06-model-placement.md#f20-重複造訪與狀態鍵)時，權重與位置按實體鍵查詢，派送、回執、合併遮罩及狀態版本再帶 `visit_id` 與 `state_id`。D1 與 D4 要把前一次造訪的遲到回執送進下一次，驗證不能代填新結果。首版未實作這種模型時在載入前拒絕。
 
 | 策略 | 執行位置 | 值得驗證的成本 |
 | --- | --- | --- |
@@ -28,7 +28,7 @@
 | A 加 CPU | 未放進該段 GPU 的專家在 CPU，權重留 RAM | 每層輸入、結果、CPU 排隊及等候時間 |
 | B | 路由專家固定分給主卡、輔助卡或 CPU | 每層跨卡回傳和同步。主卡須先放得下所有固定成本 |
 
-P2 先做 A，P3 在同一切點下測 A 加 CPU。B 須另列實驗，不能把其他卡的剩餘空間直接加到 A 的容量。
+P2 先做 A，P3 在同一切點下測 A 加 CPU。B 使用獨立的[跨卡專家計畫](03-placement.md#f19-跨卡專家計畫)，須另列實驗，不能把其他卡的剩餘空間直接加到 A 的容量。
 
 ## 2. 載入前的靜態選擇
 
@@ -56,12 +56,26 @@ priority[e] = gain_ns[e] / device_bytes[e]
 | 顯存常駐，GPU 直接算 | GPU 算子、槽位、權重 bytes | A |
 | RAM 常駐，送入啟動值並回收結果 | CPU 工作項、向量來回 bytes、等待 | A 加 CPU |
 | RAM 權重先上傳再算 | GPU 算子、缺失權重上傳、暫存與重排 | 獨立實驗 |
-| GPU 透過映射存取主機固定頁 | GPU 算子、固定頁、實測遠端讀取流量或 unknown | 獨立實驗 |
+| GPU 透過映射存取主機固定頁 | GPU 算子、固定頁、實測遠端讀取流量，未觀測時填 `null` 並附原因 | 獨立實驗 |
 | 輔助卡持有專家 | 輔助 GPU 算子、輸入與回傳事件 | B |
 
-[未命中時分配 CPU 與 PCIe 工作](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/pcie_share_rule.hpp#L1-L6)及[獨立 q4lite 的遠端讀](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/q4lite/q4_tier.hpp#L1-L10)是不同機制。b11941 的 [MoE 快取](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-graph.cpp#L2413-L2448)也可能上傳缺失權重。P3 在兩段各固定命中至少一位 CPU 擁有者，逐層核對事件。若原始 Q8 單位有 3,342,336 bytes 的傳送，不能只把它記成 4,096 bytes 的一列 FP16 輸入。分列權重常駐率、路由執行占比和等待 CPU 的輸入列比例。
+[未命中時分配 CPU 與 PCIe 工作](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/pcie_share_rule.hpp#L1-L6)及[獨立 q4lite 的遠端讀](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/q4lite/q4_tier.hpp#L1-L10)是不同機制。b11941 的 [MoE 快取](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-graph.cpp#L2413-L2448)也可能上傳缺失權重。P3 的混合組另做固定路由測試，逐層核對事件。若原始 Q8 單位有 3,342,336 bytes 的傳送，不能只把它記成 4,096 bytes 的一列 FP16 輸入。分列權重常駐率、路由執行占比和等待 CPU 的輸入列比例。
 
 **熱度資料的有效期限。** [Strata 的熱度頁面](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/serve/expert_heat.py#L1-L7)可讀排序資料，不能由名次回推頻率。LayerFerry 固定 `模型摘要、層幾何、輸入組別、階段、實際分塊、算子建置、裝置拓撲、樣本數與單位`。原始次數、時間單價和最後排序分開保存。模型或幾何不符整份拒用，成本環境變更則保留相容次數但重測時間。未觀察鍵以穩定順序補齊且標未知。保留集分別比較均勻、熱門和按節省時間排序，記錄逐層最差等待，禁止把初始化均勻名次當作路由實測。
+
+### F06 專家容量與三裝置證據
+
+`cpu_experts` 是 CPU 路由專家的執行許可。`strategy=A` 搭配該許可時，依最終鍵表是否實際分配 CPU 專家區分 A 與 A 加 CPU。`gpu_expert_percent` 是每段按原始路由權重 bytes 指定的**精確目標**，不含共享分支、路由器、對齊和重排。P3 先用原始成本決定專家鍵，再以實際布局驗硬體可行性。切點、卡序、精度、輸入及 KV 相同。即使顯存仍有空間也不自動多放。未指定比例的容量搜尋才依剩餘空間填入。
+
+| 20+20 均勻配置 | 每層 GPU ID | 全模型 GPU／CPU 數 | 每段 CPU 數 | 應看到的工作 |
+| --- | --- | ---: | ---: | --- |
+| 100% 策略 A | [0,256) | 10,240／0 | 0 | 兩卡逐段執行，CPU 路由工作為 0 |
+| 75% A 加 CPU | [0,192) | 7,680／2,560 | 1,280 | 每段至少一個 CPU 專家命中，且兩卡執行本地算子 |
+| 50% A 加 CPU | [0,128) | 5,120／5,120 | 2,560 | 同上，另驗更大的主機權重與回傳壓力 |
+
+- **配置。** 用整數交叉相乘核對每段 `100 × 已選原始 bytes = 百分比 × 該段原始總 bytes`。先用穩定排序及完整單位建表，再驗每段總量。明確鍵清單與比例同時存在時須相符。75% 組若只能每次移整層，在 20 層段可放 15 層，但不能宣稱每層均有 192 位。21 層段若只能放整層就無法精確達到 75%。不取整、不在另一段補足。明確要求均勻逐專家且無此粒度時報 `CAPABILITY`，容量不足報 `EXPERT_CAPACITY`，啟發式未找到解須另列搜尋範圍。
+- **證明。** D6 對每段代表層分別送一列 `[0,1,2,3,4,5,6,192]`。均勻 75% 和 50% 預期每列 7 筆本卡加 1 筆 CPU，100% 是 8 筆本卡。另以 128、191 取代 192 驗證邊界。非連續清單改從實際所有權表挑鍵。記錄工作 ID、執行核心、輸入列、回傳和合併事件。CPU 讀檔、中轉、取樣或上傳權重不算 CPU 專家。
+- **量測。** 固定路由測試只驗派送。V5 另以未改動的保留集量自然路由，某段沒有 CPU 命中就報 0，不能偽造負載。人為壓低顯存的配置壓力另跑，不能同時改變精度、專家清單及 KV 再歸因。
 
 ## 3. 路由與合併的數值契約
 
@@ -70,8 +84,10 @@ priority[e] = gain_ns[e] / device_bytes[e]
 ```text
 logits = router(x)
 p = softmax_fp32(logits − max(logits))
-ids = first 8 by descending p, then ascending expert_id
-w[s] = model_scale × p[ids[s]] / sum(p[ids[0..7]])
+top_k = 8
+ids = first top_k by descending p, then ascending expert_id
+denom = sum(p[ids[s]] for s in [0, top_k))
+w[s] = model_scale × p[ids[s]] / denom           for s in [0, top_k)
 F(e,x) = down_e(SiLU(gate_e(x)) ⊙ up_e(x))
 routed = sum in slot order of w[s] × F(ids[s],x)
 result = routed + sigmoid(shared_gate(x)) × F(shared,x)
@@ -81,17 +97,25 @@ result = routed + sigmoid(shared_gate(x)) × F(shared,x)
 - 同分取較小 ID 是 LayerFerry 的可重現參考規則。測後端時另記第 8、9 名分差與選取集合，不能假定不同 kernel 的同分排序一致。輸出有非有限值時報 `NUMERIC` 並標出第一個錯誤層和列。
 - 嚴格路徑回傳 `raw_per_slot`，擁有者按 slot 0–7 順序用 FP32 加權再加共享結果。優化路徑可回傳 `weighted_per_row` 和涵蓋的位元遮罩，遠端先按 slot 加權，擁有者只加各裝置部分和。禁止依目的地重新正規化。每個批次明示種類，不可把部分和再乘一次權重。優化路徑須另通過誤差驗收。
 
+### F02 路由分母與同分規則
+
+D2 從 256 個有限 router logits 開始，令 ID 0 到 8 共九位為 0、其餘為 −1，倍率 1。首八名必為 0–7，正規化後每位 1/8，權重和為 1。令分量為 `expert_id+1`，共享貢獻為 1，合計應為 5.5。分母僅用七項卻累加八項會得到 `43/7`，錯選 1–8 則為 6.5。再以倍率 2 重跑，路由和應為 9、共享仍為 1，總和 10。
+
+D4 先排除非有限值、重複 ID、分母異常，再比對原始 slot、ID 與權重和。記錄第八、九名機率與分差。若後端同分時選擇不同集合，保留作差異分析，該次離散比對失敗。[真實 Q8 對照](08-verification.md#f08-真實權重的算子參考)的連續值容差不豁免選錯專家。
+
 ## 4. 每層派送演算法
 
 ```text
-check ticket, plan, layer, row bounds and cancellation
+check ticket, plan, visit, input_map, source_map and cancellation
 compute routes on layer_owner
-for each (row, slot) in original order:
-    d = placement[layer, expert_id].compute
+for each (compact_row, slot) in original order:
+    row = input_map[source_map[compact_row]]
+    expert_id = routes[compact_row, slot].expert_id
+    d = placement[physical_layer_id, expert_id].compute
     count[d, expert_id] += 1
-    remember row once per destination
+    remember (ticket_id, visit_id, row) once per destination
 exclusive_scan counts within each destination
-stable_scatter assignments with inverse (row, slot) and compact input index
+stable_scatter assignments with inverse (ticket_id, visit_id, row, slot) and compact input index
 reserve all buffer and queue credits or split by rows
 launch local experts, shared branch and destination transfers
 await every required CPU task, copy and device event
@@ -106,8 +130,8 @@ merge on layer_owner and signal completion
 1. **保留資源**。依裝置 ID 與池 ID 固定順序一次取得所有額度。有一項不足就全數歸還，從最早列開始縮小子批次或排隊。只剩一列仍超過池上限時報 `BUDGET`。等待端不得占住工作者需要的佇列或鎖。子批次共用原 ticket，在整層完成前不得發布部分狀態。
 2. **本地運算**。prefill 將同一專家的多列交給分組矩陣乘法，decode 優先採用已校準的小批次或矩陣向量運算。共享分支與路由分支共用唯讀輸入，沒有命中的目的地不派空工作。相同來源列到同一目的地只傳一次。
 3. **CPU 路徑**。擁有者打包後，等裝置至主機的拷貝完成才喚醒工作池。每組由一個工作項負責，若內部分片則各自寫不重疊的輸出並等待全部分片。禁止同時開外層工作池和無限制的內層 BLAS 執行緒。完成後將結果傳回擁有者才可歸還固定頁。
-4. **跨卡路徑**。對本機兩個方向均無 peer access 的快照，輸入與輸出各走「來源 GPU → 主機固定頁 → 目的 GPU」。每段有獨立完成事件和 bytes。若另一次探測可直傳，重新校準後另列結果。跨卡專家傳輸與跨層殘差分開統計。
-5. **完成與取消**。事件回來時核對 ticket、層、計畫和位元遮罩。重複、遺漏或異常結果禁止提交。取消、逾時或任一分支失敗時停止新派送，記下首因，排空已提交的工作再[中止步驟](05-context.md)。舊 epoch 的事件只能釋放自己持有的租約。無法排空的工作者與記憶體隔離，不交下一個請求。
+4. **跨卡路徑**。對本機兩個方向均無 peer access 的快照，輸入與輸出各走「來源 GPU → 主機固定頁 → 目的 GPU」。每段有獨立完成事件和 bytes。重測後依[非對稱傳輸路徑](07-runtime.md#f12-非對稱傳輸路徑)逐方向選路，另列結果。跨卡專家傳輸與跨層殘差分開統計。
+5. **完成與取消**。事件回來時核對 ticket、層、計畫和位元遮罩。重複、遺漏或異常結果禁止提交。取消、逾時或任一分支失敗時停止受影響 ticket 的新派送，合批依[合批的故障範圍](07-runtime.md#f18-合批的故障範圍)判定，記下首因，排空已提交的工作再[中止步驟](05-context.md)。舊 epoch 的事件只能釋放自己持有的租約。無法排空的工作者與記憶體隔離，不交下一個請求。
 
 ### CPU 拓撲與時間校準
 
@@ -149,8 +173,8 @@ CPU 的三組列數為 1、2、1，GPU 處理 12/16 筆，兩列都要等 CPU。
 | D1 | 建表後刪一鍵、加一重複鍵、缺少 down 視圖 | 在載入前拒絕並定位鍵，正常表每鍵僅一個計算者 |
 | D2 | 兩列測例、交換完成順序、打散成單列 | 嚴格模式逐項相同，優化模式通過固定容差。遮罩無重複、傳輸量符合上表 |
 | D3 | 全本地、全 CPU、同專家跨列、CPU 與輔助卡同時參與 | 對 Qwen4 每層實際 FFN 輸入 N 列恰有 8N 路由與 N 個共享結果，末層裁列依[輸出映射](01-modules.md)核對。空目的地無傳輸，B 兩方向可追溯 |
-| D4 | 路由同分、越界、重複 ID、NaN、遲到及重複事件 | 同分符合參考規則或列出後端差異。非法結果不得提交，舊事件不污染新請求 |
+| D4 | 路由同分、越界、重複 ID、NaN、遲到及重複事件 | 同分必須符合參考規則，差異留證且不通過。非法結果不得提交，舊事件不污染新請求 |
 | D5 | 固定頁不足、CPU 工作失敗、傳輸中取消、緩衝重用 | 有界拆批或返回錯誤，不死鎖，不讀寫已釋放緩衝，不重送已完成的工作 |
-| D6 | E4 以相同輸入比較 100%、75%、50% | 分階段列出逐裝置工作數、實際路由占比、等待 CPU 的列與層占比、傳輸 bytes、時間及峰值。P3 須有兩卡與 CPU 的實際算子證據 |
+| D6 | E4 以相同輸入比較 100%、75%、50% | 分階段列出逐裝置工作數、實際路由占比、等待 CPU 的列與層占比、傳輸 bytes、時間及峰值。100% 要求 CPU 路由為零，P3 混合組以固定測例證明兩卡與 CPU 實際計算 |
 
 驗收保留每層首個差異的列、slot、權重、計算者及最大絕對與相對誤差。小模型 FP32 採 `abs(actual−ref) ≤ 1e−5 + 1e−5×abs(ref)`。量化路徑依[總體驗收](../architecture.md)在獨立校準集固定容差。缺少內部量測時標記未驗證，不把派送意圖當作實際計算。

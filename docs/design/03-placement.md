@@ -11,9 +11,9 @@
 | `ModelSpec` | 每個實體張量區段與邏輯視圖、層型、可拆的最小單位、輸入頭、輸出頭、PLE 及選用草稿 |
 | `HardwareSnapshot` | 裝置穩定 ID、CUDA 剩餘量、DXGI 預算與用量、主機可用 RAM、提交額度、固定頁限制、雙向傳輸能力、來源磁碟、讀取對齊及校準資料 |
 | `BackendCaps` | 支援的切點粒度、算子與運算型別、是否複製權重、預分配方式、各池對齊、狀態 bytes、各階段暫存上限 |
-| `RunSpec` | 允許的卡序、切點、位置上限 T、槽數 S、分塊長度 C、KV 政策、CPU 專家許可、查表模式及快取上限、每卡與主機保留量、工作負載目標 |
+| `RunSpec` | 允許的卡序、切點、位置上限 T、槽數 S、分塊長度 C、KV 編碼、頁大小與常駐政策、策略、各段專家比例或鍵清單、CPU 專家許可、查表模式及快取上限、每卡與主機保留量、工作負載目標 |
 
-每個候選輸出 `PlanReport`，包含 `candidate_id, status, constraints, pools, allocations, failures, score, evidence`。狀態為 `rejected`（至少一項硬限制失敗）、`estimate_only`（仍缺必要資訊）或 `feasible`（所有所需成本有上界且通過）。只有 feasible 可產生待複查的 `PlacementPlan`。缺校準時間可以依容量排序，缺必要記憶體成本則不能把未知值當成 0。
+每個候選輸出 `PlanReport`，包含 `candidate_id, status, constraints, pools, allocations, failures, score, evidence`。狀態為 `rejected`（至少一項硬限制失敗）、`estimate_only`（仍缺必要資訊）或 `feasible`（所有所需成本有上界且通過）。只有容量可行且模型已完成[完整驗證](02-gguf.md#f07-模型身分與試算升級)才產生待複查的 `PlacementPlan`。目錄試算只給暫時候選，即使費用齊全也不能授權載入。正式執行另驗整組能力。缺校準時間可以依容量排序，缺必要記憶體成本則不能把未知值當成 0。
 
 每筆配置含 `allocation_id, source, owner, pool, offset, size_bytes, alignment, lifetime, alias_of`。裝置代碼須可對應到實際 GPU，CPU 配置附 NUMA 節點或 unknown。所有 bytes 計算使用整數，含負餘額的比較不得無號下溢。顯示才除以 2³⁰。
 
@@ -34,7 +34,7 @@ pin_budget = pinned_cap − pinned_live
 - RAM 實體工作集、系統提交額度及固定頁用量是三個限制。同一筆固定頁分配記入各適用限制，但在 RAM 合計只加一次。若指定 NUMA 節點另檢查節點餘量及實際落點。檔案映射分開列出虛擬範圍、預估工作集與私有提交量。
 - Qwen4 PLE 預設留在硬碟，RAM 按列快取、I/O、描述及上傳緩衝計費，投影與歷史跟隨消費卡。僅預載整表時將 21,760,487,424 bytes 全部計入主機工作集。映射時另驗工作集上界，無法證明時以整表保守估算或標示資訊不足。若後端另保存全部專家或把來源轉成新格式，按實體副本計費，不可假設啟用 mmap 即無 RAM 成本。
 - 磁碟分開列來源檔長度、額外空間及讀取要求。既存檔案不再從可用空間扣一次。若需另產生打包檔，先驗 `disk_free − disk_reserve ≥ peak_new_files`，包含暫存及新舊版本共存。共用案例直接使用原兩片，新增權重檔需求為 0。
-- 只有 [雙向 peer 能力與實測](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__PEER__ACCESS.html)允許時才用對應的直接傳輸路徑。其餘走主機中轉。PCIe 代數和連線寬度不能代替傳輸時間。
+- [雙向 peer 能力與實測](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__PEER__ACCESS.html)要逐方向探測。選路依[非對稱傳輸路徑](07-runtime.md#f12-非對稱傳輸路徑)，正向通過不代表反向可用。要求對稱的算子須兩向都通過才啟用直傳。PCIe 代數與連線寬度不能代替傳輸時間。
 
 ### 以卡序和實際角色比對
 
@@ -82,6 +82,15 @@ static_host_kv = 10 × 1056 × (T − R)
 
 這個例子只能標為 `estimate_only`。還須計入對齊、頁表、寫入副本、工作區、檔案轉換、輸出與傳輸等實際成本。假設交接四路 FP16 殘差，每塊 `512×4×2048×2 = 8,388,608` bytes，兩個主機中轉緩衝合計 16,777,216 bytes。另算裝置端尚未計入的緩衝，不把兩段傳輸流量再加成常駐容量。
 
+**B3 與 C4 的私有版本峰值。** 假設原頁仍由舊版持有，各池已預留全額，只有真正空閒的槽可扣。每次改寫的頁數為 `ceil(end/P) − floor(begin/P)`。分別減去 KV 池及索引池的可用空頁，負值歸零，得到每層增量 `dk, di`。若尾頁另被快照持有也不能從增量扣掉。GDN、PLE 與索引尾狀態各需一份私有副本。每卡新增 `5×(dk×270336 + di×32768 + 2052) + 15×2195456`，首卡再加 294,912 bytes。
+
+| 單槽情境 | 私有寫入區間 | 每層 dk／di | A 額外 bytes | B 額外 bytes |
+| --- | --- | --- | ---: | ---: |
+| P2 第二次 decode，17 頁均被占用 | [4097,4098) | 1／1 | 34,752,532 | 34,457,620 |
+| 1M、32K 常駐，刻意從半頁起算 | [1047936,1048448) | 3／1 | 37,455,892 | 37,160,980 |
+
+第二例要寫三頁。舊狀態已占 128 個 GPU KV 槽及 4,094 個索引槽，索引池還有兩個空槽。寫回另需為每個 QSA 層保留兩個主機目的頁，若已包含在主機保留池，不能重複加總。若沿用[整層 KV 暫存的壓力條件](05-context.md)，100% 專家在 GPU 時兩卡餘額再扣私有版本，只剩 28,231,384 與 71,747,288 bytes。未含對齊、頁表及其他工作區。測剛好足夠與差 1 byte，後者在 begin 前拒絕，舊版本仍可讀。
+
 ### 把精度、算子及輸出實體化
 
 對照[Strata 的量化派送](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/quant/dispatch.cpp#L15-L35)及[階段預留](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/program/stage_reserve.hpp#L1-L11)。`Backend.layout` 每個算子至少回傳 `op, device, phase, shape_range, file_type, resident_type, activation_type, accumulation_type, kernel, alignment, scratch_upper_bytes, conversion_peak_bytes, capture_bytes`。CPU 帶所需指令集，GPU 帶計算架構。未支援的組合拒絕。實體成本缺上界時只試算。精度變動、額外 CPU 回退或新增副本都要重建計畫再比數值。
@@ -108,35 +117,71 @@ static_host_kv = 10 × 1056 × (T − R)
 
 `all_gpu_candidate_cuts` 只列兩卡餘額均非負的切點，空欄表示沒有。`best_cut_by_min_spare` 最大化較小的逐卡餘額，同分取最小切點，即使所有候選都超額也列出最接近者。`cut20_*` 和 `cut21_*` 直接列出兩卡餘額，`host_kv_bytes` 只含外移舊頁。負值是缺口。B2 保留舊簡化公式，B3 再以這份表檢查分頁和精度的影響。正餘額不能當作載入成功。
 
+### F14 長文同長度對照
+
+E5 先在 32K、128K、256K 依序固定同一專家表，建立同編碼完整 KV 和 `old_pages` 的比對基準。T ≤ R 時兩種候選去重，以 C3 的 32,769 位置例另驗第一頁移出。到 512K 和 1M，全 GPU 專家搭配完整 KV 在原編碼 39 個切點均超額。先用 P3 已驗的均勻混合組另建同長度對照，不能把更換專家和外移 KV 的結果混在同一個變因。
+
+以下從[布局表](../q8-layout-sensitivity.csv)的 `original`、20+20 出發，每卡可用 20 GiB、單槽、C=512。每卡轉出 `5120×(100−比例)/100` 位，每位加回 3,342,336 bytes。主機另算兩卡轉出總量。假設沒有多餘權重副本，所有數字為 bytes，仍是 `estimate_only`。
+
+| T | GPU 專家 | GPU KV | A 餘額 | B 餘額 | 主機專家 | 主機舊 KV |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| 512K | 100% | 全部 | −1,086,697,748 | −1,043,476,756 | 0 | 0 |
+| 512K | 75% | 全部 | 3,191,492,332 | 3,234,713,324 | 8,556,380,160 | 0 |
+| 512K | 50% | 全部 | 7,469,682,412 | 7,512,903,404 | 17,112,760,320 | 0 |
+| 512K | 100% | 32K | 1,508,527,852 | 1,551,748,844 | 0 | 5,190,451,200 |
+| 512K | 75% | 32K | 5,786,717,932 | 5,829,938,924 | 8,556,380,160 | 5,190,451,200 |
+| 512K | 50% | 32K | 10,064,908,012 | 10,108,129,004 | 17,112,760,320 | 5,190,451,200 |
+| 1M | 100% | 全部 | −4,190,482,708 | −4,147,261,716 | 0 | 0 |
+| 1M | 75% | 全部 | 87,707,372 | 130,928,364 | 8,556,380,160 | 0 |
+| 1M | 50% | 全部 | 4,365,897,452 | 4,409,118,444 | 17,112,760,320 | 0 |
+| 1M | 100% | 32K | 1,172,983,532 | 1,216,204,524 | 0 | 10,726,932,480 |
+| 1M | 75% | 32K | 5,451,173,612 | 5,494,394,604 | 8,556,380,160 | 10,726,932,480 |
+| 1M | 50% | 32K | 9,729,363,692 | 9,772,584,684 | 17,112,760,320 | 10,726,932,480 |
+
+1M 完整 KV 的 75% 組只剩約 84／125 MiB，先驗 **50% 組**。兩路都固定每層 ID 0–127 在本卡，其他在 CPU。32K 常駐組光專家和舊 KV 就需要 27,839,692,800 bytes 主機資料。先補私有版本、傳輸、CPU 工作池、固定頁與查表後重驗兩路峰值，再按[長文驗收](08-verification.md)比對。若只有一條能完成，保留容量紀錄，缺參考不得標示可用。
+
 ## 4. 搜尋與放置演算法
 
 首先區分硬限制與可調整項。裝置白名單、模型、量化、上下文上限、槽數、保留量、強制切點及禁止外移等都不可自動放寬。單卡為一段，雙卡的 K 代表第二張卡接手的第一層。只在明確允許時才枚舉反向卡序、其他 KV 常駐量及 CPU 參與。P2 固定切點比較與自動搜尋分開報告。
 
 ```text
-for order, cut, kv_policy, chunk, weights in allowed_candidates(run, caps):
-    parts = contiguous_ranges(order, cut)
-    candidate = assemble(parts, kv_policy, chunk, weights, run, caps)
-    layout = backend.layout(model, candidate)
-    reject incompatible geometry, transport, precision or layout
-    reserve fixed weights, external table caches, state, scratch and bounded transfers
-    for each part:
-        capacity = minimum remaining device bytes while experts are live
-        place complete expert units within capacity and policy
-        assign permitted overflow to CPU, otherwise reject
-    update candidate with expert placements and query layout again
-    rebuild actual lifetimes including host copies and all staging
-    verify coverage, unique execution owners and every pool peak
-    record rejection, incomplete evidence or feasible plan
+for strategy, devices, kv_policy, chunk, weights in allowed_candidates(run, caps):
+    topology = layer_partitions(devices, allowed_cuts) if strategy != B else backbone_and_helpers(devices)
+    for layout_choice in topology:
+        candidate = assemble(layout_choice, kv_policy, chunk, weights, run, caps)
+        layout = backend.layout(model, candidate)
+        reject incompatible geometry, transport, precision or layout
+        reserve fixed weights, external table caches, state, scratch and bounded transfers
+        if strategy == B:
+            assign whole experts to primary, helpers or authorized CPU
+        else:
+            for each part:
+                capacity = minimum remaining device bytes while experts are live
+                enforce exact owner list or per-part budget if requested
+                otherwise fill complete units within capacity and policy
+                assign permitted remainder to CPU, otherwise reject
+        update candidate with expert placements and query layout again
+        rebuild actual lifetimes including host copies and all staging
+        verify coverage, unique execution owners and every pool peak
+        record rejection, incomplete evidence or feasible plan
 choose by score among feasible plans only
 ```
 
 配置專家前先預留與路由無關的成本，以及所允許策略的最壞暫存上界。若第二次成本查詢發現專家打包或派送需要更多空間，先改用可證明的上界重算一次，仍不符合就拒絕該候選。無法取得上界則標記 `estimate_only`。不得在未驗算的大小與數量之間無限反覆調整。
 
-1. **列舉**。40 層雙卡對每個卡序有 39 個切點。首卡持 embedding，末卡持輸出頭。狀態與層同卡，主機外移例外。明確固定 C 時只測該值，調校時可比較 256、512、1024、2048、4096。小於 C 的輸入照實際長度執行。完整 KV 與 32K 常駐在 T ≤ 32768 時去重。
-2. **分配專家**。採實際布局的最小可搬單位。若三矩陣可以個別擷取但必須一起計算，將三段對齊後的實體用量合計為一個單位。等大時每卡最多 `min(該段專家數, floor(剩餘 bytes / 單位 bytes))` 位。以 1 GiB、無填充的本機 Q8 為例可放 321 位，餘 851,968 bytes。整層配置後端須改用每層實體用量，不能套用逐專家數量。
-3. **選擇內容**。採[專家排序規則](04-experts.md)。若單位不等大，按預估節省時間除以實體成本排序，依穩定順序放入能容納的單位。這是啟發式，失敗只表示此配置未找到解。若 CPU 或 RAM 也有硬上限，另測按釋放主機 bytes 優先的順序，不能直接宣稱硬體無解。
+1. **列舉**。A 與 A 加 CPU 的 40 層雙卡對每個卡序有 39 個切點。首卡持 embedding，末卡持輸出頭。狀態與層同卡，主機外移例外。明確固定 C 時只測該值，調校時可比較 256、512、1024、2048、4096。小於 C 的輸入照實際長度執行。完整 KV 與 32K 常駐在 T ≤ 32768 時去重。
+2. **分配專家**。先套用[逐段原始專家容量與鍵清單](04-experts.md#f06-專家容量與三裝置證據)，再驗實體成本。若指定比例與清單衝突或禁止 CPU 卻要求少於 100%，在搜尋前拒絕。未指定目標時採實際布局的最小可搬單位。若三矩陣可以個別擷取但必須一起計算，將三段對齊後的實體用量合計為一個單位。等大時每卡最多 `min(該段專家數, floor(剩餘 bytes / 單位 bytes))` 位。以 1 GiB、無填充的本機 Q8 為例可放 321 位，餘 851,968 bytes。整層配置後端須改用每層實體用量，不能套用逐專家數量。
+3. **選擇內容**。採[專家排序規則](04-experts.md)。有硬目標時只在符合目標的候選間比較。若單位不等大，按預估節省時間除以實體成本排序，依穩定順序放入能容納的單位。這是啟發式，失敗只表示此配置未找到解。若 CPU 或 RAM 也有硬上限，另測按釋放主機 bytes 優先的順序，不能直接宣稱硬體無解。
 4. **複核**。建立精確的逐池帳，將 CPU 工作池、重排與傳輸成本加回。若暫存隨路由分布改變，需採可證明上界或固定批次拆分。不能拿校準集的平均命中率當記憶體保證。容量不足需附 `pool, phase, required, available, deficit`。若全部方案被拒，回報最接近的候選與每一個超支池。
 5. **限制搜尋量**。線性累加非路由權重與各層種類的前綴和，常數時間取得切點兩側總量。以固定成本先排除不可行候選。Q8 的 10,240 位專家可預先排序，依層區間篩選。無須遍歷所有專家子集合。第一輪不自動搜尋任意多卡拓撲。
+
+### F19 跨卡專家計畫
+
+策略 B 必須明確啟用。它使用 `strategy=B, primary_uuid, helper_uuids[], cpu_experts, owner_map, link_profiles, per_layer_buffers, reduction_mode`，不傳 `cut` 或分段比例。首輪只驗一主一輔。主卡持有 embedding、全部主幹層、PLE 消費端、每層狀態、共享分支、最終合併區與輸出頭。輔助卡的主幹區間為空，僅分配專家、工作區及兩向傳輸區。主卡不得也出現在輔助清單。
+
+1. 先檢查主卡固定成本與整個主幹的最小可執行工作區，再逐輔助卡與 CPU 保留最小進度傳輸。任何必要路徑不可達、單列無法完成或主卡容量不足就淘汰。輔助卡空間無法抵銷主卡不足。
+2. `owner_map[(physical_layer_id, expert_id)]` 唯一指向主卡、某張輔助卡或有許可的 CPU。按[第 04 章](04-experts.md)最慢分支增量分配。缺時間資料只給容量候選。用實際映射重查每層去重輸入、嚴格回傳或部分和、雙向鏈路、聚合緩衝及存活期，與 A 分開評分。
+3. B5、D3、V5 以一列 8 個 slot 分給主卡 4、輔助卡 2、CPU 2。兩個遠端各傳一次 4,096 bytes FP16 輸入，各回 16,384 bytes 嚴格 FP32 結果，或各回 8,192 bytes 部分和。主機中轉時再按每段實際流量記錄。驗證 8 位路由和 1 位共享遮罩、主卡唯一合併、輔助卡沒有 KV 或輸出頭，任一回程失敗都不得發布。
 
 ### 先證明每段都能啟動
 
@@ -146,23 +191,24 @@ choose by score among feasible plans only
 
 ### 選擇順序
 
-僅在相同工作負載、輸出長度、精度和功能下比較。沒有完整計時資料時，先選較少需移出裝置的權重與 KV 總 bytes，再最大化最小顯存餘額，最後按裝置 ID、K、策略名稱及 C 固定排序。此時報告 `score_basis=capacity`，不可標示最快。
+僅在相同工作負載、輸出長度、精度和功能下比較。沒有完整計時資料時，先選較少需移出裝置的權重與 KV 總 bytes，再最大化最小顯存餘額，最後按裝置 ID、切點（無切點排在有切點之後）、策略名稱及 C 固定排序。此時報告 `score_basis=capacity`，不可標示最快。
 
 完整校準後以單序列的關鍵路徑為準。批次內可並行的 CPU、GPU 工作取實測完成時間，交接、前後依賴和合併需計入。首版不假設兩個相依的卡段能同時完成同一 token。
 
 ```text
-interaction_ns = first_token_ns + max(0, output_tokens − 1) × mean_decode_interval_ns
+interaction_ns = first_token_ns                          if output_tokens == 1
+interaction_ns = first_token_ns + (output_tokens − 1) × mean_decode_interval_ns  if output_tokens > 1
 score_ns = sum(workload_weight[i] × interaction_ns[i])
 ```
 
-工作負載權重為非負、總和為 1，預設繁中問答、程式碼、長文件各三分之一。若有延遲上限先篩選，再依 score_ns 由小到大，同分時沿用容量規則。不能混用部分候選的實測與其他候選的缺值。速度結論另依[研究協定](../research.md)做交錯測量，模型推估只能決定先測哪一組。
+這是引擎端估時，首 token 為引擎開始處理到首個取樣，間隔由相同時鐘的取樣時間計算。未取樣或必要時間缺失時改依容量排序，不能把 null 乘零。正式採用依[配對比較與採用門檻](08-verification.md#f13-配對比較與採用門檻)。工作負載權重為非負、總和為 1，預設繁中問答、程式碼、長文件各三分之一。若有延遲上限先篩選，再依 score_ns 由小到大，同分時沿用容量規則。不能混用部分候選的實測與其他候選的缺值。速度結論另依[研究協定](../research.md)做交錯測量，模型推估只能決定先測哪一組。
 
 ## 5. 載入、降級與失敗恢復
 
 1. 重取預算，檢查裝置 ID、驅動、後端、模型、布局與計畫一致。對每個池只扣尚未分配的項目，禁止把已反映於 `cuda_free` 的成本再扣一次。
 2. 依賴順序先配置必要狀態、傳輸和工作區，再分塊載入權重。每次取得資源即登記逆向清理動作，保留前一階段的存活量。需要額外載入暫存時與目標區同時列帳。
 3. 實際配置必須符合固定限制，記錄每卡層區間、專家位置、峰值和偏差。managed 若只能提供層比例就標記實際分工未知。不得把期望配置複製成實際結果。
-4. 發生資源競爭或 OOM 時先停派、排空、清理，再重新取樣。自動模式可重新規劃一次，須排除已失敗組合，所有硬限制保持不變。固定模式直接回報失敗。不可無限重試、偷偷減少 T 或改成更低精度。
+4. 載入期間發生資源競爭或 OOM 時先停派、排空、清理，再重新取樣。確認全部回收後自動模式可重新規劃一次，須排除已失敗組合，所有硬限制保持不變。固定模式直接回報失敗。不可無限重試、偷偷減少 T 或改成更低精度。
 5. 執行中若工作區超出已承諾上界，終止該步並註記成本資料失效。只在請求邊界更換計畫，舊快照須驗證相容或以 token 重放。
 
 ## 6. 規劃器驗收
@@ -171,7 +217,7 @@ score_ns = sum(workload_weight[i] × interaction_ns[i])
 | --- | --- | --- |
 | B1 | [逐層帳](../q8-layers.csv)與全部 390 個靜態案例 | 兩卡 bytes、主機外移量和較小餘額逐列完全相同。每種配置的最佳最小餘額均在 K=20 |
 | B2 | 每卡 22 GiB 保留 2 GiB，只套簡化公式 | 128K 完整 KV 通過 K=19、20、21。256K 只通過 20。512K、1M 均無切點。1M 外移至僅剩 32K 常駐又有 19、20、21 |
-| B3 | P2 案例、缺工作區上界、轉換增加一份副本 | 重現已知小計，未取得上界只能試算。補成本後重新驗證，不能沿用靜態結論 |
+| B3 | P2 案例、缺工作區上界、轉換增加一份副本 | 核對 17 頁尾寫入、1M 私有區、精度差額與已知小計，未取得上界只能試算。補成本後重新驗證，不能沿用靜態結論 |
 | B4 | GPU A 差 1 byte、GPU B 尚有剩餘，另測 RAM 足但固定頁不足 | 分別拒絕超支的池，不能用其他池餘額抵銷 |
-| B5 | 同快照重跑、交換卡序、只允許整層、無 peer access | 同輸入同計畫。交換後頭尾和狀態跟著擁有者，整層不拆，主機中轉如實列帳 |
+| B5 | 同快照重跑、交換卡序、只允許整層、單向故障、策略 B 輔助卡 | 同輸入同計畫。交換後頭尾和狀態跟著擁有者，整層不拆，逐方向對帳，輔助卡不計主幹 |
 | B6 | 載入途中預算縮減、第二張卡失敗 | 排空後所有池回到基線或記錄無法回收的後端成本。固定模式不重試，自動模式至多一次 |
