@@ -2,7 +2,7 @@
 
 [架構總覽](../architecture.md) · [模型載入](02-gguf.md) · [記憶體配置](03-placement.md) · [專家調度](04-experts.md) · [長上下文](05-context.md)
 
-這六份文件定義建議實作契約。目錄、型別、操作和測試名稱均為設計，儲存庫尚無可執行引擎。第一條完整路徑是 Windows x64、文字、單序列、貪婪解碼。P0 用原始 GGUF 兩片評估 llama.cpp，P1 建立獨立參考，P2 才驗收雙卡執行。各類權重的來源及計算者見[模型分配](06-model-placement.md)。
+這八份文件定義建議實作契約。目錄、型別、操作和測試名稱均為設計，儲存庫尚無可執行引擎。第一條完整路徑是 Windows x64、文字、單序列、貪婪解碼。P0 用原始 GGUF 兩片評估 llama.cpp，P1 建立獨立參考，P2 才驗收雙卡執行。各類權重的來源及計算者見[模型分配](06-model-placement.md)。
 
 ## 1. 目錄與依賴方向
 
@@ -104,9 +104,19 @@ Engine.close()                                → DrainReport
 | --- | --- | --- |
 | `inspect` | 解析、建索引、用快照試算。可標記尚未完整驗證的檔案 | 成功解析不代表後端能載入 |
 | `managed` | llama.cpp 控制計算圖、KV 和路由。LayerFerry 管理請求與邏輯提交，讀取可取得的實際結果 | 比例參數不能證明精確切點。未觀測的專家或峰值不能列入驗收通過 |
-| `controlled` | 後端接受指定層區間、專家擁有者、狀態頁與事件。由 LayerFerry 驅動派送及分頁 | 未通過所需能力檢查時不得靜默退回 managed |
+| `controlled` | 後端接受啟用功能所需的放置及事件契約，LayerFerry 按階段控制切層、查表、專家或分頁 | 未通過所需能力檢查時不得靜默退回 managed |
 
-能力按項目回報 `supported / unsupported / unknown`，至少包括 `explicit_splits, logits, exact_layers, expert_dispatch, external_pages, state_restore, device_events`。有原始碼、符號或參數只算候選，需記錄對應驗證才可改為 supported。P0 的相容性探測先以獨立測試工具對固定後端做載入與小輸入檢查，保存版本、輸入與結果。正式執行只能使用已確認的必要能力。P2 驗收要求可證明層區間與傳輸，P3 要求實際 CPU 與 GPU 工作證據，P4 需有跨卡還原測試。
+能力按項目回報 `supported / unsupported / unknown`，至少包括 `explicit_splits, logits, output_row_mapping, exact_layers, external_ple_rows, expert_dispatch, external_pages, state_restore, device_events`。有原始碼、符號或參數只算候選，需記錄對應驗證才可改為 supported。P0 的相容性探測先以獨立測試工具對固定後端做載入與小輸入檢查，保存版本、輸入與結果。正式執行只能使用已確認的必要能力。P2 驗收要求可證明層區間與傳輸，P3 要求實際 CPU 與 GPU 工作證據，P4 需有跨卡還原測試。
+
+### 控制範圍和對帳
+
+每次啟動建立 [RunManifest](07-runtime.md)，先凍結硬限制，再套用能力。`controlled` 按當次啟用的功能判定。P2 固定 A 除原始分片與 logits，還需要 `exact_layers, output_row_mapping, device_events`。本機 Qwen4 磁碟查表另要求 `external_ple_rows`，無 PLE 的模型省略此項。P3 使用 CPU 專家才加 `expert_dispatch`，P4 使用主機 KV 和跨卡快照才分別要求 `external_pages` 和 `state_restore`。P0 的探測結果可為 unknown，正式模式缺任何必要項均拒絕。`managed` 不能以另一個建置的成功紀錄取得能力。
+
+- `Backend.translate(plan) → BackendRequest` 產生裝置順序、層位置、輸出頭及張量覆寫。回傳有損轉換清單，不能表達的硬限制報 `CAPABILITY`。[Strata 的啟動紀錄](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/run_manifest.hpp#L1-L9)與[派送計數](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/dispatch_stats.hpp#L1-L8)分別啟發配置和實際運算兩份證據。
+- `Backend.load` 後先比較 `planned_device / allocated_device`、常駐型別、實體區間和副本。在私有測試序列跑最短路徑，收集 `executed_device, kernel, input_rows, output_rows, bytes, fallback_reason`。能在載入時判定的錯誤須在 Ready 前拒絕。只在特定形狀出現的偏差最晚在該步提交前拒絕，註銷該能力紀錄。探測序列清空後才接正式請求。
+- 回報區分模型、請求與步驟。共用資料按 `allocation_id` 去重，事件另有 `event_id, dependency_ids, stream_id, plan_id`。只有匯總數據時填 `unknown`，不能拿期望值填補。
+
+**雙卡轉換反例。** 對原始 41 層含一個 NextN 的兩片，b11941 [讀取全部層](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model.cpp#L1345-L1348)，[全卸載另計輸出位置](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model.cpp#L2298-L2300)。指定層分割、`n_gpu_layers=-1`、比例 a:b、無自動調整與覆寫時，[分配函式](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model.cpp#L1563-L1617)把 `i / 42 < a / (a+b)` 的位置給首卡。只數主層 0–39，1:1 得 21+19，21:19 得 23+17，20:22 才是 20+20 的探測候選。省略比例時按可用顯存。輸入層預設指定 CPU，因此仍須另驗 embedding。改用 40 層 trunk、其他版本或 Strata 時重建位置規則。M2／M3 同時驗證比例、實體配置與執行事件。
 
 ### 磁碟查表的介面
 
@@ -167,7 +177,11 @@ Engine.close()                                → DrainReport
 | Decode | 127 | 127 | 40,640 | 5,080 | 2,080,768 |
 | 合計 | 135 | 4,223 | 1,351,360 | 168,920 | 69,189,632 |
 
-20+20 時每卡負責 675,680 筆路由。若殘差經主機中轉，兩段合計 138,379,264 bytes。另計控制資料、取樣結果及其他用途。若後端使用不同格式或額外融合步驟，須先核對有效列數與實際布局，再分開解釋流量差異。算子呼叫數可因合併而下降，路由筆數仍應相符。
+上表只適用於每層都運算全部列的 `all_rows` 對照。20+20 時兩卡各有 675,680 筆路由。若殘差經主機中轉，兩段合計 138,379,264 bytes，另計控制資料及取樣。有效列數、實際布局與融合呼叫分欄。
+
+**生成模式。** 要求明確的 `output_row_ids`，逐微批次記錄 logits 要求列、實際最後層 FFN 列、取樣列與原始位置的映射。[Strata 的輸出選取](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/program/logits_selection.hpp#L9-L22)限制保存列，b11941 的[末層裁列](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L472-L494)在[特定條件](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-graph.h#L993-L1000)下還會省略部分 FFN 計算。兩者不可用同一計數推斷。KV、循環及卷積狀態仍須更新到所有已處理位置。
+
+若 8 塊 prefill 共 r 列實際進入末層 FFN，其他層不裁列，127 個 decode 各處理一列，則路由數為 `8 × (39 × 4096 + r + 40 × 127)`。每塊只算最後一列時 r=8，總數 1,318,656，A 為 675,680，B 為 642,976。M6、D3 依各層實際有效列及已核准的裁列條件驗算。無法解釋的缺列仍失敗。P2 預設每塊要求末列，證明後端是否裁列，全列偵錯另跑，分開列帳及比較。
 
 ## 5. 錯誤、取消與觀測
 
@@ -181,7 +195,7 @@ Engine.close()                                → DrainReport
 | `BACKEND`、`NUMERIC` | 算子錯誤、非有限結果 | 排空工作，丟棄尚未提交的結果，保留首個失敗位置 |
 | `CANCELLED` | 排隊時取消、傳輸中取消 | 原子標記、停止新派送，等待現有事件。重複取消回傳相同終態 |
 
-每個 `Error` 帶 `category, code, phase, retryable, detail`，可附裝置、層、位置與底層錯誤。取消與提交共用同一個序列鎖決定先後。已交付的文字不能撤回，取消生效後不再交付。慢讀者以有界輸出佇列施加背壓，不得持鎖等待讀者。
+每個 `Error` 帶 `category, code, phase, retryable, detail`，可附裝置、層、位置與底層錯誤。取消與提交共用同一個序列鎖決定先後。已交付的文字不能撤回。取消取得鎖後不再核發寫入資格，已核發的寫入須完成或標記交付結果未知，見[輸出順序](07-runtime.md)。慢讀者以有界輸出佇列施加背壓，不得持鎖等待讀者。
 
 事件最少含 `run_id, request_id, sequence_id, epoch, step_id, phase, begin, end, start_ns, duration_ns, device_id, status`。搬運事件另列方向、用途與實際 bytes。不同裝置時鐘不可直接相減，缺少校準時只報主機包圍時間和各卡局部耗時。預設不輸出提示原文、路徑、token 或 logits。診斷重放資料與一般摘要分開。
 

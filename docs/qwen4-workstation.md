@@ -1,8 +1,8 @@
 # Qwen4 Q8 在雙 RTX 2080 Ti 上的容量與執行路徑
 
-2026-12-18，Windows 10 Pro。這是唯讀調查與容量試算。2026-12-20 補查模型所在磁碟、逐張量分配及 PLE 列讀取。未切換正在服務的模型、傳送生成請求、變更驅動或測量吞吐量。
+2026-12-18，Windows 10 Pro。這是唯讀調查與容量試算。2026-12-20 補查模型所在磁碟、逐張量分配、PLE 列讀取與[三位專家的權重區間](design/06-model-placement.md)。未切換正在服務的模型、傳送生成請求、變更驅動或測量吞吐量。
 
-**先以 4K、32K、128K 測連續分層，對照 20+20 與 21+19。**512K 起要特別檢查工作區。若 1M 保留全部 Q8 主網路、INT8 KV、索引與 FP32 循環矩陣，單序列約 47.76 GiB，已超過兩卡合計的 44 GiB。建議優先實驗 KV 分層，再考慮移出更多專家。
+**先以 4K、32K、128K 測連續分層，對照 20+20 與 21+19。** 512K 起要特別檢查工作區。若 1M 保留全部 Q8 主網路、INT8 KV、索引與 FP32 循環矩陣，單序列約 47.76 GiB，已超過兩卡合計的 44 GiB。建議優先實驗 KV 分層，再考慮移出更多專家。
 
 ## 1. 本機看到什麼
 
@@ -17,6 +17,8 @@
 | 本機 llama-server | Windows CUDA 12.4 目錄，`--version` 為 b11941、19ff817fb | 查了版本與說明，尚未以同一模型驗證 |
 
 使用 [CUDA 同儕存取查詢](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__PEER__ACCESS.html) 與 [Strata 遙測欄位定義](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/TERMINAL_TELEMETRY_FIELDS.md) 解讀結果。當時兩張卡都已有大量顯存占用，以下不假設能與現有服務並行再載入一份模型。
+
+**版本邊界。** 表中服務、參數及遙測屬於 12 月 18 日的紀錄。另查的 [v0.2.35 原始碼](strata-audit.md)用於找出需要補量的成本。例如分段時 [Main 對應最後一張卡](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/strata_control/gpu_roles.py#L1-L12)，角色和卡號要分開。此規則不改寫舊的 21+19 觀測，也無法證明已安裝的引擎採用新版行為。
 
 ### Windows 對設計的直接影響
 
@@ -49,7 +51,7 @@ Qwen 官方的 [模型卡](https://huggingface.co/Qwen/Qwen4-35B-A3B) 與 [原�
 
 調查日 [Unsloth Q8 第二片](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf) 的完整雜湊與本機共用表相同。[上游 Q8 第一片](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf) 當時則為 `30782cc438e6bf541166a1794252426276413fcb038ad1acd742ebc543011ee8`。[上游更新紀錄](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/commits/main) 和 [Strata 的版本核對](https://github.com/Niko1221/Strata/issues/8721) 記載 12 月 7 日的 MTP 變更。未下載新 Q8 逐張量比對，不能斷言兩版的所有差異都在草稿層。效能報告須另記實際使用的草稿權重指紋。
 
-原始分片與處理後的 trunk 是兩條載入路徑，不能同時加進模型權重。Strata 的[轉換工具](https://github.com/Niko1221/Strata/blob/main/terminal/tools/qwen4_split_gguf.py) 拆開合併張量並取出主網路。本機原始第一片扣掉 MTP 後的資料長度，正好等於 trunk 的 38,800,790,016 bytes。長度相等還需逐段驗證內容與順序。另有 pack、MTP 執行檔案和視覺投影，未列入文字基線。
+原始分片與處理後的 trunk 是兩條載入路徑，不能同時加進模型權重。Strata 的[轉換工具](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/tools/qwen4_split_gguf.py) 拆開合併張量並取出主網路。本機原始第一片扣掉 MTP 後的資料長度，正好等於 trunk 的 38,800,790,016 bytes。長度相等還需逐段驗證內容與順序。另有 pack、MTP 執行檔案和視覺投影，未列入文字基線。
 
 ### 檢查方法與重現資料
 
@@ -114,6 +116,18 @@ Qwen 官方的 [模型卡](https://huggingface.co/Qwen/Qwen4-35B-A3B) 與 [原�
 在等容量、無額外開銷的假設下，10 組配置都由 K=20 留出最多的最小餘額。Strata 的 K=21 給末卡保留更多空間，應在加入輸出、草稿和工作區之後重新比較。**容量最均衡的切點未必最快**。1M 外移約 9.99 GiB 是儲存量，單步傳輸量取決於實際讀到哪些 KV 頁。
 
 例如額外預留每卡 2 GiB 時，128K 完整 KV 有 K=19、20、21 三個切點通過靜態檢查，256K 只剩 K=20，512K 與 1M 均無切點通過。1M 改成 32K 常駐 KV 則又有 K=19、20、21 可測。2 GiB 只是敏感度分析的假設，實際預留量需逐卡量測，不能據此保證載入成功。
+
+### 同一個 1M 配置的成本差異
+
+以下沿用 [20+20 的受控試算](design/06-model-placement.md)，每卡假設有 20 GiB 可分配，使用原編碼主網路、32K GPU KV、1M 容量、索引、卷積及 PLE 列緩衝。採這套假設時不能直接使用上方 22 GiB 的靜態餘額。每列只改一個條件，單位為 bytes。
+
+| 假設 | A 餘額 | B 餘額 | 還要查證的條件 |
+| --- | ---: | ---: | --- |
+| 基準，主機只存舊 KV | 1,172,983,532 | 1,216,204,524 | 另有 10,726,932,480 主機 KV。主機若改保留完整鏡像則為 11,072,962,560，再計配置填充與固定頁限制 |
+| 兩卡各額外保留一層完整 KV 暫存 | 65,687,276 | 108,908,268 | 每卡扣除 1,107,296,256。若改成借用專家區，必須核對實際移出哪些權重 |
+| 只把全部 BF16 權重改以 FP32 常駐 | −454,930,708 | −369,766,676 | 已釋放原副本也超支。應先驗證算子及實際常駐精度 |
+
+[逐算子成本](design/03-placement.md)與[主機副本和前綴傳輸](design/05-context.md)列出重算方法。其他長度與切點見[布局敏感度表](q8-layout-sensitivity.csv)。這是由原始碼提出的壓力情境，不能當成本機實測。歷史 CSV 保留原公式。
 
 ## 4. 哪些成本值得先量
 

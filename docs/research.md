@@ -1,6 +1,6 @@
 # LayerFerry 推論引擎研究與實驗設計
 
-2026-12-18 研究，2026-12-20 補充磁碟查表實驗。對象為 Windows 雙 RTX 2080 Ti 22 GiB、Qwen4-35B-A3B UD-Q8_K_XL、單人互動。詳見[本機證據與容量計算](qwen4-workstation.md)和[架構草案](architecture.md)。以下決策均待實驗驗收。
+2026-12-18 研究，2026-12-20 補充磁碟查表實驗與 Strata 原始碼對照。對象為 Windows 雙 RTX 2080 Ti 22 GiB、Qwen4-35B-A3B UD-Q8_K_XL、單人互動。詳見[本機證據與容量計算](qwen4-workstation.md)和[架構草案](architecture.md)。以下決策均待實驗驗收。
 
 ## 先做哪一件事
 
@@ -12,14 +12,29 @@
 
 ## Strata 有哪些值得保留的設計
 
+[Strata 逐模組對照](strata-audit.md)固定 v0.2.35，並與 v0.2.28 的來源樹比較。下表保留歷史設計背景。早期文件用來提出假設，實驗要另外核對當次引擎和模型格式。
+
 | 觀察 | 對 LayerFerry 的決策 |
 | --- | --- |
 | [v0.2.28 多卡文件](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/MULTI_GPU.md) 說明連續切層、末卡輸出與草稿驗證、按分塊交接。文件不同段落也分別提及完整複本和裁切各卡權重 | 記錄每個 buffer 的來源與擁有者。容量模型預設各層只存一份，須用載入後的分配紀錄驗證。拿 20+20 和本機實際的 21+19 對照 |
-| [實驗性輔助卡專家](https://github.com/Niko1221/Strata/blob/main/docs/SECOND_GPU.md) 把專家分配給不同運算裝置，每層等待結果合併。[全卡分工](https://github.com/Niko1221/Strata/blob/main/docs/SPLIT_ENGINE.md) 則要在層內交換部分和 | 測跨卡同步次數與最慢工作者。先嘗試各卡負責自身層、CPU 補不足的專家，最後才考慮每層跨卡 |
+| [實驗性輔助卡專家](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/docs/SECOND_GPU.md) 把專家分配給不同運算裝置，每層等待結果合併。[全卡分工](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/docs/SPLIT_ENGINE.md) 則要在層內交換部分和 | 測跨卡同步次數與最慢工作者。先嘗試各卡負責自身層、CPU 補不足的專家，最後才考慮每層跨卡 |
 | [專家去重](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/DISJOINT_EXPERT_CACHE.md) 和 [RAM 槽位交換](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/EXCHANGE_ROTATION.md) 處理不同形式的重複資料 | 靜態版分別記錄哪裡保存權重、哪裡計算、何時可回收。動態版再增加移動中的版本與讀取完成事件，防止重複計算及覆寫 |
 | [分段釋放顯存](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/VRAM_ELASTIC.md) 允許縮小專家快取。[批次 DMA](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/BATCHED_DMA.md) 也有 API 與來源緩衝限制 | 固定權重與可回收快取分帳。先在請求邊界減少常駐專家，保留單筆拷貝路徑。降低提交次數需用端到端耗時確認收益 |
 | [KV 預取](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/KV_PREFETCH.md) 使用獨立傳輸串流。[對話邊界檢查點](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/MESSAGE_BOUNDARY_CACHE.md) 在該版本對分層模式有限制 | 分開測預取與狀態還原。跨卡保存必須確認每一段都在同一 token 位置。若缺少任一段，退回上一個完整檢查點 |
-| [Qwen4 後端說明](https://github.com/Niko1221/Strata/blob/main/docs/QWEN4_35B.md) 記錄 v0.2.32 的主引擎整合。[v0.2.28 元件解析](https://github.com/Niko1221/Strata/blob/v0.2.28/terminal/strata_control/engine_component.py) 區分元件包名和其中的執行檔 | 報告同時記錄啟動器版本、引擎版本、模型格式、實際參數和服務回報。不能把另一版或另一格式的行為套到目前的 GGUF |
+| [Qwen4 後端說明](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/docs/QWEN4_35B.md) 記錄 v0.2.32 的主引擎整合。[v0.2.28 元件解析](https://github.com/Niko1221/Strata/blob/v0.2.28/terminal/strata_control/engine_component.py) 區分元件包名和其中的執行檔 | 報告同時記錄啟動器版本、引擎版本、模型格式、實際參數和服務回報。不能把另一版或另一格式的行為套到目前的 GGUF |
+
+### 把版本差異轉成可驗證的實驗
+
+| 變因 | 保持一致 | 看哪個結果 |
+| --- | --- | --- |
+| E0 模型入口與實際元件 | 同一組來源、轉換版本、啟動設定，分別檢查全新和沿用設定 | [程式選擇](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/strata_control/qwen4_family.py#L254-L267)與[套件內容](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/tools/packaging/package_engine.py#L179-L183)要一起看。先記實際入口，版本或資料格式改變時分組。沒有可用的歷史執行檔就只查靜態規則 |
+| E1 數值與輸出裁列 | 同一 token 序列、精度、提示分塊和位置 | [合成測例](design/08-verification.md)先驗頭順序、卷積、路由及選區塊。真實 Q8 另比末列與全列的共同 logits、所有持久狀態和各層實際運算列數 |
+| E2／E3 主機中轉 | 先固定 UUID 順序、層段、頁面型別與工作量，再單獨換卡序 | [傳輸選擇](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/mgpu/transport_choice.cpp#L20-L55)先驗可用及內容，再測空載與 PLE、KV、專家傳輸同時發生。每個方向記錄兩段完成時間、等待與固定頁峰值 |
+| E4 專家分工 | 相同配置上限並重放同一組路由 | 用[派送回執](design/04-experts.md)區分 CPU 實算、GPU 讀主機、搬運後 GPU 計算。先測固定表，再用獨立校準集產生熱度。調校結果另存，不能直接覆寫正在使用的設定 |
+| E5 舊頁取回 | 固定實際 KV 編碼、選取結果、R、分塊及專家位置 | 同時記錄主機只存舊頁或完整鏡像、收集選中列或重搬前綴、峰值和裝置等待。若借用專家空間改變運算者就另列對照。見[容量反例](design/05-context.md) |
+| E6 服務與恢復 | 同槽數、排隊上限、固定取消點與取樣方式 | 從[提示期間斷線測試](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/serve/test_cancel_in_prefill_10201.py#L1-L15)延伸至交付中、寫入前、裝置逾時。確認下一個請求可前進或實例已隔離，沒有舊輸出 |
+
+原始樣本均保留[建置及設定來源](design/07-runtime.md)。能否重跑、能否對照、能否歸因分開判定。兩個引擎若只能拿到文字和總時間，就只能比較相同輸入條件下的端到端觀察。
 
 ## 後端選擇
 
@@ -91,6 +106,12 @@
 3. 在繁中、程式碼和長文保留集記錄查表邏輯 bytes、實際讀取要求及完成 bytes、列命中、去重、排隊、消費層等待、GPU 傳輸和記憶體峰值。若有儲存裝置量測，列出磁碟類型與同時負載。讀取 API 的完成量不能代替實體媒體流量。
 4. 與 RAM 參考核對 PLE 向量、狀態和 logits。容量不足不跑該組。通過後再比較首 token、生成延遲與 RAM 差額，說明工作集是否穩定，時間差是否來自檔案驗證、缺頁、查表或 GPU 等待。
 
+### E4 補充實驗，哪些專家確實需要讀取
+
+先用[非等權測例](design/04-experts.md)驗證派送和合併，再重放真實路由。每輪只改一個條件。固定 CPU 常駐作為對照，另測[磁碟冷專家](design/06-model-placement.md)僅按需讀取、合併重複需求，最後才加預測。兩列涉及同一位專家時，除了核對兩份結果，也要核對只取得一份權重。若分成不同批次或發生淘汰，按真實次數計費。
+
+記錄每次預測的生成時刻、發送時刻、路由確認、讀取完成、算子開始及最後讀者結束。統計預測覆蓋、就緒覆蓋、錯誤預取量、路由後等待、佇列互相影響及下一步生成延遲。每組固定總 RAM、固定頁和顯存限額。不能拿 HY4 或 Inkling2 的冷儲存程式，直接作為 Qwen4 的機能或效能證據。
+
 ### 正確性與長文測試
 
 - 用獨立小型參考測 GDN 遞推、QSA 選擇、四路殘差、共享專家與 PLE。QSA 的預算是 512 個四位置區塊。參考 [Strata 選取測試](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/kernels/qsa_parity.cpp) 覆蓋尾塊、同分和 2051 附近的轉折。同分時另報邊界分差，避免把浮點近似與錯路由混為一談。
@@ -103,5 +124,5 @@
 1. 固定繁中問答、程式碼、長文件三組工作負載，按文件或專案分開校準集和保留集。每組使用同一份已切詞輸入。合成 token 只用於算子測試，不能替代實際路由分布。
 2. 將固定 token 重放與實際自由生成分組。前者固定路由的輸入條件，後者反映使用體驗。使用 Strata 時直接從本機服務取得基準，分開記錄啟動器、代理和引擎延遲。冷啟動、已載入、前綴命中分開報告。
 3. 先預熱兩次，每組至少五次交錯測量，保存個別樣本、中位數與範圍。接近決策門檻時增加配對次數並給不確定區間。五個請求不足以估計穩定的請求級 p95。可參考 [llama-bench 的個別樣本輸出](https://github.com/ggml-org/llama.cpp/blob/master/tools/llama-bench/README.md)。
-4. 使用者首字延遲從提交到第一個可見 token，另記排隊與引擎首 token。平均生成間隔為（末 token 時間 − 首 token 時間）÷（生成數 − 1）。單 token 樣本不算間隔。分開報告 batch throughput、每請求速度與接受的草稿數。
+4. 使用者首字延遲從提交到收到第一個可見字元，另記排隊、引擎首 token、思考及輸出緩衝時間。只有停止符或結束前沒有可見內容時首字時間留空。平均生成間隔為（末 token 時間 − 首 token 時間）÷（生成數 − 1）。單 token 樣本不算間隔。分開報告 batch throughput、每請求速度與接受的草稿數。
 5. 首輪建議門檻為數值與任務品質通過、容量無超支，主要指標中位數改善至少 10% 且次要延遲退化不超過 5%。若只提高可用長度，明列其速度代價。這是提案，沒有 LayerFerry 實測成績。

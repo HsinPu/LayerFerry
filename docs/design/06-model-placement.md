@@ -48,6 +48,14 @@ PLE 是根據 token ID 查詢的唯讀大表。CPU 在 token 已知時就能算�
 
 例如本機 [Qwen4 規格](02-gguf.md)有 40 個主層，各 256 選 8，共 10,240 位。第 1 層消費一張 n-gram 表。另以 [Qwen3-30B-A3B 官方組態](https://huggingface.co/Qwen/Qwen3-30B-A3B/blob/main/config.json)作規劃對照，48 層、每層 128 選 8、沒有指定純 MLP 層，得 6,144 位。不能因同屬 Qwen 就要求 Qwen3 提供 Qwen4 的第二片。這個對照只驗模型描述，尚未驗證第二種模型載入。
 
+### 混合層與重複使用的權重
+
+[HY4 的載入器](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/hy4flash_gguf/engine.cpp#L110-L116)跳過前導的一般 FFN 才編排專家。[Inkling2 的執行迴圈](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/inkling2/cuda/ink_runner.cuh#L6464-L6494)分開實體層和造訪次序。另有[固定 512 選 10 的核心](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/kernels/cuda/native_router.cu#L45-L56)，即使名稱相同也不能當作 256 選 8 的後端。據此擴充分配器的描述方式。
+
+- `physical_layer_id` 標示實體層，`moe_ordinal` 只在含有路由專家的實體層遞增，一般層留空。`weight_group_id` 連到實際區間，同一份常駐資料只付一次，獨立副本另付。
+- `visit_id` 按執行順序遞增。由明確的 `state_id` 決定各次造訪讀寫的狀態，預設分離。只有模型規格要求共享時才可別名。交接、路由與暫存按實際造訪次數和生命週期估算。無法表達狀態或回到前一張卡的後端，拒絕該候選。
+- W2 增加合成例。三個實體層依次是一般 FFN、4 選 2、8 選 1。執行順序為 `[0,1,2,1]`，MoE 序號為 `[空,0,1,0]`。權重表只有 12 個路由專家鍵。N 列共 3 次 MoE 造訪、5N 次路由指派。第 1 層兩次造訪用不同狀態，若第 2 層在另一張卡，還有一次回程。首輪只驗描述、計費及拒絕條件。
+
 ### 放置計畫必須能回答的問題
 
 | 計畫欄位 | 例子 |
@@ -103,9 +111,22 @@ PLE 是根據 token ID 查詢的唯讀大表。CPU 在 token 已知時就能算�
 
 ### 查表方式和權重來源
 
-[Strata 的一般引擎](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/program/generate.cpp#L1228-L1236)與 [q4lite](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/q4lite/q4_main.cpp#L401-L427)有不同選擇規則。前者提供直接讀、映射與 RAM 模式，後者還按剩餘空間選擇。其[列讀取器](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/ngram/ple_reader.cpp)使用有限快取與非同步工作。本機 Q8 表的列長由 [Q8_0 型別](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/kernels/ngram.cpp#L219-L229)與實際形狀計算，不能沿用其他量化表的 90 bytes。這些是來源參考，不能據此判定目前 Strata 服務的讀取模式。
+[Strata 的一般引擎](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/program/generate.cpp#L1228-L1236)與 [q4lite](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/q4lite/q4_main.cpp#L401-L427)有不同選擇規則。前者提供直接讀、映射與 RAM 模式，後者還按剩餘空間選擇。其[列讀取器](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/ngram/ple_reader.cpp)使用有限快取與非同步工作。本機 Q8 表的列長由 [Q8_0 型別](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/kernels/ngram.cpp#L220-L229)與實際形狀計算，不能沿用其他量化表的 90 bytes。這些是來源參考，不能據此判定目前 Strata 服務的讀取模式。
 
 [llama.cpp b11941 的查表圖](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1299-L1314)會從模型張量擷取各列。只設定 mmap 或將張量指派到 CPU，無法證明使用了受限的直接讀取器。P0 必須確認能否跳過整表常駐並注入等價的列向量。若無法控制，保留後端代管基準，把直接讀路徑列為需要擴充的能力。
+
+**比對時先辨識實際入口。** [v0.2.35 的程式選擇](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/strata_control/qwen4_family.py#L242-L267)和[套件清單](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/strata_control/qwen4_family.py#L275-L282)把一般 Qwen4 發行路徑導向主程式。`q4_lite` 也可能只是編譯時的[模型幾何名稱](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/geometries/q4_lite.hpp#L7-L24)。獨立 `q4lite` 原始碼仍存在，不能據此推斷本機 Q8 的 CPU、PCIe 或專家快取策略。每次比對都要核對輸入為原始 GGUF、轉換後 pack 或 .strata，實際執行檔、啟動參數及引擎回報分欄。
+
+### 外部列如何接入計算圖
+
+| 責任方 | 受控模式必須完成的工作 | 驗證或失敗方式 |
+| --- | --- | --- |
+| loader | 仍然驗證兩片及完整表的形狀、型別、位移與摘要。只保留來源描述和租約，跳過原表的資料配置、映射、預取及轉換 | 建圖前後核對分配紀錄，若第三方載入器必須綁定整表，回報 `CAPABILITY` |
+| model／storage | `issue → collect` 回傳按 token、head 排列的 Q8_0 列，附列號、有效長度、scope、來源版本和完成狀態 | 驗證預取與實際列號完全相同。任何列不完整就讓該步失敗，不能補零繼續 |
+| backend | 在[原查表結果](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1298-L1312)處以單一輸入替代整表 gather，按本次微批次的列映射供給 `[N,16,128]`，連續順序為 token、頭、維度，最後一維最快。保留原有投影、門控、卷積與殘差 | 逐階段比對原始列、解碼向量、投影、第 1 層輸出及最終 logits，見[數值驗收](08-verification.md) |
+| runtime | `PackedRows` 持有到上傳完成，裝置輸入持有到解碼及最後讀者完成。每次圖重播前重新綁定輸入或填入固定地址，等待本步完成事件 | 同一形狀連跑兩組不同 ID，打亂預取完成次序，驗證不重用前一步內容 |
+
+這個接點是待驗證的後端擴充。b11941 有[延遲載入宣告](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L178-L196)和[按列預取](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1236-L1245)，[延遲載入可能另開映射](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model-loader.cpp#L1304-L1309)。若只能取代列號而無法跳過原表配置，僅列代管基準。W5 分別核對私有提交、固定頁、映射工作集和 GPU 副本，缺少觀測能力就標未驗證。
 
 以下為[共用組態](01-modules.md)新增的 `weight_policy` 欄位，屬於設計範例。其餘欄位維持原案例，`cpu_experts=false`。
 
@@ -180,6 +201,14 @@ for block in [first_block, last_block + 1):
 
 每個 token 查表的邏輯資料為 `16×136 = 2176` bytes。每列最多跨兩個 4 KiB 區塊，未命中且無合併時的保守上界為 32 個區塊，即 131,072 bytes。512 個 token 最多 16,384 個區塊，分批使用 32 個 I/O 槽位。共用案例 4,223 個實際輸入位置共 67,568 次列需求，緊密 Q8_0 上傳共 9,189,248 bytes。只要採用此傳輸布局，快取命中可減少磁碟要求，但不會自動減少傳到 GPU 的列數。
 
+### 直接讀取的啟動探測與降級
+
+[Strata 的讀取器](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/ngram/ple_reader.cpp#L36-L55)採八路組相聯與輪替，[每個在途槽](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/ngram/ple_reader.cpp#L349-L367)配置兩個頁面。上表的 LayerFerry 提案採四路組相聯 LRU，每個槽只處理一個區塊，跨塊列由兩個片段組裝。相同 32 個槽位的對照緩衝分別為 262,144 與 131,072 bytes。記錄 `ways, replacement, slot_bytes, slots, merged_blocks`。比較替換策略時固定有效快取 bytes、讀取粒度和輸入。另測映射到同組的第 5、9 列及讀取順序反轉。
+
+1. 先驗必要能力和 RAM 餘量。在驗證過的檔案上以固定列號重放 W3，再以真實校準前綴分別量單 token、512 列、閒置後首讀及同時回讀主機 KV。記錄空快取、暖快取、佇列等待、完成延遲及消費層可見等待。將直接讀、一般讀、映射及預載分組。不能為比較而自動讀入整表。
+2. [主引擎的常駐判斷](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/program/generate.cpp#L7363-L7374)和[慢碟探測](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/program/generate.cpp#L7502-L7515)是兩個決策。LayerFerry 在 `auto` 下只能從允許清單、容量及同負載量測選路。明確指定直接讀時，即使慢也只報告等待，不轉映射或 RAM。來源磁碟、I/O 粒度、引擎或並行策略改變後，舊量測只供參考。
+3. 首版不發背景保活讀取。外部基準若有[保活工作](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/ngram/ple_reader.cpp#L186-L223)，將其和驗證、預取、必要讀取、取消後完成的 bytes 分開。未觀測的媒體流量填 unknown。若長時間沒有進度，依[第 07 章](07-runtime.md)隔離未排空的租約。
+
 ## 5. 自動分配的順序與失敗判斷
 
 1. **辨識需要的群組**。校對來源區間、每層計算相依性及可分割粒度。沒有 PLE 的模型跳過整條查表路徑。比較指定路徑所在磁碟與後端的實際能力。
@@ -190,7 +219,24 @@ for block in [first_block, last_block + 1):
 
 **首版不自動把路由專家改為逐 token 從硬碟讀。** 這份 Q8 每個專家有 3,342,336 bytes。單層若 8 位專家全未命中，需讀 26,738,688 bytes。40 層皆如此則每 token 要 1,069,547,520 bytes，且多數讀取必須等當層路由。這和可先算列號的 PLE 差距很大。GPU 與 RAM 都放不下時先報 `EXPERT_CAPACITY` 和缺口。
 
-未來如果要驗證磁碟專家，另建明確啟用的實驗。以完整專家為快取單位，預留足以容納 gate、up、down 的 RAM 槽，在路由就緒後按專家合併多列，載入三段、驗證後交 CPU 執行。等待所有讀者完成才可淘汰。若預算不足就限制同時處理的專家數。需與 CPU 常駐對照實際缺失量、延遲和數值結果。不得將實驗解讀成首版能力。
+### 選配實驗，從 NVMe 讀取冷專家
+
+[HY4 的按需提升](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/hy4flash/run/hy4_cpu_experts.cpp#L2213-L2234)會把已排入預取的專家改為當步需求。[Inkling2 的提示分批](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/inkling2/ink_cpu_backend.cpp#L774-L800)使用[去重與分批規則](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/moe_wave_plan.hpp#L85-L119)。這兩條有實際呼叫點的路徑可以借鑑。不能從共用標頭推斷目前的 Qwen4 GGUF 已啟用它們，也不能把[預測換入](04-experts.md)當成 PLE 的確定列號。
+
+1. **入場。** 獨立啟用的 E4 實驗先選磁碟到普通 RAM、由 CPU 算的路徑。權重來源鍵含模型摘要、實體層、專家、量化與布局，快取槽另有代次。最小進度預留包含一個完整專家、對齊讀取空間、解碼與輸出和[其他必要傳輸](07-runtime.md)。不夠就拒絕。首輪不在磁碟上寫回唯讀權重。
+2. **分批。** 當層路由確認後按鍵合併多列，先處理常駐鍵，再把尚缺的鍵放進有限槽位。每個鍵一次完成其所有列。槽位不等大時以實際 bytes 規劃，分批不能重複提交同一列的同一 slot。保留原始 slot 給合併器。只有實際缺失集合才授權必要讀取。
+3. **提升與完成。** 對照[兩級工作佇列](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/ssd_stream_scheduler.hpp#L256-L294)與[取消測例](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/tests/core/ssd_stream_test.cpp#L117-L136)。已在途的預取改為必要讀取時保留同一 I/O 識別及目的地，加入等待者。新槽先重設三個投影的完成狀態。第一版實驗等 gate、up、down 全數到齊且區段合法才執行。短讀或錯誤阻止整步提交。最後讀者及 I/O 均完成後才能換出。
+4. **驗收。** 依 D2、D5、W6 跑空快取、已命中、誤預取、同鍵兩位等待者取消其中一位、換模型後舊讀取晚到及只有一槽的情境。分開記錄要求鍵數、實體區間數、有效 bytes、對齊後請求量、非必要讀取量、各層等待及首個 decode 的命中。和相同專家固定在 CPU RAM 的方案比較，不能把 NVMe 壓力造成的 PLE 等待漏掉。
+
+**本機檔案反例。** 用[第 04 章兩列測例](04-experts.md)的 CPU 路由 2、5、5、9。若合併兩列，空快取只缺三位專家。由[逐張量表](../q8-placement.csv)可得每段投影 `stride = 1,114,112` bytes，起點為 `tensor.offset_bytes + expert_id × stride`。本機 120 個路由張量共 30,720 個投影區段，起點除以 4,096 的餘數都是 1,120。逐段獨立擴讀 273 個區塊，從緩衝位移 1,120 取回有效資料。讀取對齊區域不得越過檔尾，相鄰區段重疊時才合併實際讀取。邏輯權重成本保持不變。
+
+| 已在 RAM 的實體鍵 | 需新讀取的專家 | 投影區段數 | 有效 bytes | 4 KiB 對齊後要求 bytes |
+| --- | --- | ---: | ---: | ---: |
+| 無 | 2、5、9 | 9 | 10,027,008 | 10,063,872 |
+| 2 | 5、9 | 6 | 6,684,672 | 6,709,248 |
+| 2、5、9 | 無 | 0 | 0 | 0 |
+
+2026-12-20 唯讀抽查原始第一片第 0 層，依 ID 2、5、9，每位按 gate、up、down 的次序。一般檔案讀取精確範圍，與擴到 4 KiB 邊界後切回的 9 段逐 byte 一致。串接有效資料的 SHA-256 為 `3bca9c2da2394a9ef1ae7b851396901e44f5e92eaee3e90faf749d25572f797d`。未使用無緩衝 I/O，未執行專家算子。下節 PLE 另有直接讀取測例。
 
 ## 6. 本機驗證、重現與驗收
 
@@ -229,7 +275,7 @@ for block in [first_block, last_block + 1):
 | 編號 | 驗收條件 | 預期 |
 | --- | --- | --- |
 | W1 | 完整兩片、停用 MTP、切點 20 和 21、CPU 25% | 912 個來源張量各歸類一次，所有區段不漏不重。每卡、主機、磁碟角色與 CSV 一致 |
-| W2 | 無 PLE 的 MoE、混合一般層、不同 top-k、缺必要表 | 鍵數按層加總。無表時零查表成本，缺必要表時載入前拒絕 |
+| W2 | 無 PLE、混合層、不同 top-k、重複造訪、缺必要表 | 一般層不占專家序號，共用權重不重算。無表時零查表成本，缺必要表或能力時拒絕 |
 | W3 | 上述 36 列、跨塊、同塊多列、4 GiB 以上位移、第一個填充列 | 三組摘要一致，填充列在送出 I/O 前拒絕。短讀、錯檔和越界不能交付 |
 | W4 | 跨塊 prefill、逐步 decode、快取關閉、快取衝突與預取開關 | 所有列順序、PLE 向量、卷積狀態和 logits 與同量化 RAM 參考符合既定容差。取樣後未送回的 token 不多讀一次 |
 | W5 | 固定頁超支、硬碟不可直接讀、後端額外載入整表、RAM 不足 | 依硬限制拒絕或提供允許的候選，不能把整表載入報成 disk。釋放資源後計畫可重算 |

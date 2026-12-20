@@ -34,6 +34,10 @@ P0 要分清楚三件事。檔案能否安全讀取、這組分片是否符合�
 
 第二片雖然檔名有 Q6，內容是 Q8_0 共用表。以清單角色、序號、雜湊、實際張量判斷。拒絕重複檔案身分、序號顛倒或遺漏。沒有清單時只做探索，列出候選及缺件，不自動改名或補抓。Strata 的 `trunk40`、pack 與 `mtp-rt` 是獨立的衍生物路徑，不能與上述兩片拼成三片模型。
 
+**同名等長的實際反例。** v0.2.35 的[Q8 清單](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/strata_control/qwen4_family.py#L1678-L1679)和[較早版本](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/strata_control/qwen4_family.py#L1937-L1945)記錄了同名、同為 40,530,169,952 bytes 的第一片。上表本機版本的摘要以 `fd55f4db` 開頭，新清單則以 `30782cc4` 開頭。兩者可搭配相同的[Q8_0 PLE 表](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/strata_control/qwen4_family.py#L1801-L1806)。完整識別值見[本機調查](../qwen4-workstation.md)。
+
+L2／L5 先保留舊清單並用測試替身改掉第一片的內容摘要，必須在載入前回報 `DIGEST_MISMATCH`。若明確提供新版清單，仍須重新驗證所有角色並建立新模型身分。即使停用草稿，首版不跨這兩個身分沿用衍生檔、熱度資料、檢查點或校準結論。測例不需要改寫實際分片或下載新權重。
+
 ## 2. 從檔案到 VerifiedModel
 
 1. **開檔**。以唯讀方式開啟，記下檔案身分與大小。清單中的相對路徑解析後須落在指定來源目錄。持有不允許替換或寫入的租約。若後端自行依路徑重開，載入前後均比對檔案身分，變更時中止。
@@ -73,6 +77,19 @@ end = start + length
 原始張量通過檢查後，依架構建立[逐張量分配表](../q8-placement.csv)所示的角色與來源區間，輸出給規劃器。此版本第二片的 `per_layer_token_embd.weight` 產生外部表描述，記錄絕對起點 192、每列 136 bytes、有效列上限、各頭詞彙區間和消費層。`blk.1.ple_*` 的六個張量仍是主網路權重。按列讀取只影響大表，不能略過第二片身分、整檔摘要與內容區間驗證。
 
 受控模式須先確認後端能排除整表配置並接受由外部提供的等價輸入，再交由[列讀取器](06-model-placement.md)取用。若 `llama_model_load_from_splits` 路徑無法達成，僅作代管對照。其他架構依各自的描述建立群組，不共用這組硬編碼尺寸。
+
+### 模型族、預檢和可重建資料
+
+參考[Strata 的預檢](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/strata_control/gguf_preflight.py#L1-L5)、[模型族布局](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/family_layout.hpp#L1-L13)及[衍生檔版本](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/strata_control/prepared_files.py#L1-L11)。以 `architecture, family_revision, geometry, tensor_roles, quant_types, required_ops, optional_features` 查詢轉接器，分開回傳「可列目錄／可估容量／可執行」。新模型只支援目錄時也能輸出不支援原因。沒有轉接器不得套用相近模型的層數或 PLE。必要屬性缺失不取另一模型的預設值。
+
+| 輸入 | 允許範圍 | 拒絕案例 |
+| --- | --- | --- |
+| 本機兩片 Qwen4 Q8 | 依本章固定配置與第 06 章 W1 驗證 | 只選到一片、載入不相符的草稿 |
+| 其他 MoE 或一般 FFN 混合 | 有描述才依逐層 E、top-k、共享數、融合軸和正規化規則估算 | 只憑架構名稱宣告可推論 |
+| 衍生 trunk、pack 與原始權重 | 只作指定比較路徑的輸入，保留轉換來源及版本 | 跨後端誤用快取、將轉換後權重重算成另一份來源模型 |
+| 測試用小模型 | [獨立參考測例](08-verification.md)以測試入口建立內部描述，重用下游介面 | 正式載入器接受測試標記來略過分片或雜湊限制 |
+
+首版直接讀原始兩片。未來若需生成打包檔，快取鍵須含有序來源摘要、轉換器建置、選項、目標布局、格式版本及所需架構。寫入專案管理的暫存目錄，預留新舊檔共存空間。單一寫入者完成長度、內容摘要與回讀驗證後才發布新清單。中斷或版本不符時忽略未發布結果，舊讀者釋放租約前保留舊版。測兩個程序同時建檔、半成品、同路徑換權重及磁碟滿。只回收有建立紀錄且已無使用者的衍生檔，原始分片和外部程式的檔案永不交給快取清理。
 
 ## 3. 目標模型規格
 
@@ -148,6 +165,14 @@ end = start + length
 | 完整輸入設定，11 項 | `41c3ea7e9f06c035b8f864be923170db29f46e3eef3892430491803af8c6fff3` |
 
 執行時另記實際模板覆寫、模板參數、分詞器建置與是否解析特殊符號。若兩個後端的渲染文字或 token ID 不一致，先改成明確的固定 ID 重放，原聊天路徑保留未通過紀錄。
+
+### 可重放的文字輸入
+
+本機上述模板在未指定思考選項時選 high，`preserve_thinking` 預設為 true。[Strata 方言轉換](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/serve/qwen4_dialect.py#L26-L66)會處理額外別名。LayerFerry 直接套用這份模板時只允許其原生值 `off / low / high / xhigh`。不把未知值自動改為 high。明確關閉與非 off 的等級衝突、明確開啟與 off 衝突，都在渲染前報 `INPUT`。其他模型讀自己的輸入契約。
+
+- 聊天測例顯式固定 `enable_thinking=false, reasoning_effort=off, preserve_thinking=true, add_generation_prompt=true`，另設保留原預設的對照。記錄渲染器與分詞器版本、參數的省略／明示、訊息角色、換行、特殊符號解析、渲染 bytes 摘要、ID 摘要、停止 ID 集合。停用思考僅是此測例條件。
+- L6 加入含前輪思考的繁中對話、換行與程式碼、字面特殊符號、只給 ID、互斥參數。先比最終渲染和 ID，再比 PLE 與 logits。外部 API 若只回文字，無法證明輸入相同就分組。固定 ID 不再套用聊天參數。
+- 首版以 token ID 停止，按位元組逐段解碼，保留不完整 UTF-8 尾段。遇無效序列或結束時仍有殘缺字元，依固定輸出政策以 U+FFFD 取代並記錄次數，原始 ID 不改。若開啟停止字串，須能跨 token 比對，保留可能成為停止字串的最長尾端至多 `最長停止字串 bytes − 1`，命中時不顯示停止符。空停止字串及未支援此能力的請求一律拒絕。
 
 ## 6. 驗收
 

@@ -36,6 +36,12 @@ pin_budget = pinned_cap − pinned_live
 - 磁碟分開列來源檔長度、額外空間及讀取要求。既存檔案不再從可用空間扣一次。若需另產生打包檔，先驗 `disk_free − disk_reserve ≥ peak_new_files`，包含暫存及新舊版本共存。共用案例直接使用原兩片，新增權重檔需求為 0。
 - 只有 [雙向 peer 能力與實測](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__PEER__ACCESS.html)允許時才用對應的直接傳輸路徑。其餘走主機中轉。PCIe 代數和連線寬度不能代替傳輸時間。
 
+### 以卡序和實際角色比對
+
+[兩段式方案 A](../architecture.md)的 GPU A 代表首段、GPU B 代表末段。記錄 `stage_index, device_uuid, cuda_ordinal, layer_range, owns_embedding, owns_output`，讓相同卡序可從當次實例還原。[Strata 的 GPU 角色](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/strata_control/gpu_roles.py#L1-L12)在分層模式以 `[helper, …, main]` 送入引擎，Main 持有輸出頭。比較前從實際啟動紀錄對應各段，不能把編號 0、第一段和 Main 視為同義。策略 B 的主幹卡是另一個角色，須另外驗證。
+
+B5 要固定兩張卡的預算快照，在兩種卡序各做一次 20+20 與 21+19。反轉時重查雙向傳輸、詞嵌入、末層工作區與輸出頭的歸屬。只交換顯示名稱、重用舊鏈路或仍在原卡建立輸出緩衝，一律視為不同配置。
+
 ### 成本帳
 
 | 類別 | 必算內容 | 何時同時存在 |
@@ -76,6 +82,32 @@ static_host_kv = 10 × 1056 × (T − R)
 
 這個例子只能標為 `estimate_only`。還須計入對齊、頁表、寫入副本、工作區、檔案轉換、輸出與傳輸等實際成本。假設交接四路 FP16 殘差，每塊 `512×4×2048×2 = 8,388,608` bytes，兩個主機中轉緩衝合計 16,777,216 bytes。另算裝置端尚未計入的緩衝，不把兩段傳輸流量再加成常駐容量。
 
+### 把精度、算子及輸出實體化
+
+對照[Strata 的量化派送](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/quant/dispatch.cpp#L15-L35)及[階段預留](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/program/stage_reserve.hpp#L1-L11)。`Backend.layout` 每個算子至少回傳 `op, device, phase, shape_range, file_type, resident_type, activation_type, accumulation_type, kernel, alignment, scratch_upper_bytes, conversion_peak_bytes, capture_bytes`。CPU 帶所需指令集，GPU 帶計算架構。未支援的組合拒絕。實體成本缺上界時只試算。精度變動、額外 CPU 回退或新增副本都要重建計畫再比數值。
+
+| 首輪組合 | 要分開量的成本 | 驗收失敗例 |
+| --- | --- | --- |
+| SM 7.5 的 Q8_0 嵌入、專家與輸出頭 | 原生區塊、重排後常駐、反量化暫存、解碼與 prefill 的不同算子 | 有矩陣向量算子，缺同格式的批次算子 |
+| BF16 主幹與共享專家 | 原型別、轉 FP16、轉 FP32 各自建計畫，按最後讀取事件計來源與目標共存 | 只按 GGUF 計價或 FP16 溢位 |
+| 路由、歸併、正規化及 GDN | 分開記權重、累加、持久狀態及跨卡邊界型別 | 以 FP16 殘差取代 FP32 循環狀態 |
+| 最後輸出 | 依[實際輸出列](01-modules.md)預留 GPU 與主機各自的 logits、遮罩及拷貝期間共存量 | 只預留一列卻在裝置建立全塊結果 |
+
+本機主網路的 BF16 權重共 3,213,885,440 bytes。K=20 時 A、B 分別占 1,627,914,240 與 1,585,971,200 bytes。假設所有 BF16 權重改以 FP32 常駐、原副本已釋放，其餘仍採本章與第 05 章的受控布局，餘額如下。這是壓力情境，未證明此轉換是必要的。
+
+| 總位置，GPU KV | A 餘額 bytes | B 餘額 bytes | 主層權重全放 GPU 時尚未超支的切點 |
+| --- | ---: | ---: | --- |
+| 4,224，完整 | 363,409,132 | 448,573,164 | 20 |
+| 131,072，完整 | −386,773,268 | −301,609,236 | 無 |
+| 131,072，32K | 132,271,852 | 217,435,884 | 20 |
+| 1,048,576，32K | −454,930,708 | −369,766,676 | 無 |
+
+重算時用[逐張量帳](../q8-placement.csv)，排除 PLE 表和 MTP，按切點加總 BF16 原始大小後從原編碼餘額扣除。切點 21 的 4,224 位置首卡已超支 664,970,260 bytes。即使採切點 20，若末卡另保留 `512 × 248320 × 4 = 508,559,360` bytes 的整塊 FP32 logits，也超支 59,986,196 bytes。單列為 993,280 bytes。所有餘額仍未扣齊其他工作區。
+
+[布局敏感度表](../q8-layout-sensitivity.csv)彙整 20 種條件，每種枚舉 39 個切點，共 780 個候選。固定每卡可用 20 GiB、單槽、C=512、原始兩片、停用 MTP 及 `old_pages`。`original` 保留 BF16，`expanded_F32` 按前述壓力情境換算。每個切點均依本章第 3 節的逐卡小計重算，QSA、GDN 與 PLE 跟隨相應實體層。此表未另加整層 KV 暫存、全塊 logits 及其他未知成本，與原始 390 組簡化試算分開使用。
+
+`all_gpu_candidate_cuts` 只列兩卡餘額均非負的切點，空欄表示沒有。`best_cut_by_min_spare` 最大化較小的逐卡餘額，同分取最小切點，即使所有候選都超額也列出最接近者。`cut20_*` 和 `cut21_*` 直接列出兩卡餘額，`host_kv_bytes` 只含外移舊頁。負值是缺口。B2 保留舊簡化公式，B3 再以這份表檢查分頁和精度的影響。正餘額不能當作載入成功。
+
 ## 4. 搜尋與放置演算法
 
 首先區分硬限制與可調整項。裝置白名單、模型、量化、上下文上限、槽數、保留量、強制切點及禁止外移等都不可自動放寬。單卡為一段，雙卡的 K 代表第二張卡接手的第一層。只在明確允許時才枚舉反向卡序、其他 KV 常駐量及 CPU 參與。P2 固定切點比較與自動搜尋分開報告。
@@ -105,6 +137,12 @@ choose by score among feasible plans only
 3. **選擇內容**。採[專家排序規則](04-experts.md)。若單位不等大，按預估節省時間除以實體成本排序，依穩定順序放入能容納的單位。這是啟發式，失敗只表示此配置未找到解。若 CPU 或 RAM 也有硬上限，另測按釋放主機 bytes 優先的順序，不能直接宣稱硬體無解。
 4. **複核**。建立精確的逐池帳，將 CPU 工作池、重排與傳輸成本加回。若暫存隨路由分布改變，需採可證明上界或固定批次拆分。不能拿校準集的平均命中率當記憶體保證。容量不足需附 `pool, phase, required, available, deficit`。若全部方案被拒，回報最接近的候選與每一個超支池。
 5. **限制搜尋量**。線性累加非路由權重與各層種類的前綴和，常數時間取得切點兩側總量。以固定成本先排除不可行候選。Q8 的 10,240 位專家可預先排序，依層區間篩選。無須遍歷所有專家子集合。第一輪不自動搜尋任意多卡拓撲。
+
+### 先證明每段都能啟動
+
+[分層規則](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/program/split_rules.hpp#L1-L18)會考慮過小的卡段，[提示借用規則](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/prefill/loan_rules.hpp#L1-L14)還區分實際列數與向上對齊的容量。LayerFerry 不套用固定最少層數。每張卡回報支援的實際列數區間、對齊後大小、每種路徑最少暫存和不可借出容量。選全段交集，同時驗證單列、完整塊與可能的尾塊。即使 K 的穩態權重最均衡，只要其中一段無法建立合法工作區就淘汰。
+
+同一次請求固定專家位置。P2／P3 預設不從活躍專家槽借用空間。僅能重用已證明不重疊的空閒區。未來允許借槽時，依[資源租約](07-runtime.md)在借出前凍結對照表，先驗回補來源、同時存活量與可恢復性。禁止未經允許把 GPU 工作改交 CPU。若借用導致運算者改變，另列實驗，不能計為只改 KV 常駐量。
 
 ### 選擇順序
 
