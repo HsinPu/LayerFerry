@@ -55,7 +55,7 @@ L2／L5 先保留舊清單並用測試替身改掉第一片的內容摘要，必
 | --- | --- | --- |
 | `inspected` | `inspection_id` 綁定檢查器版本、架構描述、分片順序、目錄摘要、當次檔案身分、長度與唯讀租約代次。可輸出視圖、缺件與容量候選 | 只限本次租約。不能保存為正式計畫、熱度、數值證據或前綴鍵。無預期完整摘要時到此為止 |
 | `verified` | 在相同檔案租約上串流重算全部有序分片摘要，逐一對照清單，再用角色、內容摘要、有效輸入契約建立 `model_id` | 任一片不符即作廢所有相依候選，記錄檔案角色和失敗階段。禁止只把原識別欄位換名 |
-| `validated` | 使用正式身分重建候選，複查布局、卡序、各池預算與[必要能力](01-modules.md#f01-受控查表能力)，產生綁定 `model_id, plan_id, build_id, snapshot_id` 的單次載入許可 | 檔案失去租約、建置或必需組合異動就重驗。更換資源快照只重算相依成本，內容未能保證不變時重驗檔案 |
+| `validated` | 使用正式身分重建候選，複查布局、卡序、各池預算與[必要能力](01-modules.md#f01-受控查表能力)及[歷史長度與能力範圍](07-runtime.md#n06-歷史長度與能力範圍)，產生綁定 `model_id, plan_id, build_id, snapshot_id` 的單次載入許可 | 檔案失去租約、建置或必需組合異動就重驗。更換資源快照只重算相依成本，內容未能保證不變時重驗檔案 |
 | `ready` | 實際配置符合計畫，隔離測試和事件核對完成，探測序列已清除 | 形狀偏差先阻止提交，再撤銷相應證據和依賴它的組合，見[啟動探測](07-runtime.md) |
 
 M1、L5 用兩個合成檔維持相同檔名、大小、目錄和預期摘要，只在第二個檔的資料區改一個 byte。兩份可算出相同成本，後者必須停在 `DIGEST_MISMATCH`。另測驗證後路徑改指其他檔案、單片換代、相同權重換模板。R1、R2 更換 DLL 或只提供單卡一列證據時，不得授權雙卡 512 列。
@@ -166,9 +166,9 @@ end = start + length
 - 核對 `tokenizer.ggml.model=gpt2`、`tokenizer.ggml.pre=qwen4`、248,320 個 token、相同數量的類型、247,587 個合併規則。token ID 必須在詞表內。單獨記錄模板原始 bytes、詞表及特殊 token 設定的摘要。
 - `tokenizer.ggml.eos_token_id=248046`、padding 為 248044，預設不自動加 BOS/EOS。PLE 的歷史分隔符號是 248044。生成停止集合依明確輸入契約建立，PLE 僅依其鍵切斷歷史。固定 token 重放不再套模板，聊天模式先渲染一次再分詞，沒有可驗證的模板時拒絕聊天模式。
 - PLE 的 16 組 offset 與詞彙大小必須成對、非空、不越界。此版本從 0 開始，各區間首尾相接，最後一組結束於 160,003,086。表末另有 498 列填充。不可將填充當作詞彙，也不可要求最後一個有效 ID 等於最後一列。具體查表測例見[長上下文](05-context.md)。
-- 首輪以 b11941 [標頭](https://github.com/ggml-org/llama.cpp/blob/b11941/include/llama.h)和[載入器](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model-loader.cpp)配對建置。用 `llama_model_load_from_splits(paths,2,params)` 明確傳入第一片、第二片，保持 UTF-8 路徑儲存有效。載入失敗需保留原始錯誤及分片序號。尚未確認此版本能執行本機檔案。
+- 首輪以 b11941 [標頭](https://github.com/ggml-org/llama.cpp/blob/b11941/include/llama.h)和[載入器](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model-loader.cpp)配對建置。用 `llama_model_load_from_splits(paths,2,params)` 明確傳入第一片、第二片，保持 UTF-8 路徑儲存有效。載入失敗需保留原始錯誤及分片序號。下方記錄這個建置的詞表失敗，尚未通過模型載入。
 - 核對 [Qwen4 計算圖](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp) 的 PLE、四路殘差、GDN 的 sigmoid 輸出閘門、QSA 索引、路由與共享專家。SM 7.5 的 BF16 先查後端支援，若指定轉換則將來源、目標型別、峰值、數值容差列入計畫。不得隱式降精度。
-- managed 的 `llama_decode` 回傳 0 才可提交。依該版標頭，1 表示沒有可用 KV 槽，−1 表示非法輸入，2 或小於 −1 可能保留部分已處理的微批次。部分成功不可原地重送，依[還原契約](05-context.md)處理。測試時要求指定位置的 logits，使用下一次 forward 前先複製必要資料。
+- managed 的 `llama_decode` 回傳 0 才可提交。依該版標頭，1 表示沒有可用 KV 槽，−1 表示非法輸入，2 或小於 −1 可能保留部分已處理的微批次。部分成功不可原地重送，依[還原契約](05-context.md)處理。測試時要求指定位置的 logits，下一次 forward 前先完成比對或依[輸出位置與診斷預算](03-placement.md#n08-輸出位置與診斷預算)複製必要資料。
 
 ### 固定輸入識別的重算方式
 
@@ -181,17 +181,60 @@ end = start + length
 
 執行時另記實際模板覆寫、模板參數、分詞器建置與是否解析特殊符號。若兩個後端的渲染文字或 token ID 不一致，先改成明確的固定 ID 重放，原聊天路徑保留未通過紀錄。
 
+#### 本機 b11941 詞表探測
+
+2026-12-20 在 Windows x64 用 b11941（`19ff817fb`）核對上表清單。依[同版結構](https://github.com/ggml-org/llama.cpp/blob/b11941/include/llama.h#L296-L329)及[分片介面](https://github.com/ggml-org/llama.cpp/blob/b11941/include/llama.h#L479-L494)，只驗目錄和詞表。兩個失敗發生在不同階段。
+
+| 入口與條件 | 觀察與處置 |
+| --- | --- |
+| [llama-tokenize](https://github.com/ggml-org/llama.cpp/blob/b11941/tools/tokenize/tokenize.cpp#L132-L141) 只給第一片 | 自動推導出檔名含 Q8 的第二片，找不到本機檔名含 Q6 的共用表。不改檔名，改驗明確清單 |
+| `llama_model_load_from_splits` 依序傳兩個實際路徑，`vocab_only=true, no_alloc=true, n_gpu_layers=0`、空裝置清單 | 已讀 70 個鍵和 912 個張量。建立詞表時回報 `unknown pre-tokenizer type: 'qwen4'` 並回傳空指標。單獨給上述工具 trunk40 也在詞表階段失敗 |
+
+本機 `llama.dll` SHA-256 為 `e6fd02e14c9f1d878120f6245f54250188a2b9cbf54543c26d4d10a01f580622`，`llama-tokenize.exe` 為 `d670e38e73214614888ad14a5f01fa012faecadd352fc8e533afba9a163c79e7`。[該版詞表分派](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-vocab.cpp#L2575-L2583)會拒絕未知類型。[載入順序](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama.cpp#L319-L339)先載入詞表，不能靠預先給 ID 免除這個條件。沒有配置推論權重、跑圖或測速。
+
+L2、L6、R1 各保留原始診斷。此建置對這份模型的 `vocab_load=unsupported`，回報 `CAPABILITY/UNSUPPORTED_PRETOKENIZER`。讀到目錄只能證明分片定位，未執行的算子仍為 unknown。替代建置或轉接器另建 build_id，依序重驗兩片、詞表、下方文字與區別測例、聊天模板及小輸入 logits。不得更改 GGUF 的 pre 欄或直接把其他分詞器名稱當成通過。
+
 ### 可重放的文字輸入
 
 本機上述模板在未指定思考選項時選 high，`preserve_thinking` 預設為 true。[Strata 方言轉換](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/serve/qwen4_dialect.py#L26-L66)會處理額外別名。LayerFerry 直接套用這份模板時只允許其原生值 `off / low / high / xhigh`。不把未知值自動改為 high。明確關閉與非 off 的等級衝突、明確開啟與 off 衝突，都在渲染前報 `INPUT`。其他模型讀自己的輸入契約。
 
 - 聊天測例顯式固定 `enable_thinking=false, reasoning_effort=off, preserve_thinking=true, add_generation_prompt=true`，另設保留原預設的對照。記錄渲染器與分詞器版本、參數的省略／明示、訊息角色、換行、特殊符號解析、渲染 bytes 摘要、ID 摘要、停止 ID 集合。停用思考僅是此測例條件。
 - L6 加入含前輪思考的繁中對話、換行與程式碼、字面特殊符號、只給 ID、互斥參數。先比最終渲染和 ID，再比 PLE 與 logits。外部 API 若只回文字，無法證明輸入相同就分組。固定 ID 不再套用聊天參數。
-- 首版以 token ID 停止，按位元組逐段解碼，保留不完整 UTF-8 尾段。遇無效序列或結束時仍有殘缺字元，依固定輸出政策以 U+FFFD 取代並記錄次數，原始 ID 不改。若開啟停止字串，須能跨 token 比對，保留可能成為停止字串的最長尾端至多 `最長停止字串 bytes − 1`，命中時不顯示停止符。空停止字串及未支援此能力的請求一律拒絕。
+- 首版以 token ID 停止。停止字串是選配，空字串、非法 UTF-8 或後端無對應能力時在接收前拒絕。輸出端按下節處理。
 
 **L6 的自然輸入。** 為[雙卡驗收](01-modules.md#f05-雙卡基準與通過條件)固定一份可重建的繁中材料。取本專案 [7441541 的架構文件](https://github.com/HsinPu/LayerFerry/blob/7441541b0bfc97a096c4336e8e5e190a71e5085b/docs/architecture.md) 的 Git blob，14,700 bytes，SHA-256 為 `7f6922728e5e35b5836279485b1584dbabcb887d7c2542f1e474a7524de02eb6`。讀原始 UTF-8 與 LF，無 BOM，連接兩份原文，不加分隔，關閉特殊符號解析、模板與自動 BOS／EOS。以固定建置一次分詞，取前 4,096 個 ID 作為獨立測例 `p2-text-v1`，不足就標為測例不成立。這是事前建立 ID 測例的規則，正式請求不做隱性截斷。
 
 基準產生者先保存分詞器版本、完整來源摘要與所選 ID 的小端摘要，再把同一份固定 ID 給兩條路徑。渲染與分詞一致性另用聊天案例驗證。`248044`、`248046`、合法的 0 各自測試，媒體輸入未啟用時不得用特殊佔位符推斷影像已載入。輸出端分開保存原始 ID、尚不能發布的 bytes 與已交付序號，恢復依[續跑所需的輸出狀態](05-context.md#f16-續跑所需的輸出狀態)。
+
+#### 離線分詞對照值
+
+2026-12-20 從第一片讀取原始詞表與合併順序，參照固定版 Strata 的[切分式](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/tools/strata_tokenizer.py#L64-L72)、[Qwen4 切分選擇](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/tools/strata_tokenizer.py#L171-L178)、[整段優先選項](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/tools/strata_tokenizer.py#L102-L103)和[整段命中規則](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/tools/strata_tokenizer.py#L434-L458)。不做 Unicode 正規化，對完整兩份連文切分。每段做 GPT-2 位元組映射，`ignore_merges=true` 時先查整段是否為單一詞，未命中才依合併順位做 BPE。
+
+用 Python 3.12.10、regex 2026.5.9 逐步合併，另用 tokenizers 0.23.2 的 Split、ByteLevel（不加前置空白、不再套內建切分式）與 BPE 計算。兩邊共用原始詞表與切分規則，全部 ID 一致且可還原原文。摘要按 [P2](01-modules.md#n02-自然輸入與滿長驗收) 及 F05 的無號 32 位小端格式逐個串接。
+
+| `p2-text-v1` 資料 | 數量 | SHA-256 |
+| --- | ---: | --- |
+| 兩份連文 | 29,400 bytes | `39067ecbfd200851e13258ddb7a838917e17eef8f03e194bbc1588535f3fd6cf` |
+| 完整 ID | 9,356 | `84e6eab7b2806e2c2f8b13eec35faad3b53497a06c9663246bb99dd15e4705db` |
+| 固定提示 ID | 4,096 | `6c6cc7b0d998b41af5b39339b6a2506ced514789d193ee44c1423fd6d24dc3f8` |
+
+這份繁中資料關掉整段優先仍得到相同 ID。L6 另用不含引號或空白的 `anjutnya`，開啟應為 `[155791]`，關閉會拆成 `[50341,330,22178]`。兩項都要對。這些值只建立可重放輸入，未證明聊天等價、原生詞表相容或自然生成滿長。
+
+### N11 末筆輸出與尾段處理
+
+**每一筆的順序。** 提交前先為最壞情況預留交付空間，在私有狀態處理 token，連同原始 ID、輸出序號與尾段一起提交。寫入者只消費已定案的 bytes，依[串流寫入與慢讀恢復](07-runtime.md#n15-串流寫入與慢讀恢復)派送。
+
+1. 停止 ID 和被隱藏的內容不加入可見位元組流。選配停止字串只比對可見原始 bytes，可跨 token。先遇到完整結尾者停止，同一結尾優先較長者，再按設定順序。捨棄命中的字串及其後內容。未命中僅保留仍可能成為停止字串的最長後綴，至多 `最長停止字串 bytes − 1`。
+2. 將確定可見的部分交給 [UTF-8 增量解碼器](https://encoding.spec.whatwg.org/#utf-8-decoder)。保留最多 3 個未滿 bytes，無效序列以 U+FFFD 取代並累計，記錄來源序號範圍。停止比對和 UTF-8 尾段分開保存。單筆空間須含原有兩個尾段、最大新 token 及替代字元展開，必要時按輸入總 bytes 的三倍保守預留。
+3. 已知正常用完配額或遇停止 ID，先放行未命中的字串前綴。命中停止字串只放行命中前的資料。再結束解碼，把殘缺字元的替代 bytes 併入**同一筆末序號**，之後才能核發該筆寫入。停止 ID 本身不顯示，該筆仍可攜帶前文。沒有取樣就沒有終結序號。取消或當步故障不合成尾筆，未發布狀態依 F04 丟棄或保留供合法重試。
+
+| L6、C5、R6 的輸入與結束原因 | 必須看到的結果 |
+| --- | --- |
+| 唯一 token 為 `E4`，上限 1 | 第 1 筆送 `EF BF BD`，替代一次，無第 2 筆 |
+| `E4` 後接 `B8 AD` 或 EOS | 第一筆零 bytes。第二筆分別送「中」或一個替代字元，首字時間只在有可見內容時產生 |
+| 停止字串 `AB`，先出 `A` | 到上限送 A，下一筆若是 B 則兩筆皆不顯示該字串。若先取消，不另行補送 A |
+
+每例比對取樣數、可見 bytes、替代次數、寫入與確認序號。檢查點保留未滿的兩種尾段，續跑不可重新解碼已定案的文字。
 
 ## 6. 驗收
 
@@ -202,6 +245,6 @@ end = start + length
 | L3 | 截斷、重疊、未對齊、整數溢位、Q8_0 首軸 33，另測 A=24 | 非法區段報 `INVALID_RANGE` 並定位可疑區段。A=24 的合法對齊檔另報後端不相容 |
 | L4 | 未知量化、漏一個 gate、錯誤壓縮率、兩種表示同時出現 | 回報第一個不相容鍵與完整缺件表，對模型不支援與後端不支援分開分類 |
 | L5 | 比較各視圖首尾列、專家 0 與 255，修改一個權重 byte | 前者與同版本衍生檔逐列核對，後者即使目錄不變也必須摘要失敗。故障注入只對合成檔進行，目錄試算不能輾轉授權舊計畫 |
-| L6 | 繁中、程式碼、空白、換行、特殊符號、已切詞序列 | 比對模板結果、token ID、PLE 列號、第一步 logits 與跨 token 的 UTF-8 尾段。模板不一致時停止做速度比較 |
+| L6 | 繁中、程式碼、空白、換行、特殊符號、已切詞序列 | 比對模板結果、token ID、PLE 列號、第一步 logits 與跨 token 的 UTF-8 尾段。另驗整段優先、正常尾段和取消。模板不一致時停止做速度比較 |
 
-2026-12-20 已用本機檔案驗算 L1 的目錄和區間，並核對三個目錄摘要。這次未重跑整檔雜湊、載入計算圖、執行 L5 的內容比對或生成文字。
+2026-12-20 已核對兩片完整 SHA-256、三個目錄摘要、L1 的區間與上方離線輸入。b11941 的詞表探測未通過。尚未逐列驗完 L5、載入計算圖或生成文字。

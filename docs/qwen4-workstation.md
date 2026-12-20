@@ -14,7 +14,7 @@
 | Strata 啟動檔、執行設定 | Terminal v0.2.28，Q8 GGUF、INT8 KV、32,768 個常駐 KV 位置、prefill 4096 | 是設定資料。磁碟上的 `gpu` 值為 0，單看這個值會誤判實際分工 |
 | 本機 8082 的 `/health`、`/v1/status` | Qwen4-35B-A3B UD-Q8_K_XL 已載入，引擎 0.1.79，最大長度 1,048,576，請求與服務槽數均為 1 | 證實此服務的配置。尚未驗證 1M 長文品質或多請求能力上限 |
 | `/v1/telemetry` | `resolved=true`，來源 `engine_start_log`，自動切成 GPU 0 第 0–20 層、GPU 1 第 21–39 層 | 啟動時的分配。每卡執行時間、重疊率、命中率仍需追蹤 |
-| 本機 llama-server | Windows CUDA 12.4 目錄，`--version` 為 b11941、19ff817fb | 查了版本與說明，尚未以同一模型驗證 |
+| 本機 llama-server | Windows CUDA 12.4 目錄，`--version` 為 b11941、19ff817fb | 服務端僅查版本與說明。12 月 20 日另用同版 DLL 指定兩片，[詞表探測](design/02-gguf.md#本機-b11941-詞表探測)失敗，未執行推論 |
 
 使用 [CUDA 同儕存取查詢](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__PEER__ACCESS.html) 與 [Strata 遙測欄位定義](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/TERMINAL_TELEMETRY_FIELDS.md) 解讀結果。當時兩張卡都已有大量顯存占用，以下不假設能與現有服務並行再載入一份模型。
 

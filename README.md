@@ -23,9 +23,13 @@ LayerFerry 是為本機 MoE 模型規劃的 Windows 推論引擎。設計目標�
 
 [Strata v0.2.35 原始碼對照](docs/strata-audit.md)涵蓋 64 組模組，列出可沿用的設計、缺口及驗收依據。首輪優先查證實際執行的後端、磁碟查表是否仍建立整表副本，以及轉換精度、暫存和輸出列造成的顯存峰值。
 
+2026-12-20 用本機 llama.cpp b11941 指定原始兩片，可讀到 912 個張量的目錄，但[建立詞表時無法辨識 `qwen4`](docs/design/02-gguf.md#本機-b11941-詞表探測)。仍需以相容建置驗證完整載入與推論。
+
 ## 詳細設計
 
-先讀[架構與驗收計畫](docs/architecture.md)，或從[二十項跨章設計索引](docs/architecture.md#跨章設計索引)查閱各項決策和負責章節。八章共規劃 53 組驗收案例。[雙卡基準](docs/design/01-modules.md#f05-雙卡基準與通過條件)以 4,096 個輸入、最多 128 個輸出分開檢查提早停止、固定重放與真實生成。先用[合成小模型](docs/p1-reference.csv)比對基本計算，再以[真實權重的算子參考](docs/design/08-verification.md#f08-真實權重的算子參考)核對實際 Q8 分片。
+先讀[架構與驗收計畫](docs/architecture.md)，或查[二十項跨章設計](docs/architecture.md#跨章設計索引)和[十五項複查決策](docs/architecture.md#十五項複查決策)。兩份索引對應八章共 53 組驗收案例。
+
+[雙卡基準](docs/design/01-modules.md#f05-雙卡基準與通過條件)以 4,096 個輸入、最多 128 個輸出分開檢查提早停止、固定重放與真實生成。滿長驗收要求[預先選定的自然提示](docs/design/01-modules.md#n02-自然輸入與滿長驗收)至少一例生成滿 128 個。先用[合成小模型](docs/p1-reference.csv)比對基本計算，再以[真實權重的算子參考](docs/design/08-verification.md#f08-真實權重的算子參考)核對實際 Q8 分片。
 
 | 設計 | 要解決的問題 |
 | --- | --- |
