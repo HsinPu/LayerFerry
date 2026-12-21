@@ -15,7 +15,7 @@
 | tiny-one | [42]，T=1，僅觀察 | 一次 forward，末列 248,320 個有限 logits，無輸出序號 |
 | tiny-ple | [7,0,42]，T=3，整段及 2+1 | 第 1 層消費端在最後一列取第 06 章指定 16 個值 |
 | tiny-replay | I=32、F=8、T=40、C=8，使用下列公式 | 提示四票，前三票 observe，第 4 票起 force。共 11 次 forward、39 個已處理位置、8 個強制結果、7 次送回、尾端 705，sampled=0 |
-| tiny-greedy | 同 32 個提示，最多 8 次取樣、F=0 | 第 n 次停止時共 4+n−1 次 forward，位置 32+n−1。最後一項待送回，停止 ID 計數。另注入第 1、4、8 次停止及八次均未停止 |
+| tiny-greedy | 同 32 個提示，C=8、T=40，最多 8 次取樣、F=0 | 第 n 次停止時共 4+n−1 次 forward，位置 32+n−1。最後一項待送回，停止 ID 計數。兩個停止 ID 各注入第 1、4、8 次，另跑八次均未停止 |
 | tiny-long | T=4,224、C=512，沿用 F05 合成 4,096+128 強制續段 | 135 次 forward，4,223 個位置。另以第 05 章的短常駐策略驗外移。不計入自然滿長 |
 
 `id[t]=(17×t+42) mod 8192`，分別取 [0,32)、[32,40)。依 F05 的 uint32 小端串接，SHA-256 依序為 `a75876c9ea17f26afb8d50a2e7f9910e1024f1facf2f7e221205095bf791edf8`、`6fa59fa6a42822fd812108f6f5f7e4380d7d6203589bf31cc1d0bc3b3ab4f392`。強制首項 586，末項 705，套用 X03。未授權的輸入、錯誤續段、T=39 必須在派票前拒絕。
@@ -24,24 +24,40 @@
 
 ### Y13 測試執行器
 
-以下為規劃介面，尚未提供可執行檔。`layerferry test tiny <目標> --suite <清單> --out <新目錄>` 將測試與一般推論隔離。清單先鎖來源、參考建置、案例、各變體、必要性、資源上限、時限及預期錯誤。解析後列出依賴，拒絕重複鍵、循環、漏列和偷偷降級。測試注入器不得出現在正式計畫。
+以下為規劃介面，尚未提供可執行檔。`layerferry test tiny <目標> --suite <清單> --out <新目錄>` 將測試與一般推論隔離。`report` 必帶 `--resume <舊目錄>` 取得唯讀輸入，只在新目錄寫報告，不重跑。清單先鎖來源、參考建置、案例、各變體、必要性、資源上限、時限及預期錯誤。解析後列出依賴，拒絕重複鍵、循環、漏列和偷偷降級。測試注入器不得出現在正式計畫。
 
 | 目標 | 前置與產物 |
 | --- | --- |
-| `verify`、`reference` | T00 三檔與映射清單 → T01 的 A、B 參考包，另附原有合成結果 |
-| `operators`、`cpu` | T01 → Y07 獨立算子 → T02 CPU 全圖。cpu 範圍再呼叫 `quant` 執行 Y11 Tiny 組，只承接通過的 FP32 對照 |
+| `verify`、`reference` | `verify` 只跑 T00 三檔與映射清單。`reference` 另跑 T01 的 A、B 參考包及原有合成結果 |
+| `operators`、`cpu` | T01 → Y07 獨立算子 → T02 FP32 全圖 → `quant`（Y11 Tiny 組）。`cpu` 需全部通過 |
 | `gpu`、`dual` | T02 → T03 單卡 → T04 雙卡。每段另驗目標裝置算子 |
-| `experts`、`ple`、`kv` | 各從 T04 分支到 T05、T06、T07。分支失敗不阻止無相依的診斷 |
-| `integration`、`mtp` | 前者按 Y10 取 T05、T06 及 T07 單項的證據，含 T07 磁碟聯測，無須等待 T07 彙整完成。後者按 Y05 選配，須先通過 T07 的 KV 及磁碟聯測 |
+| `experts`、`ple`、`kv` | 各從 T04 分支到 T05 的兩個比例、T06、T07-KV。`kv` 只授予單項，T07 彙整另驗 |
+| `integration`、`mtp` | 前者按 Z10 執行所有可達格。後者只依賴 T07 彙整及草稿圖核對，可單獨排入必要前置 |
 | `all`、`report` | all 排程所選範圍並執行 T09。report 唯讀驗證既有結果，不能產生缺失的試跑證據 |
 
-**M1、M4、M6。** 每一格帶 `suite_id, case_id, variant_id, attempt, run_id`。`--resume <舊目錄>` 只重用同清單、同建置、同上游摘要且驗封通過的完整格，實機仍重驗租約和預算。失敗、取消、未封存及相依者建立新嘗試。舊失敗保留，禁止從三次不同套件挑成功值。紀錄與退出碼見第 07 章。
+**M1、M4、M6。** 每一格帶 `suite_id, case_id, variant_id, batch_id, attempt, run_id`，完整格由第 07 章 Z11 定義。`--resume <舊目錄>` 只重用同清單、同建置、同上游摘要且驗封通過的完整格，實機仍重驗租約和預算。失敗、取消、未封存及相依者建立新嘗試。舊失敗保留，禁止從三次不同套件挑成功值。紀錄與退出碼見第 07 章。第一個開發範圍僅 `verify`，見[最小清單](../start-plan.md#第一份測試清單)。
 
 **Y03、Y04 切票。** 單純觀察用零輸出額度，強制續段另走 X03。tiny-replay 的 11 票僅適用 C=8。切成 C=1、4、8、32 時分別有 39、15、11、8 票，全部處理 39 列。換 C 時按絕對位置比對交集，全列組補齊其餘位置。診斷列只觀察，僅原訂動作列可取樣或強制。KV 邊界組按第 05 章逐票提交，不能用微批次取代。
 
+### Z10 可獨立執行的測試節點
+
+**M1、M6、R2、V4。** 指定單一目標時先展開必要前置，再驗既有證據或依序排程。未申請的選配不自動執行。`all` 依清單的 `scope` 評估。`report` 僅讀封存結果，先重驗原始套件的所有批次，包括失敗紀錄。個別命令的成功只限所選目標。T09 讀取既有節點狀態，即使不完整仍能出報告。
+
+| 節點 | 直接依賴 | 用途 |
+| --- | --- | --- |
+| T05-75、T05-50 | 各自只需 T04 | 比例失敗互不阻塞。`experts` 要兩者通過 |
+| T06、T07-KV | 各自只需 T04 | 分別驗磁碟和 Y04 全部單項，T07-KV 也含長例與回復 |
+| T07-Disk-KV | Y10 的 100% 磁碟單項格及外移單項格，分別依賴 T06、T07-KV 和同票基準 | 固定 100% GPU、direct、old_pages，亦為 Y10 的一格 |
+| T07-Complete | T07-KV、T07-Disk-KV | 唯讀彙整兩者。T05 失敗仍可完成 |
+| T08 | T07-Complete 及已確認的 Tiny 草稿圖 | 選配，不等待兩種 CPU 比例或全矩陣 |
+| integration | 依第 07 章展開 12 格，另檢查兩個三項全開組的故障測例 | 缺少一格也要報其餘格及受阻原因 |
+| T09 | 所選範圍的結果清單 | 工作站要求 T07-Complete 與 integration，不能以單次子命令成功替代 |
+
+T00 使用本機三檔、對照 CSV、最小清單和離線驗證器。`scope=verify` 首批只接受 `verify`。擴充後，`scope=cpu` 的 `all` 要求 T00、T01、T02 和 T09，`scope=workstation` 另需 T03–T07、聯測及收尾。T01 另需 Y12。T03 以 T02 全部通過為前置，T04 需要 T03。`quant` 單跑只展開到 T02 的 FP32 子節點再量化，不能回呼 `cpu` 造成循環。候選全圖、正式模型與測速不得成為建立參考的前置。沒有 GPU 時能完整執行 CPU 範圍，Y02 的 GPU 子例與 T05 真實派送延到對應節點。
+
 ## 1. 目錄與依賴方向
 
-建議核心採 C++20 和 CMake。CUDA、llama.cpp 由各自的轉接層引入。Python 只用於產生小型參考資料和分析報告。先做離線檢查與計畫，讓沒有 CUDA 的機器也能檢驗契約。
+建議核心採 C++20 和 CMake。CUDA、llama.cpp 由各自的轉接層引入。Python 用於隔離的參考推論、測例與報告，正式 CLI 不連結 Python。先做離線檢查與計畫，讓沒有 CUDA 的機器也能檢驗契約。
 
 ```text
 LayerFerry/
@@ -50,7 +66,7 @@ LayerFerry/
 ├─ include/layerferry/           公開契約、Result、識別碼與唯讀描述
 ├─ src/
 │  ├─ cli/                       參數、組態合併、結束碼與輸出
-│  ├─ model/                     GGUF 目錄、Qwen4 規則、詞表與輸入識別
+│  ├─ model/                     Safetensors 與 GGUF 目錄、Qwen4 規則、詞表與輸入識別
 │  ├─ storage/                   只讀區段、列快取、非同步讀取與取消
 │  ├─ hardware/                  裝置、NUMA、預算快照、傳輸校準
 │  ├─ planner/                   純計算的配置搜尋與驗算
@@ -157,7 +173,7 @@ Engine.close()                                 → DrainReport
 - `Backend.load` 後先比較 `planned_device / allocated_device`、常駐型別、實體區間和副本。在私有測試序列跑最短路徑，收集 `executed_device, kernel, input_rows, output_rows, bytes, fallback_reason`。能在載入時判定的錯誤須在 Ready 前拒絕。只在特定形狀出現的偏差最晚在該步提交前拒絕，註銷該能力紀錄。探測序列清空後才接正式請求。
 - 回報區分模型、請求與步驟。共用資料按 `allocation_id` 去重，事件另有 `event_id, dependency_ids, stream_id, plan_id`。只有匯總數據時逐項量測填 `null` 並附 `aggregate_only`，不能拿期望值填補。
 
-**雙卡轉換反例。** 對原始 41 層含一個 NextN 的兩片，b11941 [讀取全部層](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model.cpp#L1345-L1348)，[全卸載另計輸出位置](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model.cpp#L2298-L2300)。指定層分割、`n_gpu_layers=-1`、比例 a:b、無自動調整與覆寫時，[分配函式](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model.cpp#L1563-L1617)把 `i / 42 < a / (a+b)` 的位置給首卡。只數主層 0–39，1:1 得 21+19，21:19 得 23+17，20:22 才是 20+20 的探測候選。省略比例時按可用顯存。輸入層預設指定 CPU，因此仍須另驗 embedding。改用 40 層 trunk、其他版本或 Strata 時重建位置規則。M2／M3 同時驗證比例、實體配置與執行事件。
+**雙卡轉換反例。** 對原始 41 層含一個 NextN 的兩片，b11941 [讀取全部層](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model.cpp#L1409-L1412)，[全卸載另計輸出位置](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model.cpp#L2445-L2447)。指定層分割、`n_gpu_layers=-1`、比例 a:b、無自動調整與覆寫時，[分配函式](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model.cpp#L1660-L1710)把 `i / 42 < a / (a+b)` 的位置給首卡。只數主層 0–39，1:1 得 21+19，21:19 得 23+17，20:22 才是 20+20 的探測候選。省略比例時按可用顯存。輸入層預設指定 CPU，因此仍須另驗 embedding。改用 40 層 trunk、其他版本或 Strata 時重建位置規則。M2／M3 同時驗證比例、實體配置與執行事件。
 
 ### F01 受控查表能力
 
@@ -295,7 +311,7 @@ M6、C4、W4、V3 在第 1、17、64、128 個結果位置分別讓觀察值為 
 
 上表只適用於每層都運算全部列的 `all_rows` 對照。20+20 時兩卡各有 675,680 筆路由。若殘差經主機中轉，兩段合計 138,379,264 bytes，另計控制資料及取樣。有效列數、實際布局與融合呼叫分欄。
 
-**生成模式。** 要求明確的 `output_row_ids`，逐微批次記錄 logits 要求列、實際最後層 FFN 列、動作列與原始位置的映射。[Strata 的輸出選取](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/program/logits_selection.hpp#L9-L22)限制保存列，b11941 的[末層裁列](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L472-L494)在[特定條件](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-graph.h#L993-L1000)下還會省略部分 FFN 計算。兩者不可用同一計數推斷。KV、循環及卷積狀態仍須更新到所有已處理位置。
+**生成模式。** 要求明確的 `output_row_ids`，逐微批次記錄 logits 要求列、實際最後層 FFN 列、動作列與原始位置的映射。[Strata 的輸出選取](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/program/logits_selection.hpp#L9-L22)限制保存列，b11941 的[末層裁列](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L525-L563)在[特定條件](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-graph.h#L1087-L1094)下還會省略部分 FFN 計算。兩者不可用同一計數推斷。KV、循環及卷積狀態仍須更新到所有已處理位置。
 
 若 8 塊 prefill 共 r 列實際進入末層 FFN，其他層不裁列，127 個 decode 各處理一列，則路由數為 `8 × (39 × 4096 + r + 40 × 127)`。每塊只算最後一列時 r=8，總數 1,318,656，A 為 675,680，B 為 642,976。M6、D3 依各層實際有效列及已核准的裁列條件驗算。無法解釋的缺列仍失敗。P2 預設每塊要求末列，證明後端是否裁列，全列偵錯另跑，分開列帳及比較。
 
@@ -313,12 +329,12 @@ M6、C4、W4、V3 在第 1、17、64、128 個結果位置分別讓觀察值為 
 
 ### F11 錯誤處置與缺值
 
-`category` 決定處置範圍，`code` 給出首因，`phase` 指向發生階段。下表的結束碼供單次 CLI 使用。0 表示要求的操作已完成。成功的 inspect 可以含試算，bench 缺必要證據則回 9。服務逐請求回傳相同錯誤物件，不因請求錯誤退出整個程序。
+`category` 決定處置範圍，`code` 給出首因，`phase` 指向發生階段。下表的結束碼供 inspect、plan、run、bench 等單次操作使用。`test tiny` 將內層結果記作 `inner_exit`，外層固定依[執行器規則](07-runtime.md#執行器證據與退出碼)彙整。0 表示要求的操作已完成。成功的 inspect 可以含試算，bench 缺必要證據則回 9。服務逐請求回傳相同錯誤物件，不因請求錯誤退出整個程序。
 
 | 類別與結束碼 | 代碼舉例與時點 | 本次操作的處置 |
 | --- | --- | --- |
 | `INPUT` 2 | `EMPTY_INPUT, CONTEXT_LIMIT, NO_VALID_TOKEN, OPTION_CONFLICT` | 解析或入場即拒絕，既有模型保留。步中遮罩無解只中止該步並結束請求 |
-| `MODEL` 3 | `INVALID_RANGE, SHARD_MISMATCH, DIGEST_MISMATCH, LIMIT_EXCEEDED` | 關閉未交接租約。限制超標區分於內容不符，不以舊計畫替代 |
+| `MODEL` 3 | `INVALID_HEADER, INVALID_RANGE, SHARD_MISMATCH, DIGEST_MISMATCH, LIMIT_EXCEEDED, SOURCE_CHANGED` | 關閉未交接租約。限制超標區分於內容不符，不以舊計畫替代 |
 | `CAPABILITY` 4 | `DIRECT_IO_UNSUPPORTED, UNSUPPORTED_OP, UNSUPPORTED_PRETOKENIZER, UNVERIFIED_CAPABILITY` | 探測缺項、形狀或指定路徑不支援時列出必要證據，不降級 |
 | `BUDGET` 5 | `EXPERT_CAPACITY, POOL_LIMIT, QUEUE_FULL, RESOURCE_RACE, OOM` | 列出池和缺額。僅在自動載入期間遭遇後兩碼，且尚未接受請求時，可排空後重規劃一次 |
 | `PLACEMENT` 6 | `DEVICE_MISMATCH` | 拒絕與計畫不符的配置與執行位置，失效能力須重測 |

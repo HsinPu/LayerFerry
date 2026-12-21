@@ -8,14 +8,23 @@
 
 [回到 Tiny 測試順序](../architecture.md#tiny-qwen4-測試順序)
 
-**T06，W1–W6。** 先在 T04 的全 GPU 專家組只更換 PLE 來源。第 1 層的 `ple.ple_embedding.ngram_embedding.shard_i.weight` 有 128 份 [72,1] BF16。對照 [Transformers 查表計算](https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L718-L821)，執行時另記實際來源提交。下列數字由第 02 章固定權重重算。
+**T06，W1–W6。** 先在 T04 的全 GPU 專家組只更換 PLE 來源。第 1 層的 `ple.ple_embedding.ngram_embedding.shard_i.weight` 有 128 份 [72,1] BF16。對照 [Transformers 查表計算](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L847-L901)，執行時另記實際來源提交。下列數字由第 02 章固定權重重算。
 
 1. **重建。** 依數字 i=0…127 沿第 0 軸串接，禁止字典序。邏輯列 r 對應 shard=⌊r/72⌋、片內 r mod 72。從原檔直接取值時用 52,600 加該張量 data_offsets 起點再加 2×片內列號。不要假定各片在原檔連續。讀出三個 I64 張量，乘數沿用 C2，桶長依次為 `[521,523,541,547,557,563,569,571,577,587,593,599,601,607,613,617]`，offset 為排除本項的前綴和。有效列 [0,9186)，其餘 30 列為填充。
 2. **獨立來源。** 第一組直接在 RAM 依原分塊查詢。第二組以明確授權的測試資料目錄串流建立獨立 BF16 表，無表頭、低位 byte 在前，9,216 列共 18,432 bytes。另在末尾填 2,048 個零 bytes 至 20,480，供 4 KiB 條件合適的直接讀。只准讀有效列，記原檔、衍生檔、映射規則與兩個摘要，驗畢才發布。不得修改原權重。先驗 buffered，再驗 direct，各自重開、走 X05。若整個來源仍由參考後端映射，限於數值對照。受控組須證明跳過原表配置及映射，按 F01 驗證。
-3. **資料流。** 每位置 16 頭，每頭 1 個 BF16，緊密 32 bytes，還原為 16 個 FP32 值後送入原投影，形狀 [N,16,1]。39 列及 4,223 列有效量為 1,248 及 135,136 bytes。每列 2 bytes 且起點偶數，4 KiB 不會跨塊。W3 跨塊仍用正式 Q8。先用 cache_rows=0，再用 16 列四路快取，分別測 (在途,預取)=(1,0)、(2,0)、(2,1)，(1,1) 須拒絕。
+3. **資料流。** 每位置 16 頭，每頭 1 個 BF16，緊密 32 bytes，還原為 16 個 FP32 值，以 [N,16,1] 交接後按頭序展平為 [N,16] 再送入投影。39 列及 4,223 列有效量為 1,248 及 135,136 bytes。每列 2 bytes 且起點偶數，4 KiB 不會跨塊。W3 跨塊仍用正式 Q8。先用 cache_rows=0，再用 16 列四路快取，分別測 (在途,預取)=(1,0)、(2,0)、(2,1)，(1,1) 須拒絕。
 4. **實體驗收。** 測 71/72、2,047/2,048、9,185/9,186，末項入場拒絕。逐步比對列號、原始 bytes、解碼、卷積、logits。故意交換 shard 2、10，截短末塊、打亂完成、取消後同鍵再讀。依 X06、X07 驗發送先後與舊代清理。錯誤列不得污染快取。表僅五個對齊區塊，冷暖延遲不得外推正式 NVMe 吞吐量。
 
 **固定對照。** 表本體 SHA-256 `bb517bb5ec8c5f07cb098fc6915df0a071901fa69bd9753781692676f6fa9a15`，補零後 `17709b9afc721b7640c3aff93065840e0263c13c01985e445347efc64042a3d5`。當前 42、前文由近到遠 0、7 的列依序為 `[190,862,1286,1954,2348,3164,3609,4103,4777,5511,6116,6608,6868,7490,8320,9125]`。冷啟且僅此列需求時，去重後五塊，頭序串接 32 bytes 的 SHA-256 為 `d491a55fd6cf8d704fb47e8a6f986722e372c6b0b38817a9bef691b30c6469af`。本輪僅在記憶體重建比較。
+
+### Z04 查表後的 PLE 運算
+
+**C2、W4、V2、V3。** 依[上游門控與卷積](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L938-L985)及[加入主幹的位置](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L1567-L1590)逐列驗證。第 1 層收到的 X 是四路殘差，尚未做本層注意力 HC。每頭一個值，不能把頭當 token 批次。
+
+1. Tiny 查得 e[16]。Key 投影 [32,16] 得四路各 8 維，與 X 各自套用 norm_key、norm_query。Value 投影 [8,16] 得 8 維 v，廣播到四路。三種 PLE 正規化均依 Z01，不能把 32 維合併求均方。
+2. 每路算 `s=dot(K,Q)/√8`、`g=sigmoid(sign(s)×sqrt(max(abs(s),1e−6)))`、`V=g×v`。sign(0)=0。固定 s 為 −4、−1e−8、0、1e−8、4，依次期望 g 約為 0.11920292、0.49975、0.5、0.50025、0.88079708。負號與零值分開測。
+3. 將 V 的四路攤平前逐路套 norm_conv 得 U。通道 c 的 `C[t,c]=SiLU(Σ w[c,k] U[t−9+3k,c])`，k=0…3。起點前補零，跨票保存 U，不能存原 V 或卷積結果。各通道獨立，輸出 `X+(V+C)` 只加入一次。分隔 ID 只影響查表，不清卷積。
+4. 用 10 列單通道脈衝及四個不同權重驗 0、3、6、9 的響應。比較整段、9+1、3+3+4，替換為 RAM、buffered、direct 時保持相同 X。保留 e、K、Q、v、s、g、V、U、卷積前後及 HC 入口，錯誤對應第一個不同張量。正式模型改用 F08 的 2,048 維與各自 gamma。
 
 ### Y09 快取衝突與大型磁碟測例
 
@@ -32,9 +41,22 @@
 
 **獨立壓力組。** 使用專案外新檔，不改模型及列號公式。分別生成 67,108,864 與 1,073,741,824 bytes，4,096 bytes 一塊，16,384／262,144 塊。第 b 塊第 j 個 8-byte 字為小端 u64 `512×b+j`，j=0…511。串流產生，核對長度、全檔摘要及首末字。讀方直接從絕對位移重建期望，不把測試字解作 BF16。禁止用稀疏檔或任意模型權重填補。
 
-1. 每檔各做循序全掃、`b=(8191×i+17) mod 塊數` 的全排列及 4,096 次熱點輪讀前八塊。另用相距 4 塊的五鍵輪替壓四路組。先單槽無預取，再雙槽有無預取，buffered 與 direct 分案。記應用快取初態，無系統快取證據不得稱實體冷讀。
+1. 每檔各做循序全掃、`b=(8191×i+17) mod 塊數` 的全排列及 4,096 次熱點輪讀前八塊。另依 Z09 的鍵定義壓四路組。先單槽無預取，再雙槽有無預取，buffered 與 direct 分案。記應用快取初態，無系統快取證據不得稱實體冷讀。
 2. 注入截斷、區塊對調、相同鍵取消重發及過期完成。驗內容、請求數、合併數、實際回傳 bytes、等待分位數與峰值。無對齊能力或磁碟空間不足記受阻。清理限本次擁有的檔案。此組只授予 storage 壓力證據。
-3. Y10 每次聯測仍讀固定 Tiny 衍生檔。依邏輯頭序對照 RAM 參考，保留資料到達、GPU 投影開始及主機 KV 搬移時間。人工大檔另案競爭時標示附加負載，不列入基線。
+3. Y10 的磁碟格使用固定 Tiny 衍生檔，RAM 格不發磁碟查表請求。依邏輯頭序對照 RAM 參考，保留資料到達、GPU 投影開始及主機 KV 搬移時間。人工大檔另案競爭時標示附加負載，不列入基線。
+
+### Z09 壓力檔的三種單位
+
+**W3–W6。** 僅在 Y09 合成壓力組開啟區塊快取。每個合成字為一個 8-byte 邏輯列，列號 r=512b+j，位移 8r。區塊號 b=⌊r/512⌋。真實 Tiny 仍用 2 bytes 一列，正式 Q8 用 136 bytes，兩者均不共享合成標籤。
+
+| 模式 | 查詢與預期 |
+| --- | --- |
+| 僅 I/O | 兩級關閉，逐筆等待，關預取。依全排列讀完整塊，驗每個字及末塊，應用層發送次數等於塊數 |
+| 僅列 | 16 列四路，組號 r mod 4。依序讀 0、4、8、12、16，留後四列。再讀 0 應未命中。這五列同屬區塊 0 |
+| 僅塊 | 16 塊四路，組號 b mod 4。用區塊 0、4、8、12、16，j=0，保留末四塊。讀第 16 塊的 j=1 應命中 |
+| 兩級 | 空快取依次讀列 0、1、0、512、513。列命中 1，餘下查塊命中 2，實體要求 2 筆共 8,192 bytes |
+
+獨立命名空間包含來源摘要、代次、單位及粒度。先查列再查塊，兩者分別更新 LRU，列保存副本，淘汰塊不撤銷有效列。基準逐筆完成，合併與預取另案統計。分列邏輯請求、各級查詢與命中、在途合併、實際發送和完成 bytes。不得把應用要求量當成硬體實讀量。
 
 ## 1. 直接看一個 token 的路徑
 
@@ -154,7 +176,7 @@ W2 的四次造訪預設 state_id 為 0、1、2、3。以有狀態的合成層 1
 
 [Strata 的一般引擎](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/program/generate.cpp#L1228-L1236)與 [q4lite](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/q4lite/q4_main.cpp#L401-L427)有不同選擇規則。前者提供直接讀、映射與 RAM 模式，後者還按剩餘空間選擇。其[列讀取器](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/ngram/ple_reader.cpp)使用有限快取與非同步工作。本機 Q8 表的列長由 [Q8_0 型別](https://github.com/Niko1221/Strata/blob/v0.2.28/engine/src/kernels/ngram.cpp#L220-L229)與實際形狀計算，不能沿用其他量化表的 90 bytes。這些是來源參考，不能據此判定目前 Strata 服務的讀取模式。
 
-[llama.cpp b11941 的查表圖](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1299-L1314)會從模型張量擷取各列。只設定 mmap 或將張量指派到 CPU，無法證明使用了受限的直接讀取器。P0 按[受控查表能力](01-modules.md#f01-受控查表能力)確認能否跳過整表常駐並注入等價的列向量。若無法控制，保留後端代管基準，把直接讀路徑列為需要擴充的能力。
+[llama.cpp b11941 的查表圖](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1452-L1470)會從模型張量擷取各列。只設定 mmap 或將張量指派到 CPU，無法證明使用了受限的直接讀取器。P0 按[受控查表能力](01-modules.md#f01-受控查表能力)確認能否跳過整表常駐並注入等價的列向量。若無法控制，保留後端代管基準，把直接讀路徑列為需要擴充的能力。
 
 **比對時先辨識實際入口。** [v0.2.35 的程式選擇](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/strata_control/qwen4_family.py#L242-L267)和[套件清單](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/strata_control/qwen4_family.py#L275-L282)把一般 Qwen4 發行路徑導向主程式。`q4_lite` 也可能只是編譯時的[模型幾何名稱](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/geometries/q4_lite.hpp#L7-L24)。獨立 `q4lite` 原始碼仍存在，不能據此推斷本機 Q8 的 CPU、PCIe 或專家快取策略。每次比對都要核對輸入為原始 GGUF、轉換後 pack 或 .strata，實際執行檔、啟動參數及引擎回報分欄。
 
@@ -164,10 +186,10 @@ W2 的四次造訪預設 state_id 為 0、1、2、3。以有狀態的合成層 1
 | --- | --- | --- |
 | loader | 仍然驗證兩片及完整表的形狀、型別、位移與摘要。只保留來源描述和租約，跳過原表的資料配置、映射、預取及轉換 | 建圖前後核對分配紀錄，若第三方載入器必須綁定整表，回報 `CAPABILITY` |
 | model／storage | `issue → collect` 回傳按原始 ticket_row、head 排列的 Q8_0 列，附列號、有效長度、scope、來源版本和完成狀態 | 驗證預取與實際列號完全相同。必要列不完整就讓相依步驟失敗，不能補零繼續。未採用的預取依 N10 處理 |
-| backend | 在[原查表結果](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1298-L1312)處以單一輸入替代整表 gather，按本次[微批次與裁列映射](01-modules.md#f03-微批次與裁列映射)供給 `[N,16,128]`，連續順序為 token、頭、維度，最後一維最快。保留原有投影、門控、卷積與殘差 | 逐階段比對原始列、解碼向量、投影、第 1 層輸出及最終 logits，見[數值驗收](08-verification.md) |
+| backend | 在[原查表結果](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1452-L1470)處以單一輸入替代整表 gather，按本次[微批次與裁列映射](01-modules.md#f03-微批次與裁列映射)供給 `[N,16,128]`，連續順序為 token、頭、維度，最後一維最快。保留原有投影、門控、卷積與殘差 | 逐階段比對原始列、解碼向量、投影、第 1 層輸出及最終 logits，見[數值驗收](08-verification.md) |
 | runtime | `PackedRows` 持有到上傳完成，裝置輸入持有到解碼及最後讀者完成。每次圖重播前重新綁定輸入或填入固定地址，等待本步完成事件 | 同一形狀連跑兩組不同 ID，打亂預取完成次序，驗證不重用前一步內容 |
 
-這個接點是待驗證的後端擴充。b11941 有[延遲載入宣告](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L178-L196)和[按列預取](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1236-L1245)，[延遲載入可能另開映射](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model-loader.cpp#L1304-L1309)。若只能取代列號而無法跳過原表配置，僅列代管基準。W5 分別核對私有提交、固定頁、映射工作集和 GPU 副本，缺少觀測能力就標未驗證。
+這個接點是待驗證的後端擴充。b11941 有[延遲載入宣告](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L202-L218)和[按列預取](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1387-L1391)，[延遲載入可能另開映射](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model-loader.cpp#L1421-L1450)。若只能取代列號而無法跳過原表配置，僅列代管基準。W5 分別核對私有提交、固定頁、映射工作集和 GPU 副本，缺少觀測能力就標未驗證。
 
 以下為[共用組態](01-modules.md)新增的 `weight_policy` 欄位，屬於設計範例。其餘欄位維持原案例，`cpu_experts=false`。
 

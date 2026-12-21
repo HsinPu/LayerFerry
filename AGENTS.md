@@ -3,8 +3,8 @@
 - 重新設計以[架構與驗收計畫](docs/architecture.md)、[模組契約](docs/design/01-modules.md)和[實驗矩陣](docs/research.md)為基礎。先評估 llama.cpp / GGML，後端尚未定案。設計中的介面、目錄及組態皆未實作。
 - 更新 [Strata 對照](docs/strata-audit.md)時固定上游提交，依[清單](docs/strata-modules.csv)重算全部路徑歸屬與摘要，核對原始碼行號及各章驗收。分開記錄上游、套件與本機服務版本。
 - 變更執行條件時核對[資源與恢復](docs/design/07-runtime.md)。調整[合成小模型](docs/design/08-verification.md)時同步重算 [P1 參考值](docs/p1-reference.csv)，驗證離散結果、容差及故障首次分歧位置。
-- [Tiny Qwen4](docs/architecture.md#tiny-qwen4-測試順序) 是第一個外部權重測試。變更來源時重算檔案、路由、PLE 與狀態測例，獨立保存 CPU 參考。Tiny 不替代兩片 Q8 驗收。
-- 修改 [Y01–Y14](docs/architecture.md#tiny-十四項驗收補充) 時同步核對主責章、切票與放行矩陣，區分 CPU 子集、雙卡必要組及選配。規劃中的 CLI 不列作已能執行。
+- [Tiny Qwen4](docs/architecture.md#tiny-qwen4-測試順序) 是第一個外部權重測試。變更來源時重算檔案、路由、PLE 與狀態測例，依 [Z01–Z12](docs/architecture.md#開工前十二項核對)核對[來源清單](docs/tiny-qwen4-tensors.csv)、識別碼與量化摘要，獨立保存 CPU 參考。Tiny 不替代兩片 Q8 驗收。
+- 修改 [Y01–Y14](docs/architecture.md#tiny-十四項驗收補充) 時同步核對主責章、切票與放行矩陣，區分 CPU 子集、雙卡必要組及選配。[開工計畫](docs/start-plan.md)從 T00 開始，規劃中的 CLI 不列作已能執行。
 - 調整設計時同步核對模型視圖、配置帳、專家所有權與序列提交。使用同一個 4,096+128 案例串接八章，保留各章驗收編號。區分離線試算、後端代管與 LayerFerry 可控制的能力。
 - 改動跨章規則時，從 [F01–F20](docs/architecture.md#跨章設計索引)、[N01–N15](docs/architecture.md#十五項複查決策)及[X01–X14 跨章補充](docs/architecture.md#十四項跨章補充) 核對主責章節與驗收編號。先改定義再核對引用與反例，尤其是歷史範圍、運算和交付版本、在途資源回收。
 - P2 分別核對重放、停止注入與自然滿長。比較放置時固定邏輯轉型與輸出位置，KV 編碼差異另驗。改動 Q8 抽查時保留來源、向量生成式、精度和首個分歧點。

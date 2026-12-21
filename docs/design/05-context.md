@@ -8,7 +8,7 @@
 
 [回到 Tiny 測試順序](../architecture.md#tiny-qwen4-測試順序)
 
-**T02、T07，C1–C6。** 先依 Y03 驗 CPU 無快取與有狀態參考，分別在同一裝置與 T04 的 4+4 受控路徑驗整段、C=1、4、8 及尾塊。每個步驟按第 01 章切票，不能因 chunk 不同多取樣。對相同已處理位置記錄以下內容。
+**T02、T07，C1–C6。** 先依 Y03 驗 CPU 無快取與有狀態參考，短例分別在單裝置及 T04 的 4+4 受控路徑驗整段、C=1、4、8 及尾塊。tiny-long 固定 C=512，另測 Y04 指定票界。每個步驟按第 01 章切票，不能因 chunk 不同多取樣。對相同已處理位置記錄以下內容。
 
 - 六個 GDN 各保留 8×32×32 FP32 狀態和最近 3×512 個卷積輸入，每層 38,912 bytes。第 1 層 PLE 保留最近兩個 ID 和 9×32 FP32 卷積輸入，後者 1,152 bytes。測 [7,0,42]、[7,248044,42]、[7,248046,42]，後兩組作診斷輸入，分隔只影響查表前文。
 - 第 3、7 層 QSA 各有兩個 KV 頭，寬 64。FP32 的 K、V 每列合計 1,024 bytes。P=256 時一頁 262,144 bytes，兩層 T=40 或 4,224 的完整 KV 分別為 524,288 或 8,912,896 bytes。另加每層每頁 32,768 bytes 索引和本章的尾鍵、頁表及私有版本。QK 注意力縮放 1/8，索引縮放 1/√128。Tiny 的旋轉寬度 16，文字位置三軸相同。禁止沿用正式 Q8 的 256 維或 1,056 bytes。
@@ -16,15 +16,30 @@
 - 除全常駐外開獨立 `old_pages` 組，R=256。依 Y04 的 KV-A 在 M=257 結票時每層一頁移出、一頁常駐。依 C3 區分計算前寫回或提交後寫回，後者在 258 驗主機回讀。記錄真實主機讀取來源，與舊 GPU 副本比 bytes。此小型壓力只驗控制流程，正式 32K 門檻不變。
 - 在 3、255、256、257 留點。故意讓 B 在 A 已完成後失敗、寫回中取消、修改位置 255、損壞單層索引，再驗舊狀態可用或明確失效。用同 ID 從零重算核對所有層。精確命中分有、無 logits 走 F15。重放案例只做私有回復，跨請求重用另用一般固定提示。
 
-**P1 的 T08 選配，借用 C7 算術。** 先通過 T07 且釐清第 02 章草稿圖。另建一層、32 個專家鍵和獨立狀態。四路 H 每列 128 bytes，d=3 的基線加三列主模型 logits 仍是 3,973,120 bytes。依 N12 逐列配對，d=1–3 逐一注入 a=0…d、EOS、只剩一個位置及同步失敗。分別驗 X12 兩條拒絕路徑。以 [7,0] 後提議 [42,1,2]、接受一個、修正 43 測 X11，按 Tiny 桶重新求列。與單步生成比 ID、尾端及已對齊位置，不能用接受率評品質。
+**P1 的 T08 選配，借用 C7 算術。** 先通過 T07-Complete 且釐清第 02 章草稿圖。另建一層、32 個專家鍵和獨立狀態。四路 H 每列 128 bytes，d=3 的基線加三列主模型 logits 仍是 3,973,120 bytes。依 N12 逐列配對，d=1–3 逐一注入 a=0…d、EOS、只剩一個位置及同步失敗。分別驗 X12 兩條拒絕路徑。以 [7,0] 後提議 [42,1,2]、接受一個、修正 43 測 X11，按 Tiny 桶重新求列。與單步生成比 ID、尾端及已對齊位置，不能用接受率評品質。
 
 ### Y03 兩條 CPU 參考
 
 **C1、C2、V3。** T01 先凍結原生 CPU FP32 建置與位置規則。A 對每個指定前綴傳完整 IDs，`use_cache=false`、不傳舊 cache。B 同一序列從空開始，`use_cache=true`，只送新增 IDs，保留上步回傳的同一序列狀態。兩者均禁用跨請求前綴重用。候選引擎使用自己的計算與狀態管理。A、B 共用上游算子的限制由 Y07 獨立小算式補查。
 
-- B 在每次邊界保存已處理長度、六層 GDN 矩陣與卷積、兩層 QSA 的 KV、壓縮鍵與尾鍵、PLE 兩個 ID 與卷積。傳入絕對位置與含歷史的因果遮罩。按邏輯列對齊不同布局，忽略已驗證不可見的填充。A 無持久狀態時以中間值或獨立重建核對，無法取出的欄位標缺證據。
-- 短例逐前綴驗末列。長例 B 用 C=512，在第 08 章六個長度用該票原始列抽取 logits，另開切到這些位置結票的 B 組比狀態。對 A 以相同前綴從零重算。確認 B 通過才封存逐票參考給候選。若 B 失敗，只保留 A 已驗位置。故意清空某層、重送舊 ID、從零重置位置各應在首個受影響邊界失敗。
+- B 在每次邊界依 Z06 即時核對並記錄摘要，按抽查規則保留已處理長度、六層 GDN 矩陣與卷積、兩層 QSA 的 KV、壓縮鍵與尾鍵、PLE 兩個 ID 與卷積。傳入絕對位置與含歷史的因果遮罩。按邏輯列對齊不同布局，忽略已驗證不可見的填充。A 無持久狀態時以中間值或獨立重建核對，無法取出的欄位標缺證據。
+- 短例逐前綴驗末列。長例 B 用 C=512，在第 08 章六個長度用該票原始列抽取 logits，另開切到這些位置結票的 B 組比狀態。對 A 以相同前綴從零重算。確認 B 通過才封存逐票摘要與重建條件給候選。若 B 失敗，只保留 A 已驗位置。故意清空某層、重送舊 ID、從零重置位置各應在首個受影響邊界失敗。
 - Y02、Y07 在 M=2,052 注入 513 個同分塊，再把最後一塊提高一個 FP32 可表示間距，預期分別排除 512、511。另在 2,053 驗尾列 2,052 不受預算淘汰。比對上游[選取器](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L1099-L1155)時保存穩定排序設定與有效集合。
+
+### Tiny 循環與卷積狀態
+
+**Z01–Z04，C1、C2、C5。** 四路輸入先按第 06 章 Z04 加入本層 PLE（只在層 1），再由注意力 HC 混合。按第 02 章建立的有效係數與邏輯頭運算，不能用零初始化狀態單獨判定衰減正確。
+
+- QKV 做因果卷積與 SiLU，Q、K 每頭各按平方和加 1e−6 做 L2 正規化。邏輯 V 頭 h 用 Q/K 頭 `floor(h/2)`。z、β、α 從該次 HC 混合向量另投影，不經 QKV 卷積。令 β 為 b 投影的 sigmoid。`u=α+dt_bias`，`softplus(u)=max(u,0)+log1p(exp(−abs(u)))`，`d=exp(a×softplus(u))`。先驗 a 有限且負、d 有限且在 [0,1]，另記下溢。極端值須凍結參考的軟化函式分支與精度。
+- 參考矩陣以 K 為列、V 為欄，先得 `D=d×S`，再得 `S′=D+outer(k,β×(v−kᵀD))`。依原生順序先將 q 除以 √32，再乘 S′。結果按每頭做 Z01 門控正規化（含一次 sigmoid(z)），串接後做輸出投影。按邏輯頭比對[逐列更新](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L395-L442)，後端若轉置只在邊界轉回。保存 S′、最近三列卷積前輸入、PLE 最近九列正規化值及有效 ID，原子提交。快照同帶布局及轉換版本。
+- 以首個矩陣元素 1、k=0、其餘初值 0 隔離衰減。A_log、α、dt_bias 均 0 時 d=0.5，四步應為 1/16。漏轉得到 1。第 0 層實際 A_log=0、dt_bias=1，人工 α=0 時 d≈0.26894142。另以非零 K、V 與各頭不同標記，在 3+1、8+1、255+2 和長重放測邊界，回復後再算下一列，漏換頭或重置歷史不可通過。
+
+### Z07 QSA 尾端轉換
+
+**C2、C5、B3。** 限單槽連續文字。已處理 M 列，b=⌊M/4⌋，r=M mod 4。完整塊 j 先平均四個未正規化的原始鍵，再正規化並用位置 4j 旋轉。尾端只保留 [4b,M) 的 r 個原始鍵，依序附絕對位置，不得把補零當完整鍵。尾列仍直接參與注意力。
+
+- [原生快取](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L1346-L1377)將原始鍵和 cos、sin 串接。[分組程式](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L1204-L1275)可能保留填充。參考匯出時依有效數拆回，保存頭寬、旋轉寬度、基數、軸序、位置與精度。受控模式由區塊起點和 r 重建位置及三角值，先比有效鍵與旋轉輸入，再比合併後的壓縮鍵與選區。不支援相同旋轉規則時拒絕匯入並從 token 重放。
+- 以 M=4、5、6、7 各存一次再補到 8，檢查第 2 塊都用位置 4。另驗 255→256、2,051→2,052、6+3 的尾列 8。注入錯一位、尾鍵先旋轉、尾列重複及交換 cos/sin。提交前取消必須保留上次的 r 和原始鍵。正式 GGUF 與原生快取分列計費，見第 03 章。
 
 ### Y04 提交與首次回讀
 
@@ -41,7 +56,7 @@
 
 ### Y05 草稿驗收階段
 
-P1 的 T08 僅借用 C7 與 N12 的算術規則。T07 通過且已確認 Tiny 草稿圖才可測，否則記錄阻塞理由。固定提議與修正屬注入，另跑實際草稿逐步比對。記錄接受數、待處理項、H 與 D 對齊及回復後的下一步。T08 失敗關閉該能力，不能改變無草稿基線。正式 Q8 在 P4 通過後另做 C7／E6，重驗實際布局、權重身分與長文恢復。P5 才驗併發隔離、服務取消與效能。三階段證據不得互換。
+P1 的 T08 僅借用 C7 與 N12 的算術規則。依 Z10 僅須 T07 彙整通過且已確認 Tiny 草稿圖才可測，否則記錄阻塞理由。固定提議與修正屬注入，另跑實際草稿逐步比對。記錄接受數、待處理項、H 與 D 對齊及回復後的下一步。T08 失敗關閉該能力，不能改變無草稿基線。正式 Q8 在 P4 通過後另做 C7／E6，重驗實際布局、權重身分與長文恢復。P5 才驗併發隔離、服務取消與效能。三階段證據不得互換。
 
 ## 1. 位置、配額與狀態
 
@@ -132,7 +147,7 @@ A、G 是該卡的 QSA、GDN 層數，has_ple 取 0 或 1。這些為每個序�
 | --- | --- | --- |
 | LayerFerry `old_pages` | 只保留已移出的完整舊頁。新頁仍以 GPU 為準 | 最新 `min(pages,R/P)` 頁常駐（R 的單位是位置），所選舊列複製到有界暫存，讀後不改常駐集合 |
 | Strata 串流對照 `host_mirror` | [主機覆蓋所有頁](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/core/layer.cpp#L1413-L1441)，Windows 路徑需計固定頁、對映與分配填充 | [prefill 暫存一整層](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/prefill/prefill.cpp#L1963-L1981)，[取回前綴](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/prefill/prefill.cpp#L6385-L6406)。decode 可依[當步引用及替換指標](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/kernels/cuda/kv_stream.cu#L108-L139)管理槽位 |
-| b11941 代管對照 | 依該建置實際配置，無法指定超額舊頁時不得聲稱支援外移 | [原始鍵加池化鍵](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L746-L751)按位置並存。若[索引池](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-memory-hybrid-idx.cpp#L47-L65)用[預設 F16](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-context.cpp#L3679-L3680)，1M、10 層為 `10×1048576×2×128×2 = 5,368,709,120` bytes，另算 KV |
+| b11941 代管對照 | 依該建置實際配置，無法指定超額舊頁時不得聲稱支援外移 | [原始鍵加池化鍵](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L833-L842)按位置並存。若[索引池](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-memory-hybrid-idx.cpp#L52-L70)用[預設 F16](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-context.cpp#L4021-L4022)，1M、10 層為 `10×1048576×2×128×2 = 5,368,709,120` bytes，另算 KV |
 
 **容量反例。** 保持本例 INT8 KV、T=1,048,576、R=32,768。`old_pages` 主機資料為 10,726,932,480 bytes，完整鏡像為 11,072,962,560 bytes，多 346,030,080 bytes。若 10 層各自分配且均走上述非延遲配置，另加 `10×4×256 = 10,240` bytes 的配置餘量，不含驅動成本。單層完整暫存有效量 `1048576×1056 = 1,107,296,256` bytes。在[第 06 章](06-model-placement.md)原編碼 20+20 試算上，假設兩卡各額外常駐一個這樣的區域，A、B 僅餘 65,687,276 和 108,908,268 bytes。這只隔離暫存成本，未代表 Strata 實際峰值。若暫存借用專家空間，要改記遭排擠的專家、等待與回補，不能同時計為免費且全專家常駐。
 
@@ -152,7 +167,7 @@ A、G 是該卡的 QSA、GDN 層數，has_ple 取 0 或 1。這些為每個序�
 
 ### QSA 選取
 
-依 [b11941 QSA 索引圖](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L729-L808)及[本機模型參數](02-gguf.md)建立單序列、連續位置的參考。對位置 p 只允許 `M=p+1` 個位置可見。即使一次送入 512 列，前一列也不能使用後一列才完成的區塊。
+依 [b11941 QSA 索引圖](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L814-L959)及[本機模型參數](02-gguf.md)建立單序列、連續位置的參考。對位置 p 只允許 `M=p+1` 個位置可見。即使一次送入 512 列，前一列也不能使用後一列才完成的區塊。
 
 ```text
 b = floor(M / 4)
@@ -180,9 +195,9 @@ M=2,052 且全部同分時，參考選取區塊 0–511。若只把區塊 512 �
 
 檢查點保存 PLE 所需的最近 token、卷積歷史與模型身分。硬碟唯讀大表、列快取及未完成預取不屬於序列狀態。還原後用已驗證的同一張表重算缺列，快取清空不得改變輸出。
 
-GDN 依[循環圖](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1000-L1109)保留每層最後的 FP32 狀態和卷積輸入歷史。先拼接前一次的 3 列與當前 QKV，做寬度 4 的因果卷積，按位置遞推，再取最後 3 列原始 QKV。即使本塊只有一列也要保留前兩列。QSA 的舊頁外移不改變這些狀態。
+GDN 依[循環圖](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1106-L1243)保留每層最後的 FP32 狀態和卷積輸入歷史。先拼接前一次的 3 列與當前 QKV，做寬度 4 的因果卷積，按位置遞推，再取最後 3 列原始 QKV。即使本塊只有一列也要保留前兩列。QSA 的舊頁外移不改變這些狀態。
 
-PLE 依[查表規則](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1181-L1235)及[膨脹卷積](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1347-L1377)處理。當前 token 在 `ctx[0]`，依由近到遠讀兩個前文。遇到序列起點、缺少前文或 PLE 分隔 ID 248044，該格及更舊的格子填 248044。0 是合法 ID。當前 ID 不截斷自己的前文。若已提交位置的歷史意外遺失，視為狀態損壞，不可假裝是序列起點。
+PLE 依[查表規則](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1295-L1391)及[膨脹卷積](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1512-L1560)處理。當前 token 在 `ctx[0]`，依由近到遠讀兩個前文。遇到序列起點、缺少前文或 PLE 分隔 ID 248044，該格及更舊的格子填 248044。0 是合法 ID。當前 ID 不截斷自己的前文。若已提交位置的歷史意外遺失，視為狀態損壞，不可假裝是序列起點。
 
 ```text
 m = [23703573157769, 20109073645365, 8052911324071]
@@ -214,7 +229,7 @@ begin → reserved → running → validating → committed
 3. **執行**。token 歷史、層狀態和 logits 先屬於 ticket。位置 p 只讀取已提交前綴與本步不晚於 p 的資料。依序完成兩卡各層、[專家分支](04-experts.md)、所有跨卡交接與必要寫回。後端若拆成多個微批次，整個 ticket 仍然只有一個提交點。多槽合批按[合批的故障範圍](07-runtime.md#f18-合批的故障範圍)分開驗證各票，共用事件不等於共用提交。
 4. **驗證及提交**。鎖外先等所有必要事件，核對完整性、遮罩、新位置和[列動作](01-modules.md#n05-重放與取樣的提交規則)。若要生成，準備取樣與[末筆輸出與尾段處理](02-gguf.md#n11-末筆輸出與尾段處理)結果。鎖內依 N01 複查，一次切換所有頁表、狀態、token 歷史及尾端，令 `committed=end`，同步登記應有的交付記錄並更新版本。解鎖後才排入輸出，依[串流寫入與慢讀恢復](07-runtime.md#n15-串流寫入與慢讀恢復)核發寫入資格。原版本待所有讀者完成再回收。
 5. **中止未發布步驟**。停止這張票的新派送，等已有工作排空。只丟棄本票未提交的私有版本與取樣。先前已提交的版本、既有尾端及交付記錄由請求持有。取消整筆請求另按下表處理。遇無法確認的裝置或記憶體錯誤時標記 `poisoned` 並隔離實例。禁止拼接兩卡不同步的狀態。
-6. **managed 後端**。依 [b11941 回傳碼](https://github.com/ggml-org/llama.cpp/blob/b11941/include/llama.h#L896-L910)，`llama_decode` 回傳 2 或小於 −1 時，可能已有微批次留在 context。即使回傳 0，若應用在發布前取消也可能不同步。讀取位置只供診斷。沒有通過全狀態還原的後端須銷毀該 context，從已提交 token 重放或直接結束請求。致命錯誤先重建失效實例。禁止只刪 KV 尾端就繼續使用舊的 GDN 或 PLE。
+6. **managed 後端**。依 [b11941 回傳碼](https://github.com/ggml-org/llama.cpp/blob/b11941/include/llama.h#L996-L1008)，`llama_decode` 回傳 2 或小於 −1 時，可能已有微批次留在 context。即使回傳 0，若應用在發布前取消也可能不同步。讀取位置只供診斷。沒有通過全狀態還原的後端須銷毀該 context，從已提交 token 重放或直接結束請求。致命錯誤先重建失效實例。禁止只刪 KV 尾端就繼續使用舊的 GDN 或 PLE。
 
 ### F04 提交後的失敗與交付
 
@@ -255,12 +270,12 @@ begin → reserved → running → validating → committed
 
 ### N12 草稿驗證與狀態對齊
 
-**基線。** 正式 Q8 的 C7 是 P4 通過後的選配實驗，先限單槽貪婪生成。已停止的請求不得進入草稿驗證。若有 `pending_token`，先送回一次且不再顯示。非空基線 n 必須有同一前綴截至 n−1 的主模型 logits。採 b11941 Qwen4 草稿圖時，另需[末層混合前的四路殘差](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L499-L518)，以及[相應的 token 和隱藏輸入](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L537-L579)。記錄來源位置、型別、有效列和租約，草稿側記錄權重身分、已同步位置、KV 與其他狀態。僅有 logits 的精確命中仍可做一般取樣。缺草稿資料時從相容的檢查點重建，或在允許時退回已驗的單步並分組。指定必用草稿卻無法重建時拒絕。
+**基線。** 正式 Q8 的 C7 是 P4 通過後的選配實驗，先限單槽貪婪生成。已停止的請求不得進入草稿驗證。若有 `pending_token`，先送回一次且不再顯示。非空基線 n 必須有同一前綴截至 n−1 的主模型 logits。採 b11941 Qwen4 草稿圖時，另需[末層混合前的四路殘差](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L551-L564)，以及[相應的 token 和隱藏輸入](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L582-L635)。記錄來源位置、型別、有效列和租約，草稿側記錄權重身分、已同步位置、KV 與其他狀態。僅有 logits 的精確命中仍可做一般取樣。缺草稿資料時從相容的檢查點重建，或在允許時退回已驗的單步並分組。指定必用草稿卻無法重建時拒絕。
 
-**草稿與主模型如何對齊。** 以單草稿頭、無前綴重用為第一組。依[前一列隱藏值與本列 token 的配對](https://github.com/ggml-org/llama.cpp/blob/b11941/common/speculative.cpp#L1512-L1538)，將已送入主模型的 ID 記為 x[p]、四路殘差記為 H[p]。本設計先用以下可核對的做法，須由支援此圖的建置另驗。
+**草稿與主模型如何對齊。** 以單草稿頭、無前綴重用為第一組。依[前一列隱藏值與本列 token 的配對](https://github.com/ggml-org/llama.cpp/blob/b11941/common/speculative.cpp#L1678-L1696)，將已送入主模型的 ID 記為 x[p]、四路殘差記為 H[p]。本設計先用以下可核對的做法，須由支援此圖的建置另驗。
 
-- 初始化時 H[−1] 取[全零向量](https://github.com/ggml-org/llama.cpp/blob/b11941/common/speculative.cpp#L1444-L1451)。草稿位置 p 消費 `(x[p], H[p−1])`。每次分塊把上塊最後一列帶到下塊。記 D[n] 為同步完 `[0,n)` 的草稿狀態，含第 n−1 列的草稿 logits，預留 H[n−1] 給下一步。不得在分塊或切槽時重設前一列。
-- 以 D[n] 的 logits 提議 u[0]。要提議 u[1]，私有分支消費 `(u[0], H[n−1])`。再提議 u[2] 時用 u[1] 和[上一步草稿圖輸出的隱藏值](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L589-L594)。這些推測值不得替代主模型驗證列。
+- 初始化時 H[−1] 取[全零向量](https://github.com/ggml-org/llama.cpp/blob/b11941/common/speculative.cpp#L1586-L1597)。草稿位置 p 消費 `(x[p], H[p−1])`。每次分塊把上塊最後一列帶到下塊。記 D[n] 為同步完 `[0,n)` 的草稿狀態，含第 n−1 列的草稿 logits，預留 H[n−1] 給下一步。不得在分塊或切槽時重設前一列。
+- 以 D[n] 的 logits 提議 u[0]。要提議 u[1]，私有分支消費 `(u[0], H[n−1])`。再提議 u[2] 時用 u[1] 和[上一步草稿圖輸出的隱藏值](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L654-L662)。這些推測值不得替代主模型驗證列。
 - 發布後從 D[n] 依已驗的主模型 H 和接受的 a 個 ID 重新同步到 D[n+a]。若另有修正或獎勵，等實際送回後才同步該項。預先分列 D[n]、推測分支、驗證及重建所需的活躍頁、隱藏列、logits 和額外 forward。先用每步重建的參考驗證，再考慮重用相符區段。驗證主模型所需的磁碟列依 [X11 草稿驗證的私有查表](06-model-placement.md#x11-草稿驗證的私有查表) 處理。
 
 **逐列驗證。** 設提議為 `u[0:d]`，`q=min(T−n, 剩餘取樣額度)`。q 為 0 即停止。首輪 `1 ≤ d ≤ min(3,q,C)`。預留 d 個候選的私有狀態及 `min(q,d+1)` 筆最壞交付空間，修正項占第一個未接受名額。若不足，派送前按政策縮短或回單步。以經驗證的主模型遮罩和貪婪規則決定，未通過核對的候選不得發布。

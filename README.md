@@ -4,6 +4,8 @@ LayerFerry 是為本機 MoE 模型規劃的 Windows 推論引擎。設計目標�
 
 **目前是設計階段，尚無可執行版本。** 首輪採用 [Tiny Qwen4 測試流程](docs/architecture.md#tiny-qwen4-測試順序)，從 CPU 數值對照逐步驗證雙卡分層、CPU 專家分流和磁碟查表。正式驗收目標是雙 RTX 2080 Ti 22 GiB 與 Qwen4-35B-A3B UD-Q8_K_XL GGUF。先評估 llama.cpp／GGML 的可用範圍，再決定需要自行實作的部分。
 
+**[開工計畫](docs/start-plan.md)** 列出第一批交付、建置前提及停下來檢查的條件。先做 Windows x64 的離線驗檔工具，從固定三檔獨立產生帳目，核對 [398 筆張量清單](docs/tiny-qwen4-tensors.csv)與[模型識別碼](docs/design/02-gguf.md#t00-識別碼對照)。
+
 [Tiny 驗收規劃](docs/architecture.md#tiny-十四項驗收補充)涵蓋兩條 CPU 參考、逐算子比對、量化過渡，以及 CPU 專家、磁碟查表與 KV 外移的 12 種組合。詳見[必要驗收矩陣](docs/design/08-verification.md#y14-必要驗收矩陣)。測試工具與整模推論尚待實作。
 
 ## 模型放在哪裡
@@ -29,14 +31,14 @@ LayerFerry 是為本機 MoE 模型規劃的 Windows 推論引擎。設計目標�
 
 ## 詳細設計
 
-先讀[架構與驗收計畫](docs/architecture.md)，或查[二十項跨章設計](docs/architecture.md#跨章設計索引)、[十五項複查決策](docs/architecture.md#十五項複查決策)及[X01–X14 跨章補充](docs/architecture.md#十四項跨章補充)。三份索引對應八章共 53 組驗收案例。
+先讀[架構與驗收計畫](docs/architecture.md)，或查[二十項跨章設計](docs/architecture.md#跨章設計索引)、[十五項複查決策](docs/architecture.md#十五項複查決策)及[X01–X14 跨章補充](docs/architecture.md#十四項跨章補充)。另見 [Z01–Z12 開工前核對](docs/architecture.md#開工前十二項核對)。這些索引沿用八章的 53 組驗收案例。
 
 [雙卡基準](docs/design/01-modules.md#f05-雙卡基準與通過條件)以 4,096 個輸入、最多 128 個輸出分開檢查提早停止、固定重放與真實生成。滿長驗收要求[預先選定的自然提示](docs/design/01-modules.md#n02-自然輸入與滿長驗收)至少一例生成滿 128 個。先用[合成小模型](docs/p1-reference.csv)比對基本計算，再以[真實權重的算子參考](docs/design/08-verification.md#f08-真實權重的算子參考)核對實際 Q8 分片。
 
 | 設計 | 要解決的問題 |
 | --- | --- |
 | [01 專案結構與模組介面](docs/design/01-modules.md) | 模組如何交接資料，誰負責執行、取消和回收？ |
-| [02 GGUF 載入與相容性](docs/design/02-gguf.md) | 如何驗證原始兩片、張量形狀、詞表和後端能力？ |
+| [02 Safetensors、GGUF 載入與相容性](docs/design/02-gguf.md) | 如何驗證Tiny 三檔、Q8 兩片、張量形狀、詞表和後端能力？ |
 | [03 記憶體預算與自動配置](docs/design/03-placement.md) | 如何決定雙卡切點、各卡專家數和主機需求，空間不足時如何回報？ |
 | [04 CPU／GPU 專家調度](docs/design/04-experts.md) | 如何分派每層選出的專家、合併加權結果並量測等待？ |
 | [05 KV Cache 與長上下文](docs/design/05-context.md) | 如何分頁、取回遠端歷史，並在取消或編輯時還原完整狀態？ |

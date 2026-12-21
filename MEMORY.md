@@ -14,6 +14,7 @@
 - [小模型參考值](docs/design/08-verification.md)可抓出頭配對、前文分隔與選區塊等錯誤。通過離線公式不能證明真實 Q8 的精度、後端支援或速度。
 - [Tiny Qwen4](docs/design/02-gguf.md#tiny-qwen4-來源與張量驗證) 固定 63b03285，398 個張量。PLE 按 128 個分塊的數字序取 BF16，每列 2 bytes。停止集合為 248044、248046，僅 248044 分隔查表前文。不得套用 Q8_0 的列寬或將隨機權重當作品質基準。
 - [Tiny 驗收](docs/architecture.md#tiny-十四項驗收補充)以無快取前綴核對有狀態分塊。KV-A 的 256+1+1 是三張正式票。路由先全體 softmax 再按入選八位總和正規化。原生上游的 CPU 拼表不能證明外部磁碟查表。
+- [Tiny 文字映射](docs/design/02-gguf.md#t00-識別碼對照)以 334 筆啟用來源建立描述。28 份一般正規化加一，6 份門控直接用權重。原生 GDN 的 V 頭 h 配對 Q/K 頭 floor(h/2)，轉成交錯布局後才按餘數配對。不可重複轉換 gamma 或衰減參數。
 - Qwen4 Q8 的 n-gram 表留在來源檔按列讀取，投影與歷史跟隨消費層。本機第二片資料從 byte 192 開始，Q8_0 每列 136 bytes，可能跨 4 KiB 區塊。每 token 2,176 bytes 是有效資料量，磁碟要求、快取和 GPU 傳輸另計。見[分配與唯讀測例](docs/design/06-model-placement.md)。
 - [步驟中止](docs/design/05-context.md#f04-提交後的失敗與交付)只丟棄本步私有結果。單步重試須保留前一步尚未寫出的已提交輸出。交付進度不使運算票過期，快照同時核對[兩個版本](docs/design/05-context.md#n01-運算版本與交付進度)。原生讀取已完成時仍可能有[尚未返回的取消呼叫](docs/design/06-model-placement.md#n04-取消與讀取槽回收)。
 - 100% GPU 專家組沒有 CPU 路由。比較[長文 KV 配置](docs/design/03-placement.md#f14-長文同長度對照)時，保持兩路相同的專家清單、精度與輸入。20 GiB 每卡假設下，1M 完整 KV 即使只留 75% 專家在 GPU，各卡已知餘額也僅約 84／125 MiB，仍未計齊工作區。

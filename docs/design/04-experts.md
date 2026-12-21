@@ -22,9 +22,24 @@
 
 ### Y01 路由的兩次正規化
 
-**D1、D2、D4、V3。** 對照[固定版路由器](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L708-L718)。每列依序保存 FP32 logits、全 32 位 softmax 機率、前九名、前八名機率和 s、八個 `p[i]/s`、各專家原始輸出及共享結果。檢查兩組機率和各為 1、s 有限且正、倍率 1。前八名只做除法，不對機率再做 softmax。換計算者不改分母。
+**D1、D2、D4、V3。** 對照[固定版路由器](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L709-L718)。每列依序保存 FP32 logits、全 32 位 softmax 機率、前九名、前八名機率和 s、八個 `p[i]/s`、各專家原始輸出及共享結果。檢查兩組機率和各為 1、s 有限且正、倍率 1。前八名只做除法，不對機率再做 softmax。換計算者不改分母。
 
-令 0–8 的 logits 為 0，9–31 為 −1。前九位單項約 0.05726974，s 約 0.45815795。選 0–7，各 0.125。輸出分量為 ID+1，另加共享 1，總值 5.5。漏除 s、把第九位加入分母、只用本地分母時在權重處拒絕。交換回傳順序仍為 5.5。另驗本章的實際權重探針，FP64 只做輔助核對。
+令 0–8 的 logits 為 0，9–31 為 −1。前九位單項約 0.05726974，s 約 0.45815795。選 0–7，各 0.125。輸出分量為 ID+1，另加共享 1，總值 5.5。漏除 s 或把第九位加入分母時在權重處拒絕。0–7 在三種配置均屬本地，跨裝置分母另用 Z05。交換回傳順序仍為 5.5。另驗本章的實際權重探針，FP64 只做輔助核對。
+
+### Z05 混合派送的分母反例
+
+**D2、D4、V3。** T02 先用兩個模擬目的地，T05 和 Y10 再分別在第 0、4 層的 75% 與 50% 組重做。槽 s=0…7，前 k 個 ID 為 0…k−1，其餘依序由 24 起。兩個比例都把 0…6 放在本段 GPU，把 24…30 放在 CPU。100% 對照用相同 ID 及槽序但全數本地。每槽輸出第一個分量為 s+1，其餘為零，共享分支最終第一分量為 1。
+
+1. 路由到派送邊界注入相對質量 `8,7,6,5,4,3,2,1`。正確權重為各項除以 36。第二組改由 logits 進入 Y01，入選者給 `ln(8−s)`，其餘 24 位給 `ln(0.5)`。理想總質量 48，入選機率和 0.75，測 FP32 容差。兩組正確結果均為 `120/36+1=13/3`。
+2. 故意改成兩端各除自己的質量再合併。下表遮罩最低位對應槽 0。先在權重處報錯，錯誤結果只留診斷，整票不得提交。
+
+| 本地＋遠端 | 本地／遠端遮罩 | 兩側質量 | 分端重算後的錯值 |
+| --- | --- | --- | --- |
+| 7+1 | 0x7f／0x80 | 35／1 | 112/35 + 8/1 + 1 = 12.2 |
+| 4+4 | 0x0f／0xf0 | 26／10 | 60/26 + 60/10 + 1 ≈ 9.307692 |
+| 1+7 | 0x01／0xfe | 8／28 | 8/8 + 112/28 + 1 = 6 |
+
+3. 正反完成、拆批、遺失任一槽、空側不做除法各驗一次。Z12 的真實層另驗 router、逐槽 down、共享閘門與合併後張量，保留未注入的原始路由。人工結果不能代替實際層間資料流。
 
 ### Y02 同分與排名邊界
 
@@ -32,6 +47,7 @@
 
 - 先在選擇器直接餵八、九位同值和相鄰 FP32 值，分別將較大者放在低、高 ID。再從 logits 進入全流程，記錄 softmax 後是否仍有分差。同分、極小正分差、反向分差及非有限四組分跑。禁止以連續容差把不同大小視為同分。
 - CPU、兩卡逐一用單列、8 列、512 列和拆批重排跑三次。比較 slot、集合、分差和第一個改變的輸出。原生結果與固定規則不同只保留診斷。可另以明列的穩定選擇器重跑並保存兩組證據，未達固定規則不授予受控能力。
+- 固定版本的[路由器](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L709-L718)呼叫 topk。[索引選擇器](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L1099-L1155)有穩定排序分支，但分組函式呼叫時沒有傳入 deterministic。不能假設改全域旗標就改了分支。T01 先保存原生順序，若同分規則不合，另以有版本及摘要的測試適配器在選取前對同一 FP32 向量做穩定降序，原索引升序。A、B 均從頭重跑，成為獨立參考包。禁止只重排已選出的八個專家或 512 塊，禁止拿注入改寫真實分數。
 - Y07 驗各投影後，Y11 的 down 逐塊檢查 e 與列界。Y10 兩個 CPU 比例都要在兩段首層驗固定 7+1 遮罩、全遠端與實際路由，記錄佇列等待、輸入去重、回傳 bytes 及原 slot 合併，不能僅從配置推定 CPU 有參與。
 
 ## 1. 工作單位與所有權
@@ -89,7 +105,7 @@ priority[e] = gain_ns[e] / device_bytes[e]
 | GPU 透過映射存取主機固定頁 | GPU 算子、固定頁、實測遠端讀取流量，未觀測時填 `null` 並附原因 | 獨立實驗 |
 | 輔助卡持有專家 | 輔助 GPU 算子、輸入與回傳事件 | B |
 
-[未命中時分配 CPU 與 PCIe 工作](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/pcie_share_rule.hpp#L1-L6)及[獨立 q4lite 的遠端讀](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/q4lite/q4_tier.hpp#L1-L10)是不同機制。b11941 的 [MoE 快取](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-graph.cpp#L2413-L2448)也可能上傳缺失權重。P3 的混合組另做固定路由測試，逐層核對事件。若原始 Q8 單位有 3,342,336 bytes 的傳送，不能只把它記成 4,096 bytes 的一列 FP16 輸入。分列權重常駐率、路由執行占比和等待 CPU 的輸入列比例。
+[未命中時分配 CPU 與 PCIe 工作](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/pcie_share_rule.hpp#L1-L6)及[獨立 q4lite 的遠端讀](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/q4lite/q4_tier.hpp#L1-L10)是不同機制。b11941 的 [MoE 快取](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-graph.cpp#L2599-L2635)也可能上傳缺失權重。P3 的混合組另做固定路由測試，逐層核對事件。若原始 Q8 單位有 3,342,336 bytes 的傳送，不能只把它記成 4,096 bytes 的一列 FP16 輸入。分列權重常駐率、路由執行占比和等待 CPU 的輸入列比例。
 
 **熱度資料的有效期限。** [Strata 的熱度頁面](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/serve/expert_heat.py#L1-L7)可讀排序資料，不能由名次回推頻率。LayerFerry 固定 `模型摘要、層幾何、輸入組別、階段、實際分塊、算子建置、邏輯轉型表、裝置拓撲、樣本數與單位`。原始次數、時間單價和最後排序分開保存。模型、幾何或會改變路由輸入的轉型表不符整份拒用，成本環境變更則保留相容次數但重測時間。未觀察鍵以穩定順序補齊且標未知。保留集分別比較均勻、熱門和按節省時間排序，記錄逐層最差等待，禁止把初始化均勻名次當作路由實測。
 
@@ -132,7 +148,7 @@ priority[e] = gain_ns[e] / device_bytes[e]
 
 #### 第 20 層的可重現反例
 
-2026-12-20，依[原始兩片清單](02-gguf.md)及[逐張量帳](../q8-placement.csv)，以 Windows x64、Python 3.12.10、NumPy 2.5.3 讀第一片第 20 層 12 個張量，共 82,457,088 bytes。各張量只取原始有效範圍，去掉名稱的 `blk.20.` 與 `.weight` 後按 ASCII 鍵排序。依序串接各自 32 bytes 的 SHA-256，再取 SHA-256，得到 `93cd99a71b2998918d3696027c9971495b155e43784d0272813bb2c2fc0b3d91`。使用[真實權重公式](08-verification.md#f08-真實權重的算子參考)和 [b11941 的層內順序](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L454-L494)。這是單列、零歷史、合成殘差的 CPU 算術檢查。
+2026-12-20，依[原始兩片清單](02-gguf.md)及[逐張量帳](../q8-placement.csv)，以 Windows x64、Python 3.12.10、NumPy 2.5.3 讀第一片第 20 層 12 個張量，共 82,457,088 bytes。各張量只取原始有效範圍，去掉名稱的 `blk.20.` 與 `.weight` 後按 ASCII 鍵排序。依序串接各自 32 bytes 的 SHA-256，再取 SHA-256，得到 `93cd99a71b2998918d3696027c9971495b155e43784d0272813bb2c2fc0b3d91`。使用[真實權重公式](08-verification.md#f08-真實權重的算子參考)和 [b11941 的層內順序](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L497-L549)。這是單列、零歷史、合成殘差的 CPU 算術檢查。
 
 - 取 `f(i)=((37i+11) mod 127−63)/64`。按 `i=2048h+j` 還原四路。先用 f 作對照，全部可精確表示為 FP16。再用刻意挑選的近分輸入 `x[i]=(64513×f(i)+1023×f((i−37) mod 8192))/65536`。
 - 只改該層入口。原值和經 FP16 最近偶數捨入再還原的值，各跑注意力前 HC、GDN、殘差注入、FFN 前 HC 及 router。兩組 HC 各讀 norm、down_inject、up。另讀 `attn_qkv_gate, ssm_conv1d, ssm_beta_alpha, ssm_norm, ssm_out, ffn_gate_inp`。舊矩陣為零，衰減後仍為零。分別以 FP32、FP64 重算。
@@ -147,7 +163,7 @@ priority[e] = gain_ns[e] / device_bytes[e]
 
 ## 3. 路由與合併的數值契約
 
-本機模型每列輸入 x 為寬 2,048 的 FFN 輸入，與跨層的四路殘差分開。依 [Qwen4 FFN 圖](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1110-L1154)與 [MoE 權重計算](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-graph.cpp#L2090-L2200)建立參考，包含選取後正規化與獨立的共享閘門。
+本機模型每列輸入 x 為寬 2,048 的 FFN 輸入，與跨層的四路殘差分開。依 [Qwen4 FFN 圖](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1245-L1293)與 [MoE 權重計算](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-graph.cpp#L2244-L2366)建立參考，包含選取後正規化與獨立的共享閘門。
 
 ```text
 logits = router(x)

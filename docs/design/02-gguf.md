@@ -1,4 +1,4 @@
-# 02　GGUF 載入與 Qwen4 相容性
+# 02　Safetensors、GGUF 載入與 Qwen4 相容性
 
 [模組契約](01-modules.md) · [記憶體配置](03-placement.md) · [本機檔案調查](../qwen4-workstation.md)
 
@@ -16,27 +16,103 @@ P0 要分清楚三件事。檔案能否安全讀取、這組分片是否符合�
 | 生成預設 `generation_config.json` | 201 | `fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc` |
 | 權重 `model.safetensors` | 10,944,512 | `0a43fc910c88c8761276cb09a8127961a1a621f1e698a890ba714f163e7f436f` |
 
-1. 依 F07 保持同一檔案租約。另走測試用 Safetensors 讀取器，前 8 bytes 是小端表頭長度 52,592，資料起點 52,600。先驗剩餘長度與目錄上限，再解析 UTF-8 JSON，拒絕重複鍵。排除 `__metadata__` 後有 398 個張量，395 BF16、3 I64。相對資料起點的半開區間按起點排序，逐一核對形狀乘型別寬度、完整覆蓋 10,891,912 bytes，零重疊、零缺口。L1–L5 注入錯摘要、截斷、錯軸、缺一個 shard、重複索引，錯誤不得進入載入。
+1. 依 F07 保持同一檔案租約。另走測試用 Safetensors 讀取器，前 8 bytes 是小端表頭長度 52,592，資料起點 52,600。先驗剩餘長度與目錄上限，再解析 UTF-8 JSON，拒絕重複鍵。排除 `__metadata__` 後有 398 個張量，395 BF16、3 I64。相對資料起點的半開區間按起點排序，逐一核對形狀乘型別寬度、完整覆蓋 10,891,912 bytes，零重疊、零缺口。來源按鍵前綴分為 language_model 333、lm_head 1、visual 33、mtp 31。文字層 0–7 各有 24 個張量，第 1 層另有 137 個。34 份正規化參數屬文字主幹。L1–L5 注入錯摘要、截斷、錯軸、缺一個 shard、重複索引，錯誤不得進入載入。
 2. 驗 `Qwen4MoeForConditionalGeneration` 與 text_config 的 `qwen4_moe_text`。八層依序兩輪 GDN、GDN、GDN、QSA。hidden=8，HC 四路、rank=4，詞表 248,320，嵌入與輸出頭不共用。GDN 的 K/V 頭 4/8、每頭 32、卷積寬 4。QSA 的 Q/KV 頭 16/2、每頭 64，旋轉前 16 維，mrope_section=[3,3,2]。索引四個查詢頭、一個鍵頭、寬 128、壓縮 4、預算 2,048。每層 32 選 8，另有一個共享專家，中間寬度均為 128。
 3. `ple_layer_ids=[2]` 在此檔對應零起算 `model.language_model.layers.1.ple`。驗第 06 章表及三個 I64 向量。text_config 的 EOS 248044 用於查表，生成清單的兩個停止 ID 依第 01 章。保留 vision、mtp 清單，停用時若載入仍列成本。巢狀 mtp.layer_types 與 mtp_layer_types 分別寫 full_attention 與 indexed_attention，須以候選建置的實際圖、索引權重和事件另驗，不能據名稱推定通過。
-4. 完整來源以三個有序角色及 Tiny 固定 ID 契約建立獨立 model_id。X04 輸入識別在此用固定 ID 規則與生成覆寫的摘要，模板、分詞器明記不適用。若轉 GGUF，另記轉換器提交、參數、原件與輸出摘要、逐張量軸和型別映射。先逐元素驗可逆轉換再比 logits。缺轉換或算子支援時保留原生參考路徑，GGUF 標未通過。L6 的聊天與模板另取固定資產及建置再驗，不能由 ID 注入推定。
+4. 完整來源以三個有序角色及 Tiny 固定 ID 契約建立獨立 model_id。X04 輸入識別在此用固定 ID 規則與生成覆寫的摘要，模板、分詞器明記不適用。若轉 GGUF，另記轉換器提交、參數、原件與輸出摘要、逐張量軸和型別映射。可逆重排先逐元素還原，語意轉換依 Z01–Z03 比有效值，量化依 Y11 對照同編碼，再比 logits。缺轉換或算子支援時保留原生參考路徑，GGUF 標未通過。L6 的聊天與模板另取固定資產及建置再驗，不能由 ID 注入推定。
+
+### T00 識別碼對照
+
+**L1–L5、M3。** [398 筆張量清單](../tiny-qwen4-tensors.csv)由上述版本的原檔產生。2026-12-21 重新讀取並核對每一筆。依實體起點遞增，`start_byte,end_byte` 是含表頭的檔案絕對半開區間，`shape` 按原軸序以 x 分隔，`layer` 僅填文字層索引。每筆 SHA-256 取原始區間，重複內容亦保留各自來源鍵。text、vision、mtp 分別為 9,860,312、761,488、270,112 bytes。表內無權重。檢查器須從三檔自行建帳，再與已固定摘要的清單比對。不可拿清單的位移來讀檔後自證一致。
+
+`transform` 表示文字基準下的主要處理。`expand_fp32`、`keep_i64` 依 Y06，`one_plus_gamma`、`direct_gamma` 和 `neg_exp` 依 Z01、Z03。`split_gate_up`、`expert_down` 先按專家切片再展開，`lookup_bf16` 只展開取出的列，`inactive` 僅驗原件。頭順序另依 Z02。T00 僅產生描述，執行時的指標與實際成本待 T02 驗證。
+
+以下採 [X04](03-placement.md#x04-計畫子欄位與編碼向量) 的 N09 編碼。H 表示先編碼再取 SHA-256，各摘要作為下一層輸入時一律使用 32 個原始 bytes。CSV 取含欄名及最末換行的 ASCII，僅將 CRLF 轉為 LF，拒絕 BOM、孤立 CR、空列與多餘空白，直接對 bytes 取摘要。模型三檔一律使用原始 bytes。
+
+1. `settings=H(["tiny-qwen4-v1","fixed_ids","greedy-lowest-id",[248044,248046],248044,false,false])`。停止清單按數值遞增，其後是歷史分隔 ID、自動 BOS 和媒體開關。測例 ID、重放、停止注入與分塊另綁測試清單。
+2. `input=H([settings,null,null,null,false])`。固定 ID 不渲染模板、不分詞、不解析特殊字串。
+3. `arch=H(["qwen4_moe_text","tiny-map-v1",config_sha,CSV])`。版本鎖定本節及 Y06 的文字映射。啟用草稿、改為模板輸入或更改映射規則時建立新識別。
+4. `files=[["config",config_sha],["generation",generation_sha],["weights",weights_sha]]`。`model_id=H([files,input,arch])`。更換來源路徑後應相同，換序、變更任一有效設定或清單內容必須被拒或產生其他識別。
+
+| 對照項 | 取摘要前 bytes | SHA-256 |
+| --- | ---: | --- |
+| CSV | 69,626 | `8ab6dc1eb8ac6b3cc2b2fd7f95b88b3a40eb24a8c73782d9f2b4a8f8dd5dc275` |
+| settings | 170 | `95314c9b54828c569f0678533d30c21ead5421702deba0304dac436e47d675a8` |
+| input | 95 | `6f048ff5530d0a63dff1dfc332a645f993a1da3a4b957007d4c96a70f5f5bc3b` |
+| arch | 142 | `97853ac7dcfdc72c72b8d55d75996530902f77b558b2dc08a6c3ea467f26a465` |
+| model_id | 340 | `74bfd7f35cdb65070ed6c61a334c56d3e4fc4e198c0ef1f3f853234771e39805` |
+
+#### T00 小檔與拒絕測例
+
+無模型時先測共用讀取層。合成檔開頭為 u64 小端 64，接以下 58 個 ASCII bytes，再補 6 個空格。資料為小端 BF16 的 `[0,1,−2,3,4,5]`，十六進位 `0000803f00c040408040a040`。
+
+```text
+{"x":{"dtype":"BF16","shape":[2,3],"data_offsets":[0,12]}}
+```
+
+整檔 84 bytes，資料為 [72,84)，SHA-256 分別為 `242459fb73255f67499f6dd511f53ad94dc892179faa54bb9de0285314b033c9` 與 `29ae0068bf4492cc6538b64ac925ee19a2d10e7ae065b1f22a37f0d3215a91a9`。2026-12-21 在記憶體以 safetensors 0.8.0 解出單一 [2,3] BF16。此檔只驗解析及雜湊，不能通過 Tiny 模型檢查。
+
+| 階段 | 每次獨立修改一處 | 預期首因 |
+| --- | --- | --- |
+| 清單 | 重複 scope、未知欄、嘗試覆寫預期摘要 | INPUT/OPTION_CONFLICT，未開模型檔 |
+| 開檔 | 來源解析到指定根目錄之外或角色指向同一檔案 | MODEL/SHARD_MISMATCH |
+| 目錄 | 讀到不足 8 bytes 的開頭、非法 UTF-8、重複鍵，包括解碼後相同的鍵 | MODEL/INVALID_HEADER |
+| 預算 | 表頭宣告 2⁶⁴−1，或可表示但超出設定上限 | MODEL/LIMIT_EXCEEDED，分配前拒絕 |
+| 區間 | 末端截短、內部缺口或重疊、軸長乘積溢位 | MODEL/INVALID_RANGE，附鍵、範圍或出錯的運算 |
+| 模型映射 | 對調不等長的軸但保留元素數，或缺 shard_10、錯把字串序當數字序 | MODEL/SHARD_MISMATCH，列第一個不同鍵或視圖 |
+| 內容 | 同長同形狀但修改資料，把合成檔最後一個 byte 改為零 | MODEL/DIGEST_MISMATCH，分開記整檔與張量摘要 |
+| 讀取中 | 租約檔案身分改變，或已確認有效的區間實際短讀 | 分別為 MODEL/SOURCE_CHANGED、IO/SHORT_READ，撤銷相依候選 |
+| 收尾 | 使用者取消、寫出中斷、完成之後竄改輸出 | 分別驗排空、未發布及證據失效，依第 07 章判定 |
+
+先驗能否取得長度欄位，再驗上限、剩餘長度、JSON、區間、語意、摘要。測單一失敗時其餘前置保持有效，例如缺分塊的合成目錄要重排資料區。唯讀租約若已擋下換檔，保留拒絕事件，另以測試替身模擬失去租約。缺外部檔與注入錯檔分案。
 
 ### Y06 從來源到執行張量
 
 **L1–L5、M3。** T00 先產生 398 筆來源帳。T02 首條候選採原生 Safetensors 讀取及獨立 CPU 張量視圖。GGML 是選配接入層，沒有 GGUF 轉換器仍可跑原生測例。每筆記角色、完整鍵、來源半開區間、型別、形狀、步幅、邏輯視圖、目標順序、轉換、計算者與配置編號。每個來源 byte 必須有歸屬，未啟用的 vision、mtp 明列跳過。檢查別名與複製，任何啟用鍵漏載、隨機補值或載入警告未解釋即中止。
 
-1. 驗檔後只建描述。預算通過才按層讀取，BF16 位元放入 FP32 高 16 位，低位補零。I64 保留。記錄來源、暫存和目的同時存活區間，清除暫存前核對轉回 BF16 的位元。參考環境另依第 07 章 Y12 建立。
+1. 驗檔後只建描述。預算通過才按層讀取，BF16 位元放入 FP32 高 16 位，低位補零。I64 保留。記錄來源、暫存和目的同時存活區間，套用下列語意轉換前核對展開值轉回 BF16 的位元，轉換結果另驗。參考環境另依第 07 章 Y12 建立。
 2. 連續矩陣以來源 [out,in] 最後一軸連續，`y[o]=Σ W[o,i]x[i]`。GGML 視圖 ne=[in,out] 可共用原順序，不能再轉置一次。若核心要求打包，保存正反索引，解包後逐元素比原值。用非對稱矩陣、單位向量及首末輸出檢查。
-3. 第 04 章每位專家的 gate/up 各 2,048 bytes、down 2,048 bytes。來源 gate_up 內 e 的起點為 4,096e，up 再加 2,048，down 在獨立張量內從 2,048e 起。先切再轉，按目標步幅重算。驗 e=0、15、16、23、24、31 及全部切片覆蓋。PLE 由第 06 章另行供應。上游[合併操作](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/conversion_mapping.py#L2752-L2763)會在 CPU 串接分塊，只能作 RAM 參考。
+3. 第 04 章每位專家的 gate/up 各 2,048 bytes、down 2,048 bytes。來源 gate_up 內 e 的起點為 4,096e，up 再加 2,048，down 在獨立張量內從 2,048e 起。先切再轉，按目標步幅重算。驗 e=0、15、16、23、24、31 及全部切片覆蓋。PLE 由第 06 章另行供應。上游先將 [qwen4_moe_text 對應到 qwen4_exp_text](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/conversion_mapping.py#L120)，其[合併操作](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/conversion_mapping.py#L2752-L2762)會在 CPU 串接分塊，只能作 RAM 參考。
 4. Y07 逐算子輸入從已核對的邏輯視圖取得。依次注入重複轉置、gate/up 對調、錯誤 BF16 步幅及字串排序，要求在映射或內容比對失敗。已通過載入者另在計算時注入，以區分首差。
+
+### Z01 正規化權重
+
+**L5、V2、V3。** Y06 先記錄原始位元，再按完整張量角色建立執行視圖。每個視圖帶 `source_format, source_key, semantic, transform, compute_dtype, layout_id`，寫入布局及建置識別。別名引用已轉換視圖，不得重做。來源不明、缺規則、二次套用或角色與形狀不符都拒絕。不能靠接近 0 或 1 來猜格式。
+
+| 文字權重 | 原生 Tiny → FP32 有效係數 | 分組 |
+| --- | --- | --- |
+| 每層兩個 HC、末端 HC、PLE 的 key/query/conv | 17+3 份，`γ=1+w` | 各路 8 維獨立求均方 |
+| 兩層 QSA 的 Q/K、索引 Q/K | 8 份，`γ=1+w` | 每頭 64、索引每頭 128 |
+| 六層 linear_attn.norm | 6 份，`γ=w`，依 `output_gate_type=sigmoid` 乘 sigmoid(z) | 每個 V 頭 32 維 |
+| 已確認的正式 GGUF | 直接使用檔案 gamma | 沿用 F08 的實際維度 |
+
+每組 `N(x)=γ⊙x / sqrt(mean(x²)+ε)`，Tiny ε=1e−6。核對[兩類正規化](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L75-L115)、[轉換器共用規則](https://github.com/ggml-org/llama.cpp/blob/b11941/conversion/qwen.py#L402-L414)及[PLE 與索引例外](https://github.com/ggml-org/llama.cpp/blob/b11941/conversion/qwen4exp.py#L158-L174)。本次唯讀核對固定 Tiny 的 28 份一般權重全 0，6 份門控全 1。以全 1 輸入驗一般輸出約 0.9999995、門控 z=0 約 0.49999975。再以非均勻四路和人工 w=−0.5、0.25 抓跨組計算、漏加與重複加。
+
+### Z02 GDN 頭的順序
+
+以原生 V 頭 h 為邏輯欄，K 為 Q/K 頭數，r=V 頭數除以 K，必須整除。原生 Q/K 頭為 `floor(h/r)`，見[分塊](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L269-L289)及[逐列](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L395-L412)。若轉成 [GGML 交錯布局](https://github.com/ggml-org/llama.cpp/blob/b11941/conversion/qwen.py#L602-L655)，實體頭 `p=(h mod r)×K+floor(h/r)`，反查 `h=(p mod K)×r+floor(p/K)`，故該布局才用 `p mod K` 取 Q/K。Tiny 的 K=4、r=2，實體 0–7 依序放邏輯 0、2、4、6、1、3、5、7。原生 T02 不置換。正式 Q8 依已驗檔案布局讀取，不重排第二次。
+
+同一置換涵蓋 QKV 的 V 段、卷積 V 通道、z、β、α、A_log、dt_bias、循環狀態頭及輸出投影的輸入欄。Q/K 段和各頭共用的一維 norm 不移。用頭號及不同通道值標記，逐項驗正反映射、輸出點積與跨票狀態。只漏換一個 out 欄或 β 頭必須抓到。換布局的快照須顯式逆轉並重驗，否則重放。
+
+### Z03 衰減參數
+
+原生 `A_log` 以 FP32 轉成 `a=−exp(A_log)`，保留原始 dt_bias。已轉好的 `ssm_a` 直接當 a，禁止再取指數。見[原生閘門](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L547-L559)與[GGUF 消費端](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L1140-L1160)。Z02 的偏置和 a 必須同頭。依第 05 章比對衰減與累積狀態。這些是各格式的運算契約，[b11941 的註冊名稱](https://github.com/ggml-org/llama.cpp/blob/b11941/conversion/qwen4exp.py#L16-L28)與 Tiny 類別不同，不能據此推定轉換器已支援 Tiny，也不推定現有 GGUF 的製作版本。
 
 ### Y11 量化過渡
 
-**L5、D4、V2、V3。** 固定同一份原始資料與第 01 章輸入，依序驗 BF16 原值讀回、FP32 展開與全圖、獨立 Q8_0 區塊、混合 Tiny、正式 Q8 單層，最後才跑 P2。原值對照用 BF16 儲存、讀出後 FP32 計算，原生 BF16 核心另列能力。轉換後必須建立新布局和來源關聯，不沿用原計畫。
+**L5、D4、V2、V3。** 固定同一份原始資料與第 01 章輸入，依序驗 BF16 原值讀回、FP32 展開與全圖、獨立 Q8_0 區塊、混合 Tiny。正式模型的獨立算子、單層與四層依 Z12，通過後才進 P2。原值對照用 BF16 儲存、讀出後 FP32 計算，原生 BF16 核心另列能力。轉換後必須建立新布局和來源關聯，不沿用原計畫。
 
-- 依 [GGML 參考量化](https://github.com/ggml-org/llama.cpp/blob/b11941/ggml/src/ggml-quants.c#L257-L285)沿連續內軸每 32 值一塊，34 bytes。FP32 算 d=max(abs(x))/127，非零時乘其倒數再按 roundf 取整，另存小端 FP16 d 與 32 個有號碼。零塊全零。拒絕非有限值，非零比例下溢或溢位另報。驗全零、±127、±0.5、相鄰不同尺度、短一 byte 及內軸 31。此格式與 KV 的 N07 分開。
+- 依 [GGML 參考量化](https://github.com/ggml-org/llama.cpp/blob/b11941/ggml/src/ggml-quants.c#L276-L298)沿連續內軸每 32 值一塊，34 bytes。FP32 算 d=max(abs(x))/127，非零時乘其倒數再按 roundf 取整，另存小端 FP16 d 與 32 個有號碼。零塊全零。拒絕非有限值，非零比例下溢或溢位依 Z08 處置。驗全零、±127、±0.5、相鄰不同尺度、短一 byte 及內軸 31。此格式與 KV 的 N07 分開。
 - 首組只量化八層路由專家 down [32,8,128]，共 8,192 塊，524,288 BF16 bytes 變 278,528 bytes。每位 1,088 bytes。內軸 8 的 gate_up、嵌入和輸出頭不准跨列湊塊。其餘仍用 FP32 基線。先驗碼字、比例與還原矩陣，再比獨立解碼的同編碼算子與全圖。與原始 FP32 的差異另列，不能據此要求兩種編碼生成相同 ID。
-- 正式模型另取第 0 層 F08 計算及 N03 邊界列，依原片實際型別與尺度驗完整選中專家，禁止從 Tiny 比例推估。任何缺件僅授予已驗階段。
+- 正式模型另用第 08 章 Z12 的 Q8-A 到 Q8-E。第 0 層 F08 與第 20 層 N03 保留獨立算子對照，單層和連續四層另驗。不得從 Tiny 比例推估正式成本。
+
+### Z08 量化邊界與固定對照
+
+**L5、B3、V2。** 逐塊先驗來源有限性、FP32 比例與倒數、乘積、碼字，最後驗實際存下的 FP16 比例及還原值。零塊標準輸出為 34 個零 bytes。對非零塊，d 或儲存比例變零、倒數或儲存比例非有限、碼字超出 −127…127 時，停止自製轉換，回報張量、層、專家、列、塊與第一個異常值。正的次正規比例須能精確保留位元，遇到會沖零的後端則不授權該布局。
+
+- 格式參考照固定程式計算並保留異常觀察。最大值 1e−6 的塊，d 約 7.87e−9，儲存後為 0，即使碼字為 127 仍還原成 0。另測最大值 127×2⁻²⁴、127×65504、127×65536 及正負半整數。其中 127×65536 使 FP16 比例溢位，不得交給核心。已有 GGUF 僅驗實際內容，不臆測原值。零比例配非零碼字單列為可疑，受控嚴格路徑拒絕，代管差異另報。
+- Y11 固定量化組禁止靜默退回。另開混合布局實驗才可將整個受影響的專家 down 保留 FP32，須證明執行器支援這個切分，否則按可切分的整層或更大單位重算。新計畫從預算複查開始，不計作原組通過。
+- 2026-12-21 以固定檔案在 Windows x64 的 Python 3.12.10 分別用 NumPy 2.5.3 與標準函式庫逐值驗算。按層、專家、輸出列、內軸塊遞增，連接小端 FP16 比例與 32 個有號碼。8,192 塊皆無比例歸零，278,528 bytes 的 SHA-256 為 `2c846454d92416e2ee74b4daeabe91311ff12136b5b6671c935df306446bb954`。這是離線對照，未執行 GGML 核心。
 
 以下原始兩片的 GGUF 契約僅適用 Q8。
 
@@ -119,7 +195,7 @@ end = start + length
 
 維度數限 1–4，維度皆正，空乘積為 1。`ne[0]` 必須是每區塊元素數的整數倍，offset 須對齊，所有加乘不得溢位，且 `end ≤ file_bytes`。依 start 排序後，前段 end 不得超過下一段 start。允許對齊空隙，不能拿相鄰 offset 的差值當權重長度。檔案層拒絕重疊，只有已驗證的父張量才能建立內部切片視圖。
 
-另做 b11941 相容性檢查。該版 GGUF 讀取器要求[對齊值為 2 的冪](https://github.com/ggml-org/llama.cpp/blob/b11941/ggml/src/gguf.cpp#L580-L594)，且[依目錄原順序累加填充後大小](https://github.com/ggml-org/llama.cpp/blob/b11941/ggml/src/gguf.cpp#L734-L763)。從預期 offset 0 開始，每項須等於預期值，之後累加 `align(length,A)`。例如 A=24 雖是 8 的倍數，仍不能交給該後端。不得先排序再宣稱原順序相容。本機三個目錄皆按原順序通過 A=32 的檢查。
+另做 b11941 相容性檢查。該版 GGUF 讀取器要求[對齊值為 2 的冪](https://github.com/ggml-org/llama.cpp/blob/b11941/ggml/src/gguf.cpp#L622-L637)，且[依目錄原順序累加填充後大小](https://github.com/ggml-org/llama.cpp/blob/b11941/ggml/src/gguf.cpp#L784-L816)。從預期 offset 0 開始，每項須等於預期值，之後累加 `align(length,A)`。例如 A=24 雖是 8 的倍數，仍不能交給該後端。不得先排序再宣稱原順序相容。本機三個目錄皆按原順序通過 A=32 的檢查。
 
 ### 建立可分配的權重群組
 
@@ -234,14 +310,14 @@ end = start + length
 
 #### 本機 b11941 詞表探測
 
-2026-12-20 在 Windows x64 用 b11941（`19ff817fb`）核對上表清單。依[同版結構](https://github.com/ggml-org/llama.cpp/blob/b11941/include/llama.h#L296-L329)及[分片介面](https://github.com/ggml-org/llama.cpp/blob/b11941/include/llama.h#L479-L494)，只驗目錄和詞表。兩個失敗發生在不同階段。
+2026-12-20 在 Windows x64 用 b11941（`19ff817fb`）核對上表清單。依[同版結構](https://github.com/ggml-org/llama.cpp/blob/b11941/include/llama.h#L320-L366)及[分片介面](https://github.com/ggml-org/llama.cpp/blob/b11941/include/llama.h#L522-L543)，只驗目錄和詞表。兩個失敗發生在不同階段。
 
 | 入口與條件 | 觀察與處置 |
 | --- | --- |
-| [llama-tokenize](https://github.com/ggml-org/llama.cpp/blob/b11941/tools/tokenize/tokenize.cpp#L132-L141) 只給第一片 | 自動推導出檔名含 Q8 的第二片，找不到本機檔名含 Q6 的共用表。不改檔名，改驗明確清單 |
+| [llama-tokenize](https://github.com/ggml-org/llama.cpp/blob/b11941/tools/tokenize/tokenize.cpp#L139-L151) 只給第一片 | 自動推導出檔名含 Q8 的第二片，找不到本機檔名含 Q6 的共用表。不改檔名，改驗明確清單 |
 | `llama_model_load_from_splits` 依序傳兩個實際路徑，`vocab_only=true, no_alloc=true, n_gpu_layers=0`、空裝置清單 | 已讀 70 個鍵和 912 個張量。建立詞表時回報 `unknown pre-tokenizer type: 'qwen4'` 並回傳空指標。單獨給上述工具 trunk40 也在詞表階段失敗 |
 
-本機 `llama.dll` SHA-256 為 `e6fd02e14c9f1d878120f6245f54250188a2b9cbf54543c26d4d10a01f580622`，`llama-tokenize.exe` 為 `d670e38e73214614888ad14a5f01fa012faecadd352fc8e533afba9a163c79e7`。[該版詞表分派](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-vocab.cpp#L2575-L2583)會拒絕未知類型。[載入順序](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama.cpp#L319-L339)先載入詞表，不能靠預先給 ID 免除這個條件。沒有配置推論權重、跑圖或測速。
+本機 `llama.dll` SHA-256 為 `e6fd02e14c9f1d878120f6245f54250188a2b9cbf54543c26d4d10a01f580622`，`llama-tokenize.exe` 為 `d670e38e73214614888ad14a5f01fa012faecadd352fc8e533afba9a163c79e7`。[該版詞表分派](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-vocab.cpp#L2753-L2762)會拒絕未知類型。[載入順序](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama.cpp#L350-L368)先載入詞表，不能靠預先給 ID 免除這個條件。沒有配置推論權重、跑圖或測速。
 
 L2、L6、R1 各保留原始診斷。此建置對這份模型的 `vocab_load=unsupported`，回報 `CAPABILITY/UNSUPPORTED_PRETOKENIZER`。讀到目錄只能證明分片定位，未執行的算子仍為 unknown。替代建置或轉接器另建 build_id，依序重驗兩片、詞表、下方文字與區別測例、聊天模板及小輸入 logits。不得更改 GGUF 的 pre 欄或直接把其他分詞器名稱當成通過。
 
