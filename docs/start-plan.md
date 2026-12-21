@@ -1,39 +1,45 @@
 # LayerFerry 開工計畫
 
-2026-12-21 · 設計待審。**第一批只交付 Windows x64 上的 Tiny Qwen4 離線驗檔工具（T00）。** 成功時回答檔案是否正確、每個張量在哪裡，以及哪些會參與文字推論。此時還沒有載入後端，也不產生 logits。
+2026-12-21 · **Rust + CUDA，先做 Qwen4 MoE。** 這是待審計畫，尚未實作。第一批只交付 Windows x64 上的 Rust 離線驗檔工具（T00）。它要說明 Tiny 三檔是否正確、每個張量的位置和文字推論會用到哪些資料。這一步不建立 GPU context，也不產生 logits。
 
 [架構總覽](architecture.md) · [八章與驗收索引](architecture.md#詳細設計與驗收索引) · [十二項複查](architecture.md#開工前十二項核對) · [固定三檔](design/02-gguf.md#tiny-qwen4-來源與張量驗證) · [398 筆來源清單](tiny-qwen4-tensors.csv)
+
+## 技術與範圍
+
+- **一個 Rust 專案。** 單一 `layerferry` Cargo 套件，Edition 2024，`x86_64-pc-windows-msvc`。同名函式庫和 CLI 共用模型描述、預算、Qwen4 計算圖、CPU 算子、調度與狀態。`cuda` 是唯一增加 GPU 運算的功能。詳見[目錄和所有權](design/01-modules.md#1-目錄與依賴方向)。
+- **一條 CUDA 路徑。** T03 才加入 CUDA Driver API、cuBLAS 和以 nvcc 預編譯的專用核心。Rust 經 cudarc 管理呼叫，CUDA 只接收已驗證的工作與緩衝。首輪只針對 RTX 2080 Ti 的 `sm_75`。禁止在 GPU 測試失敗時改跑 CPU 並沿用原結果。
+- **兩組權重。** `tiny-qwen4-v1` 直接讀固定兩個 JSON 和一個 Safetensors。`qwen4-35b-a3b-ud-q8` 直接讀正式兩片 GGUF，n-gram 表留在第二片。沒有格式轉檔、外部引擎接入或其他模型的開發工作。獨立 Python 參考只用於測試。
 
 ## 開發順序
 
 | 交付 | 最小可驗證結果 | 何時停下 |
 | --- | --- | --- |
-| 1．T00 驗檔 | [84 bytes 小檔](design/02-gguf.md#t00-小檔與拒絕測例)可先測解析。固定三檔驗出 398 筆、334 筆啟用及唯一的 model_id，錯檔有明確首因 | 缺工具先處理建置。缺權重可完成小檔測試，T00 保持受阻 |
-| 2．T01 參考 | 先重建合成 52 列與六個負例。隔離的 CPU 參考從 `[42]` 開始，完成五組 Tiny 案例及有狀態對照 | 缺相依套件、權重映射不明或兩次重建不符，停止發布參考包 |
-| 3．T02 候選 | 獨立 C++ CPU 依序驗算子、FP32 全圖與專家 down 的 Q8_0 混合組 | 任一首差先縮成固定輸入和單一算子。不能拿候選替自己建立答案 |
-| 4．T03–T04 | 單卡全層，再雙卡 4+4，驗反向卡序與主機中轉 | 缺能力或峰值無法控制，保留已驗範圍 |
+| 1．T00 Rust 驗檔 | [84 bytes 小檔](design/02-gguf.md#t00-小檔與拒絕測例)可先測解析。固定三檔驗出 398 筆、334 筆啟用及唯一的 model_id，錯檔有明確首因 | 缺工具先處理建置。缺權重可完成小檔測試，T00 保持受阻 |
+| 2．T01 參考 | 先重建合成 52 列與六個負例。隔離的 Python CPU 參考從 `[42]` 開始，完成五組 Tiny 案例及有狀態對照 | 缺相依套件、權重映射不明或兩次重建不符，停止發布參考包 |
+| 3．T02 候選 | Rust 純量 CPU 依序驗算子、FP32 全圖與專家 down 的 Q8_0 混合組 | 任一首差先縮成固定輸入和單一算子。不能拿候選替自己建立答案 |
+| 4．T03–T04 | 用 CUDA 建置重驗前置，再單卡全層、雙卡 4+4，驗反向卡序與主機中轉 | 缺能力或峰值無法控制，保留已驗範圍 |
 | 5．T05–T09 | 從 T04 分別測 CPU 專家、磁碟 n-gram 表、KV 外移，再驗 12 種組合，T08 草稿選配 | [Y14](design/08-verification.md#y14-必要驗收矩陣) 工作站必要項未齊，不能進入正式整模雙卡驗收 |
-| 6．正式 Q8 | 原始兩片、詞表及算子另驗。獨立站、單層、連續四層通過後，才做 P2 的 20+20 整模實測 | 正式 P0、[Z12](design/08-verification.md#z12-正式-q8-從算子到四層) 或 Tiny 工作站任一受阻均停在 P2 之前 |
+| 6．正式 Q8 | Rust 解析原始兩片、詞表及分詞，另驗 CUDA 算子。獨立站、單層、連續四層通過後，才做 P2 的 20+20 整模實測 | 正式 P0、[Z12](design/08-verification.md#z12-正式-q8-從算子到四層) 或 Tiny 工作站任一受阻均停在 P2 之前 |
 
 前五批依[測試節點](design/01-modules.md#z10-可獨立執行的測試節點)排程。正式 P0 的來源、詞表探測與 Q8-A 可獨立提早做。第 6 批的 Q8-B、C、D 需 Q8-A 及 Y11 Tiny，Q8-E 再等三個單層與 T04。首輪以文字和命令列為限。圖形介面、服務、視覺輸入、速度比較和 1M 長文均在本輪範圍外。
 
 ## 第一批怎麼做
 
-**建置基線提案。** C++20、[Visual Studio 2022 的 x64 工具組 v143](https://cmake.org/cmake/help/v3.25/generator/Visual%20Studio%2017%202022.html)、Windows SDK、CMake 3.25 以上及 [CTest](https://cmake.org/cmake/help/v3.25/manual/ctest.1.html)。CLI 使用 Windows CNG 計算 SHA-256。JSON 由隔離的解析模組接收事件，先驗重複鍵再建物件。建議用 nlohmann/json 的 [SAX 鍵事件](https://json.nlohmann.me/api/json_sax/key/)，在每層物件分別追蹤已解碼鍵。T00 無須 CUDA、llama.cpp、Python 執行期或 GPU。
+### 建置與依賴
 
-首選解析器版本為 [nlohmann/json v3.12.0](https://github.com/nlohmann/json/releases/tag/v3.12.0)。已核對下列來源，尚未納入專案。首個建置變更須鎖定該提交與原始檔，保留授權文字。指定含 `single_include/nlohmann/json.hpp` 與 `LICENSE.MIT` 的本機目錄，配置時核對內容，禁止自動抓取未鎖定版本。
+1. 確認 [Windows MSVC 目標](https://doc.rust-lang.org/rustc/platform-support/windows-msvc.html)、VS 2022 x64 工具、連結器、Windows SDK 與能編譯 Edition 2024 的 Rust stable。記錄 `rustup show active-toolchain`、`rustc -Vv`、`cargo -V`、MSVC 與 SDK 的實際版本。第一次建置前固定確切 Rust 修訂版及目標到 `rust-toolchain.toml`，不使用浮動版本當驗收依據。
+2. T00 的 `Cargo.toml` 宣告套件、函式庫和 CLI，`default = []`。以 `serde`、`serde_json` 的 [MapAccess](https://serde.rs/deserialize-map.html) 逐物件檢查解碼後的重複鍵，在轉入結構之前檢查深度、型別及欄位數。`sha2` 串流驗 SHA-256，`windows-sys` 只為所需檔案身分與保護操作開功能。CSV 按第 02 章固定欄位與正規化讀取。這一批不引入 CUDA 套件、Python 執行期或推論框架。
+3. 首次準備依賴時由維護者產生一次 `Cargo.lock`，審查套件來源、授權、功能、校驗值及建置腳本，再提交鎖檔。於可取得相依的準備環境使用 [cargo fetch](https://doc.rust-lang.org/cargo/commands/cargo-fetch.html) 的 `--locked --target x86_64-pc-windows-msvc` 備齊鎖定內容。交付離線環境時一併備妥相同工具鏈及對應快取或受控的本機來源。驗收使用 `--frozen`，缺件回報，不臨時更新鎖檔或連網。
+4. T00 先只建立下表的檔案。後續依序加入 `tests/reference/`、`src/qwen4/`、`src/cpu/` 和實際需要的狀態、規劃與派送模組。`build.rs`、`src/cuda/`、`cuda/` 和 `tests/workstation.rs` 留到 T03。每次新增相依都要重查鎖檔及 CPU 離線建置。
 
-| 來源檔 | bytes | SHA-256 |
-| --- | ---: | --- |
-| [單一標頭](https://github.com/nlohmann/json/blob/55f93686c01528224f448c19128836e7df245f72/single_include/nlohmann/json.hpp) | 953,436 | `aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63` |
-| [授權文字](https://github.com/nlohmann/json/blob/55f93686c01528224f448c19128836e7df245f72/LICENSE.MIT) | 1,076 | `46a65cffd1ea955132d95a8dd921640714a8d6b537d2e4e482d31145ae95b603` |
+### T00 工作拆分
 
 | 工作順序 | 檔案及責任 | 完成條件 |
 | --- | --- | --- |
-| 1 | `CMakeLists.txt`、`cmake/`、`include/layerferry/`、`tests/unit/` | 可離線建置 CLI 和測試。先驗受檢查的 u64、半開區間、錯誤物件與 N09 編碼 |
-| 2 | `src/storage/`、`tests/fixtures/` | 同一唯讀租約從檢查保持到驗證結束。測路徑越界、短讀、換檔、取消與釋放，正反例只用自建小檔 |
+| 1 | `Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`src/lib.rs`、`src/main.rs`、`src/contract/` | 可離線建置 CLI 和測試。先驗受檢查的 u64、半開區間、錯誤物件與 N09 編碼 |
+| 2 | `src/storage/`、`tests/offline.rs`、`tests/fixtures/` | 同一唯讀租約從檢查保持到驗證結束。測路徑越界、短讀、換檔、取消與釋放，正反例只用自建小檔 |
 | 3 | `src/model/` 的 `ModelReader.inspect` | 解析兩個 JSON 和 Safetensors 目錄，獨立建帳，核對型別、形狀、軸順序、區間覆蓋、PLE 分塊與角色。得到 `ModelSpec` |
-| 4 | `ModelReader.verify`、`tests/integration/` | 同一租約分段重算全部內容及每個張量的摘要，與固定版本比較。僅成功者取得 `VerifiedModel` |
+| 4 | `ModelReader.verify`、`tests/offline.rs` | 同一租約分段重算全部內容及每個張量的摘要，與固定版本比較。僅成功者取得 `VerifiedModel` |
 | 5 | `src/cli/`、`src/telemetry/` | 只接 `test tiny verify`。保存執行清單、帳目、首差、退出碼、清理結果及完成清單，離線重跑得到相同 model_id |
 
 驗收依 [F07](design/02-gguf.md#f07-模型身分與試算升級)。只升級 `inspected → verified`，不核發載入許可，所有租約釋放後才能完成。T00 不將 BF16 展開成整模常駐副本。只能報告預定轉換與來源成本。
@@ -57,25 +63,40 @@
 - [T00 識別碼](design/02-gguf.md#t00-識別碼對照)鎖定預期值。測試清單及工具版本另綁證據。改一個資料 byte、拿同長錯檔或轉置非對稱矩陣都須被拒。結構反例須直接測解析層，避免全檔雜湊提早發現而漏測結構。
 - 另測重複 JSON 鍵、表頭長度溢位、重疊、缺口、越界、少一個 PLE 分塊、數字序錯置、錯誤摘要和驗證途中失去租約。負例必須命中預定階段及錯誤，沒有成功模型殘留。換目錄或 CSV 使用 CRLF 時 model_id 不變。
 
-**預計操作。** 以下 PowerShell 示意以儲存庫根目錄為起點，假設 `LF_JSON_ROOT` 指向含上表兩個原始相對路徑的本機目錄，清單已填入實際路徑。現階段儲存庫尚無建置檔、測試程式或執行檔。
+### T00 預計怎麼驗收
+
+下列 PowerShell 是**開工後的操作範例**，目前沒有 Cargo 專案或可執行檔。以專案根目錄為起點，已完成離線準備並把範例清單換成實際路徑。先 [建置 CLI](https://doc.rust-lang.org/cargo/commands/cargo-build.html)，再[執行測試](https://doc.rust-lang.org/cargo/commands/cargo-test.html)和獨立驗檔。
 
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON -DLF_JSON_ROOT=D:/deps/json-3.12.0
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure --no-tests=error -L '^offline$'
-.\build\Release\layerferry.exe test tiny verify --suite D:\lf-tests\verify.json --out D:\lf-tests\t00-001
+cargo build --frozen --release --no-default-features --target x86_64-pc-windows-msvc --target-dir target/cpu --bin layerferry
+cargo test --frozen --release --no-default-features --target x86_64-pc-windows-msvc --target-dir target/cpu --lib --test offline
+cargo tree --frozen --no-default-features --target x86_64-pc-windows-msvc -e features
+.\target\cpu\x86_64-pc-windows-msvc\release\layerferry.exe test tiny verify --suite D:\lf-tests\verify.json --out D:\lf-tests\t00-001
 ```
 
-每步結束碼為 0 才執行下一步。CTest 的 `offline` 標籤限自建小檔與純算術。T00 每次命令只需一個完整批次，整合交付時另換新目錄重跑一次。保存 `manifest.json`、`events.jsonl`、`inventory.csv`、`diff.json`、`result.json` 及最後發布的完成清單，按[執行器規則](design/07-runtime.md#執行器證據與退出碼)分辨已知失敗、缺件及證據損壞。
+每步結束碼為 0 才執行下一步。`--lib --test offline` 限自建小檔、可重現反例和純算術。核對測試名稱和案例數，空集合不通過。從[相依樹](https://doc.rust-lang.org/cargo/commands/cargo-tree.html)與執行檔匯入表確認無 GPU 或外部推論依賴。T00 每次命令只需一個完整批次，整合交付時另換新目錄重跑一次。保存 `manifest.json`、`events.jsonl`、`inventory.csv`、`diff.json`、`result.json` 及最後發布的完成清單，按[執行器規則](design/07-runtime.md#執行器證據與退出碼)分辨已知失敗、缺件及證據損壞。
 
 **第一批的完成條件。** 必須能說明 395 個 BF16、3 個 I64、334 個文字來源、33 個視覺及 31 個草稿來源，連續覆蓋 10,891,912 個資料 bytes。兩次乾淨執行的內容摘要與識別碼一致，負例通過，未結案讀取與持有的檔案租約都為零。交審時附建置版本、兩份結果路徑及一個錯檔示例。不得把這個結果標成模型可推論。
 
-## 下一批看到什麼
+## T01 至正式雙卡的交付界線
 
 T01 的第一筆 Tiny 診斷用 `tests/reference/` 的獨立 CPU 路徑。只給 int64 的 `[[42]]`、位置 0、有效遮罩 `[[1]]`，停用自動 BOS 和快取，FP32 eager 觀察末列。期望一次 forward，M=1，零取樣、零強制輸出，取得 248,320 個有限 logits。保存形狀、摘要、最高分 ID 和中間層資料。這一筆只驗接線，完整 T01 仍需 [Y03](design/05-context.md#y03-兩條-cpu-參考) 和 [Y12](design/07-runtime.md#y12-參考環境與離線重建)。
+
+**T02 先驗 CPU 計算。** 依 [Y07](design/08-verification.md#tiny-qwen4-數值對照與放行) 逐站比對嵌入、正規化、四路殘差、旋轉位置、GDN、QSA、PLE、路由、共享專家與輸出頭。單站可重放且故障能定位才串成整圖。先對照無快取與有狀態分塊，再驗 8,192 塊的 Y11。CPU 範圍要附 T09 報告，仍不能宣告 GPU 通過。
+
+**T03 才打開 CUDA。** 依[建置與執行限制](design/07-runtime.md#rust-與-cuda-建置)驗 CUDA Toolkit 12.6 Update 3、MSVC 193x、cudarc 0.19.8、匯入庫與實際驅動。新相依與核心加入後重鎖、備妥離線快取，再重跑 CPU 建置和離線測試。GPU 建置示意如下，實機測試須有明確的工作站清單、模型目錄、裝置及資源限制。
+
+```powershell
+cargo build --frozen --release --no-default-features --features cuda --target x86_64-pc-windows-msvc --target-dir target/gpu --bin layerferry
+cargo test --frozen --release --no-default-features --features cuda --target x86_64-pc-windows-msvc --target-dir target/gpu --test workstation --no-run
+```
+
+`--no-run` 只驗測試能連結。實際驗收要在工作站建置以新 suite_id 重跑 T00–T02，通過才進 T03。工作站測試驅動器依第 01 章 Y13 呼叫同一份 GPU 執行檔，`gpu` 目標驗到單卡，`dual` 驗到雙卡，最終以 `scope=workstation` 的 `all` 產生完整證據。不得引用 CPU 建置的成功批次。先證明單卡能正確載入 cubin、按第 04 章方向計算非方矩陣、回報非同步錯誤並歸還資源，再逐站核對 Tiny 全層。T04 加入 4+4、正反卡序、主機中轉與跨卡故障。
+
+**T05–T09 與正式 Q8。** 保留同一引擎和相同計畫基線，每次只改一項分配，再做 Y10 十二格。通過工作站必要組、正式 P0 與 Z12 後，才按 [F05](design/01-modules.md#f05-雙卡基準與通過條件)驗 20+20 的 4,096 輸入及最多 128 輸出。首輪 Q8 的 256 選 8 專家留在各自 GPU，PLE 第二片只按列讀，完整常駐 KV。CPU 專家與舊 KV 外移分別在後續比較。
 
 ## 已核對和尚待驗證
 
 - 已從固定上游三檔重算來源帳及識別碼，並用兩種離線算法核對 [8,192 個量化塊](design/02-gguf.md#z08-量化邊界與固定對照)。尚無引擎執行或推論結果。
-- 2026-12-21 的工作環境可找到 Git 與 Python 3.12.10，當前 PowerShell 找不到 `cmake`、`ctest`、`cl`。開工先查開發者命令環境和已有安裝，再決定需補哪些工具。
-- 本機全域 Transformers 5.17.0 和相關套件尚不符合候選參考環境。T01 另建離線環境，不就地升級。正式 Q8 的 [b11941 詞表問題](design/02-gguf.md#本機-b11941-詞表探測)仍待相容建置實測，不阻擋 T00。
+- 2026-12-21 唯讀檢查時，當前 PowerShell 可找到 Git 與 Python，未解析到 `rustup`、`rustc`、`cargo`、`cl` 或 `nvcc`。預設 CUDA v12.6 目錄僅見 `extras` 與 `version.json`。`nvidia-smi` 列出兩張 RTX 2080 Ti、運算能力 7.5 和驅動 610.62。這些資料不足以證明可編譯。開工時先查開發者命令環境和既有安裝，T00 只處理 Rust 與 Windows 工具。
+- 本機全域 Transformers 5.17.0 和相關套件尚不符合候選參考環境。T01 另建離線環境，不就地升級。[b11941 詞表問題](design/02-gguf.md#本機-b11941-詞表探測)只屬外部對照。正式 Q8 由 Rust 自行驗證詞表、原文分詞及固定 ID。

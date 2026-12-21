@@ -2,7 +2,7 @@
 
 [架構總覽](../architecture.md) · [模型載入](02-gguf.md) · [記憶體配置](03-placement.md) · [專家調度](04-experts.md) · [長上下文](05-context.md)
 
-這八份文件定義建議實作契約。目錄、型別、操作和測試名稱均為設計，儲存庫尚無可執行引擎。第一條完整路徑是 Windows x64、文字、單序列、貪婪解碼。先驗 Tiny，再以原始 GGUF 兩片驗收正式 Q8 雙卡執行。各類權重的來源及計算者見[模型分配](06-model-placement.md)。
+八章共用一套 Rust + CUDA 推論引擎，首版只處理 Qwen4 MoE。目錄、型別、操作和測試名稱均為設計，儲存庫尚無可執行引擎。第一條完整路徑是 Windows x64、文字、單序列、貪婪解碼。先驗 Tiny，再以原始 GGUF 兩片驗收正式 Q8 雙卡執行。各類權重的來源及計算者見[模型分配](06-model-placement.md)。
 
 ## Tiny Qwen4 固定輸入與執行順序
 
@@ -20,7 +20,7 @@
 
 `id[t]=(17×t+42) mod 8192`，分別取 [0,32)、[32,40)。依 F05 的 uint32 小端串接，SHA-256 依序為 `a75876c9ea17f26afb8d50a2e7f9910e1024f1facf2f7e221205095bf791edf8`、`6fa59fa6a42822fd812108f6f5f7e4380d7d6203589bf31cc1d0bc3b3ab4f392`。強制首項 586，末項 705，套用 X03。未授權的輸入、錯誤續段、T=39 必須在派票前拒絕。
 
-**Tiny 的 ID 診斷。** 明確覆寫上游隨機取樣，採全詞表有限 logits 的貪婪 argmax，同分取低 ID。固定停止集合 {248044,248046}，不自動附加、不渲染輸出文字。只驗 ID、停止和計數，取樣記錄可為零可見 bytes。若後端遇特殊 ID 會切到媒體路徑，先拒絕不相容模式。PLE 只用 248044 切斷前文。另測 N11 的人工 bytes 輸入，不以隨機輸出評價語意或首字速度。
+**Tiny 的 ID 診斷。** 明確覆寫上游隨機取樣，採全詞表有限 logits 的貪婪 argmax，同分取低 ID。固定停止集合 {248044,248046}，不自動附加、不渲染輸出文字。只驗 ID、停止和計數，取樣記錄可為零可見 bytes。固定 ID 測試不得隱式啟動媒體處理。PLE 只用 248044 切斷前文。另測 N11 的人工 bytes 輸入，不以隨機輸出評價語意或首字速度。
 
 ### Y13 測試執行器
 
@@ -57,44 +57,63 @@ T00 使用本機三檔、對照 CSV、最小清單和離線驗證器。`scope=ve
 
 ## 1. 目錄與依賴方向
 
-建議核心採 C++20 和 CMake。CUDA、llama.cpp 由各自的轉接層引入。Python 用於隔離的參考推論、測例與報告，正式 CLI 不連結 Python。先做離線檢查與計畫，讓沒有 CUDA 的機器也能檢驗契約。
+**技術決策。** 一個 Cargo package `layerferry`，含 Rust 函式庫與同名 CLI，Edition 2024、`x86_64-pc-windows-msvc`。預設功能為空，Rust CPU 可以驗檔、試算與跑 Tiny。`cuda` 僅為同一引擎增加 NVIDIA 運算與傳輸。只保留這兩種建置，沒有可替換的引擎介面、外掛發現或外部執行器。單卡、雙卡與 CPU 專家是同一份計畫的不同工作分配。
+
+Rust 負責權重索引、Qwen4 文字計算圖、CPU 算子、規劃、調度與唯一的狀態提交。GPU 由 Rust 經 cudarc 呼叫 CUDA Driver API 及 cuBLAS，專用算子寫在 `.cu`，由 nvcc 預編譯成 `sm_75` 的 cubin，詳見[建置流程](07-runtime.md#rust-與-cuda-建置)。Python、PyTorch 與 Transformers 留在獨立測試程序。Strata、llama.cpp 及 GGML 的引用只說明設計來源、格式或外部量測。產品不連結、不啟動也不探測這些引擎。
 
 ```text
 LayerFerry/
-├─ CMakeLists.txt                建置入口與產品版本
-├─ cmake/                        固定後端 revision、編譯選項與架構
-├─ include/layerferry/           公開契約、Result、識別碼與唯讀描述
+├─ Cargo.toml、Cargo.lock        套件版本、相依與 cuda 功能
+├─ rust-toolchain.toml           固定 rustc、Cargo 與目標
+├─ build.rs                      T03 起只在 cuda 建置驗工具並產生 cubin
+├─ cuda/                         Qwen4 專用 .cu 核心與參數布局
 ├─ src/
-│  ├─ cli/                       參數、組態合併、結束碼與輸出
-│  ├─ model/                     Safetensors 與 GGUF 目錄、Qwen4 規則、詞表與輸入識別
-│  ├─ storage/                   只讀區段、列快取、非同步讀取與取消
-│  ├─ hardware/                  裝置、NUMA、預算快照、傳輸校準
-│  ├─ planner/                   純計算的配置搜尋與驗算
-│  ├─ runtime/                   Engine、請求、取樣、取消與事件
-│  ├─ experts/                   派送批次、路由合併、熱度統計
-│  ├─ context/                   序列、分頁、恢復與檢查點
-│  ├─ backends/
-│  │  ├─ llama/                  固定版本 C API 轉接與能力檢測
-│  │  ├─ native/                 必要時接 GGML、CPU 及 CUDA 算子
-│  │  └─ fake/                   測試專用的容量與事件模擬器
-│  └─ telemetry/                 結構化事件、樣本與摘要
+│  ├─ lib.rs、main.rs、cli/      Rust 入口、組態、結束碼與輸出
+│  ├─ contract/                  錯誤、識別、唯讀描述、資源與票號
+│  ├─ model/                     Tiny Safetensors、正式 GGUF、詞表與視圖
+│  ├─ qwen4/                     四路殘差、PLE、GDN、QSA、MoE 與輸出頭
+│  ├─ cpu/                       純量 FP32、量化解碼與受檢查的向量化
+│  ├─ cuda/                      裝置執行緒、Driver、cuBLAS、核心與事件
+│  ├─ storage/                   檔案租約、Windows I/O、列快取與取消
+│  ├─ hardware/、planner/         硬體快照、放置搜尋與逐池驗算
+│  ├─ experts/、context/          專家派送、序列狀態、KV 頁與回復
+│  └─ runtime/、telemetry/        請求、取樣、提交、錯誤與追蹤
 ├─ tests/
-│  ├─ fixtures/                  合成小檔、固定路由、裝置快照
-│  ├─ reference/                 獨立 FP32 參考與期望值
-│  ├─ unit/                      無模型、無 GPU 的契約測試
-│  └─ integration/               明確指定模型與裝置的實機測試
-├─ tools/                        校準與報告比較
+│  ├─ offline.rs、fixtures/       純 CPU 小檔、錯誤注入與算術
+│  ├─ support/                   測試專用假鐘、事件和裝置快照
+│  ├─ reference/                 隔離 Python 參考與驗證資料
+│  └─ workstation.rs             顯式選取、需要實體 GPU 的整合測試
 └─ docs/                         設計、研究及可公開的資料表
 ```
+
+以上為逐階段建立的目標目錄。T00 的最小集合見[開工計畫](../start-plan.md)。正式執行路徑不接受測試替身或測試注入參數。
 
 | 建置單元 | 可以依賴 | 不得承擔的責任 |
 | --- | --- | --- |
 | 契約、模型索引、規劃器 | 標準型別、唯讀檔案介面、注入的快照 | 啟動 GPU、讀環境決定配置、直接呼叫模型 |
-| 硬體與後端 | 契約、平台與算子函式庫 | 自行改模型、縮短上下文、改變計畫後繼續報成功 |
-| 執行期 | 契約、規劃器、後端抽象、狀態與派送 | 在同一請求混合兩套狀態所有權 |
+| cpu、cuda、storage | 契約、平台、各自持有的資源與已核定的描述 | 決定模型拓撲、縮短上下文、改變放置或自行提交結果 |
+| qwen4、執行期 | 固定算子、計畫、狀態與派送 | 從磁碟載入其他引擎、混用兩份可變序列狀態 |
 | CLI、工具、遙測 | 公開介面或事件結構 | 保存即將失效的張量指標、重做模型運算 |
 
-公開標頭不暴露 CUDA handle、GGML 張量或第三方結構的記憶體布局。平台工具以穩定裝置識別碼回報，顯示卡編號只在該次啟動時有效。新後端先通過同一組 fake 對照再接實機。
+### Rust 所有權邊界
+
+- `ModelSpec` 持有唯讀來源。`verify` 消耗檢查結果並交出 `VerifiedModel`，來源與只讀權重可用 `Arc` 共用。`ValidatedPlan`、`StepTicket` 與提交權不可複製。`commit` 或 `abort` 消耗同一張票，只有序列擁有者可更改已提交版本。
+- 工作佇列只傳有界描述、資源租約和識別碼。CUDA context、stream、事件、指標及 cuBLAS handle 留在所屬裝置工作者。每筆在途紀錄保留最後讀者需要的引用。Rust 的 `Drop` 只歸還已完成的資源，在途者須交由原工作者排空，不能因取消或引用數歸零就認定硬體完成。
+- 非安全操作限於 Win32 I/O、CPU 指令集與 CUDA 封裝。每個 `unsafe` 區塊說明長度、對齊、別名、執行緒、存活期及完成條件。上層只使用有檢查的 Rust 介面。不得為了跨執行緒搬動原始指標而無條件標示 `Send/Sync`。各層錯誤保留原始代碼，禁止 panic 穿過外部函式邊界。
+
+### Qwen4 計算圖的運算分工
+
+T02 用 Rust 純量依序完成整張圖。T03 起先用一般串流與明確事件，不要求 CUDA Graph。圖中每站固定讀取的權重視圖、輸入列映射、型別、工作區、裝置與最後使用事件。由 `qwen4` 排定順序，`cpu` 及 `cuda` 只執行指定的運算。
+
+| 運算 | GPU 計畫的首條路徑 | Rust 持有的資料與驗證 |
+| --- | --- | --- |
+| 輸入、嵌入與 PLE | 首卡取嵌入。消費卡解碼按頭排列的列，再做投影、門控與卷積 | 驗 ID、分隔、分片與列號。`storage` 從 RAM 或磁碟交出 `PackedRows`，不得默默載入整張磁碟表 |
+| 共用投影與輸出頭 | 連續浮點矩陣用 cuBLAS。量化來源先分塊解碼，依核准布局投影。末卡只交付要求的 logits 列 | 驗軸序、尺度、實際計算列與輸出列。依第 04 章驗非方矩陣，依 N08 驗暫存峰值 |
+| 四路殘差、正規化與位置 | 專用核心依序混合、正規化、旋轉與注入，保留四路資料 | 驗有效 gamma、旋轉位置、資料步幅與 N03 的轉型位置 |
+| GDN 與 QSA | 分別執行卷積與循環更新，或索引、區塊選取、KV 收集及注意力。首輪按邏輯順序保留狀態 | `context` 管理本票私有狀態、舊頁回讀與發布權。依 Y07 比逐列和分塊結果 |
+| MoE 與交付 | 在層擁有者計算路由、共享分支及合併。本地專家在該卡執行，混合組把指定專家交給 CPU | `experts` 核對八個 slot 和完成遮罩。`runtime` 依輸出政策取樣，`context` 在最後讀寫完成後提交 |
+
+這是實作優先序。每個融合、向量化、圖重播或變更精度的候選都要先通過[逐站數值對照](08-verification.md#rust-與-cuda-的交叉驗證)，再獨立量測。
 
 ## 2. 共享資料與生命週期
 
@@ -102,33 +121,33 @@ LayerFerry/
 
 | 契約 | 必要內容 | 建立者與有效期 |
 | --- | --- | --- |
-| `ModelSpec` | 分片角色、檔案租約及暫時識別、張量視圖、各層幾何、輸入規則、最高位置、必要算子 | model。檢查後唯讀，底層檔案租約保持到最後一個映射釋放 |
-| `WeightGroup` | 角色、檔案區間、最小可切分單位、使用層、讀取時機與允許位置 | model 依架構建立。planner 決定常駐及計算位置，實際分配由 backend 回報 |
+| `ModelSpec` | 分片角色、檔案租約及暫時識別、張量視圖，內含 `Qwen4Spec` 的幾何、輸入規則、最高位置與必要算子 | model。檢查後唯讀，底層檔案租約保持到最後一個映射釋放 |
+| `WeightGroup` | 角色、檔案區間、最小可切分單位、使用層、讀取時機與允許位置 | model 依架構建立。planner 決定常駐及計算位置，實際分配由 CPU 與 CUDA 工作者回報 |
 | `ReadTicket` | 請求代次、epoch、實體讀取代次、輸入身分、列號、來源區段、目的緩衝、讀者與完成事件 | storage 持有至 I/O 排空，消費端再持有結果至最後傳輸完成。預取無權提交序列 |
 | `HardwareSnapshot` | 取樣時間、裝置 ID、顯存與 RAM 可用量、處理器群組、雙向傳輸能力、校準識別 | hardware。只供一次規劃，載入前重取動態預算 |
-| `BackendCaps` | 後端建置識別、執行模式、支援的算子與型別組合、記憶體布局、可觀測資料、取消與恢復能力、有效的歷史與形狀範圍 | backend。更換建置、驅動或裝置後重新查詢 |
+| `ExecutionCaps` | 固定建置與裝置實測的 Qwen4 算子、資料型別、布局、形狀、傳輸、狀態與取消能力 | runtime。更換建置、驅動或裝置即重驗相依項目 |
 | `RunSpec` | 目標位置上限、每塊輸入上限、裝置順序、預留、KV 編碼與常駐策略、專家容量目標及 CPU 許可、驗收模式 | CLI 完成合併後凍結，將使用者硬限制與偏好分欄 |
 | `PlacementPlan` | 上述輸入識別、逐層擁有者、專家表、逐池峰值、傳輸路徑、狀態布局、邏輯轉型表、診斷上限、限制與選擇理由 | planner。載入前不可變，實際配置不同需另立計畫 |
-| `LoadedModel` | 計畫、實際放置、已配置的池、檔案租約、裝置工作者 | engine 持有。最後一個請求及非同步工作結束後才可銷毀 |
+| `LoadedModel` | 計畫、實際放置、已配置的池、檔案租約、裝置工作者 | `runtime::Engine` 持有。最後一個請求及非同步工作結束後才可銷毀 |
 | `RequestRecord` | `RequestKey`、取消旗標、絕對期限、目前階段、槽位綁定、交付帳與終態 | engine 從成功接收到回執到期，入槽時沿用同一物件 |
 | `Sequence` | 請求記錄、`sequence_id, epoch, sequence_version`、已提交位置、尾端種類、狀態及配額 | 一個請求一個運算寫入者。重用槽位前增加 epoch，交付端有獨立進度 |
 | `StepTicket` | `RequestKey, sequence_id, epoch, sequence_version, step_id, [begin,end)`、輸出列與動作、映射、預留頁與事件 | 每票只能提交或中止一次。交付者更新 `delivery_revision` 不會使票過期 |
 
-儲存的計畫以 `schema=1` 識別本文件格式，與產品版本分離。目錄試算使用[暫時識別](02-gguf.md#f07-模型身分與試算升級)。正式模型識別取有序檔案角色、完整內容摘要及輸入契約。計畫識別再納入後端建置、可用裝置、布局、實際選項和放置結果，依[候選同分與計畫識別](03-placement.md#n09-候選同分與計畫識別)固定欄位次序。各欄以型別和長度區隔，動態時間、路徑別名和顯示名稱不參與身分。相同權重但模板不同會產生不同輸入識別。舊計畫重用前須重新驗算預算，未知 schema 拒絕讀取。
+儲存的計畫以 `schema=1` 識別本文件格式，與產品版本分離。目錄試算使用[暫時識別](02-gguf.md#f07-模型身分與試算升級)。正式模型識別取有序檔案角色、完整內容摘要、輸入契約及架構描述摘要。計畫識別再納入 Rust 執行檔與已啟用的 CUDA 產物、可用裝置、布局、實際選項和放置結果，依[候選同分與計畫識別](03-placement.md#n09-候選同分與計畫識別)固定欄位次序。各欄以型別和長度區隔，動態時間、路徑別名和顯示名稱不參與身分。相同權重但模板不同會產生不同輸入識別。舊計畫重用前須重新驗算預算，未知 schema 拒絕讀取。
 
 ## 3. 介面與控制權
 
-下列為語言無關的簽章。所有可能失敗的呼叫回傳 `Result<T,Error>`。同步回傳成功只涵蓋本次呼叫承諾的範圍，例如提交工作成功仍須等待完成事件。
+下列以簡記表示 Rust 模組呼叫與資料流，省略借用標記。`Engine` 屬於 `runtime`。`Engine.load` 在消耗單次許可後於內部呼叫 `Qwen4Graph.bind(plan)`，失敗時釋放已接手的資源。`forward` 和 `dispatch` 借用票的工作範圍，提交權留在序列擁有者。所有可能失敗的呼叫回傳 `Result<T,Error>`。同步回傳成功只涵蓋本次呼叫承諾的範圍，例如提交工作成功仍須等待完成事件。
 
 ```text
 ModelReader.inspect(source, limits)             → ModelSpec
 ModelReader.verify(spec, expected_digests)      → VerifiedModel
 DeviceProbe.snapshot(device_ids)               → HardwareSnapshot
-Backend.describe(model, devices)               → BackendCaps
-Backend.layout(model, candidate)               → LayoutCosts
+ExecutionCaps.probe(model, devices)             → ExecutionCaps
+Qwen4Graph.layout(model, candidate)             → LayoutCosts
 Planner.solve(model, snapshot, caps, run)       → PlanReport
 Planner.validate(plan, model, snapshot, caps)   → ValidatedPlan
-Backend.load(verified_model, validated_plan)    → LoadedModel + ActualPlacement
+Engine.load(verified_model, validated_plan)     → LoadedModel + ActualPlacement
 RowStore.open(verified_model, table_plan)      → RowStore
 RowStore.issue(scope, ordered_row_ids)         → ReadTicket
 RowStore.collect(read_ticket)                  → PackedRows
@@ -136,7 +155,7 @@ RowStore.cancel_and_drain(read_ticket)         → DrainReport
 Engine.accept(request)                         → RequestKey
 Engine.admit(loaded, key)                      → Sequence
 Context.begin(sequence, token_range, row_spec) → StepTicket
-Backend.forward(loaded, ticket, token_ids)      → Completion
+Qwen4Graph.forward(loaded, ticket, token_ids)   → Completion
 ExpertDispatcher.dispatch(ticket, visit, rows) → LayerCompletion
 Context.commit(ticket, completion)             → CommittedStep
 Context.abort(ticket, cause)                   → AbortResult
@@ -145,59 +164,59 @@ Engine.cancel(key)                             → CancelReceipt
 Engine.close()                                 → DrainReport
 ```
 
-`Backend.layout` 是純查詢。規劃器取得候選布局的成本函式，不持有可執行的裝置物件。`Completion` 包含各層完成事件、實際列映射、錯誤來源和輸出租約。執行期等完成並驗證後才可提交。結束時先停收新工作，排空傳輸、算子與 CPU 工作池，再回收狀態、模型和映射。
+`Qwen4Graph.layout` 是純查詢。規劃器取得候選布局的成本函式，不持有可執行的裝置物件。`Completion` 包含各層完成事件、實際列映射、錯誤來源和輸出租約。執行期等完成並驗證後才可提交。結束時先停收新工作，排空傳輸、算子與 CPU 工作池，再回收狀態、模型和映射。
 
 [選配草稿驗證](05-context.md#n12-草稿驗證與狀態對齊)沿用同一組介面。驗證票的 `RowSpec` 另附 `verify_group, baseline_version, proposal_ids, hidden_row_ids`，回傳含基線來源與逐列主模型結果的 Completion。只允許一次原子發布接受前綴與取樣結果，部分接受時依 N12 換票。不得把提議本身送入交付佇列。
 
 | 交接 | 成功條件 | 失敗時誰負責 |
 | --- | --- | --- |
-| `inspect → verify → load` | 同一組檔案與目錄、內容摘要相符、驗算過的計畫引用同一模型 | model 關閉未交接的檔案。backend 回收已經接手的配置 |
+| `inspect → verify → load` | 同一組檔案與目錄、內容摘要相符、驗算過的計畫引用同一模型 | model 關閉未交接的檔案。engine 回收已經接手的配置 |
 | `accept → admit → begin` | [接收與入槽的原子操作](07-runtime.md#n14-接收與入槽的原子操作)先取得名額與身分，排隊起算期限。入場渲染分詞或驗固定 ID，驗算預算及[歷史長度與能力範圍](07-runtime.md#n06-歷史長度與能力範圍)後才授權對應的票 | 接收失敗不留下活躍鍵。接受後拒絕入槽或取消，engine 在原記錄結案並歸還額度 |
 | `begin → forward` | token 數恰為 end−begin，輸入版本與票號一致，未取消。每個步驟即使重試也使用新 step_id | 尚未排程的錯誤同步回傳。已送出的工作須回傳可排空的事件 |
 | `forward → commit / abort` | `CommittedStep` 回傳新運算版本、已提交位置、動作類別、可選結果及終止理由。`AbortResult` 回傳保留的舊版本或隔離狀態 | context 在排空後回收私有狀態，engine 決定是否可重放 |
 | `restore → sample` | 僅限[已有已驗證 logits](05-context.md#f15-精確命中後取樣)的已提交版本。`CommittedSample` 回傳新版本、輸出序號和原位置 | 競爭失敗不推進位置、不消耗取樣配額，不重發已提交的輸出 |
 
-| 模式 | 可做的事情 | 禁止推論的結論 |
+| 操作 | 執行範圍 | 邊界 |
 | --- | --- | --- |
-| `inspect` | 解析、建索引、用快照試算。可標記尚未完整驗證的檔案 | 成功解析不代表後端能載入 |
-| `managed` | llama.cpp 控制計算圖、KV 和路由。LayerFerry 管理請求與邏輯提交，讀取可取得的實際結果 | 比例參數不能證明精確切點。未觀測的專家或峰值不能列入驗收通過 |
-| `controlled` | 後端接受啟用功能所需的放置及事件契約，LayerFerry 按階段控制切層、查表、專家或分頁 | 未通過所需能力檢查時不得靜默退回 managed |
+| `inspect`、`plan` | Rust 解析、建索引與離線快照試算 | 不初始化 CUDA，試算無載入許可 |
+| `test tiny` | 依目標核對來源、CPU 參考、Rust 與 CUDA 運算 | 僅核發所選範圍。CPU 結果不能授權 GPU |
+| `run`、`bench` | 依已驗證的 Qwen4 計畫逐層執行，記錄實體配置與事件 | 要求 CUDA 卻未編入、能力不足或缺證據時明確拒絕，禁止換成 CPU 整模執行 |
 
-能力按項目回報 `supported / unsupported / unknown`，至少包括 `explicit_splits, vocab_load, text_tokenize, fixed_ids, logits, output_row_mapping, exact_layers, external_lookup_rows, skip_full_table_load, direct_read, buffered_read, expert_dispatch, external_pages, state_restore, sample_from_logits, draft_hidden_rows, draft_sync, device_events`。有原始碼、符號或參數只算候選，需記錄對應驗證才可改為 supported。P0 的相容性探測先以獨立測試工具對固定後端做載入與小輸入檢查，保存版本、輸入與結果。正式執行只能使用已確認的必要能力。P2 驗收要求可證明層區間與傳輸，P3 混合組要求實際 CPU 與 GPU 工作證據，P4 需有跨卡還原測試。
+能力按項目回報 `supported / unsupported / unknown`，至少包括 `explicit_splits, vocab_load, text_tokenize, fixed_ids, logits, output_row_mapping, exact_layers, external_lookup_rows, skip_full_table_load, direct_read, buffered_read, expert_dispatch, external_pages, state_restore, sample_from_logits, draft_hidden_rows, draft_sync, device_events`。有原始碼、符號或參數只算候選，需記錄對應驗證才可改為 supported。P0 的執行探測由隔離測試程序對指定 Rust 建置做載入與小輸入檢查，保存版本、輸入與結果。正式執行只能使用已確認的必要能力。P2 驗收要求可證明層區間與傳輸，P3 混合組要求實際 CPU 與 GPU 工作證據，P4 需有跨卡還原測試。
 
 ### 控制範圍和對帳
 
-每次啟動建立 [RunManifest](07-runtime.md)，先凍結硬限制，再套用能力。`controlled` 按當次啟用的功能判定。P2 固定 A 要求 `explicit_splits, vocab_load, fixed_ids, logits, exact_layers, output_row_mapping, device_events`，再依查表方式套用下表。詞表識別、外部分詞與內建分詞分別驗證，見[第 02 章](02-gguf.md#固定輸入識別的重算方式)。P3 的混合組與策略 B 須有 `expert_dispatch`。P4 依功能分別要求 `external_pages`、`state_restore` 和 `sample_from_logits`。未支援最後一項時只可回到較早的完整狀態重算。選配 MTP 另驗 `draft_hidden_rows, draft_sync`、逐列 logits 與接受前綴還原。P0 的探測結果可為 unknown，正式模式缺任何必要項均拒絕。`managed` 不能以另一個建置的成功紀錄取得能力。草稿入場另驗 [X12 草稿全拒絕的能力檢查](05-context.md#x12-草稿全拒絕的能力檢查)。
+每次啟動建立 [RunManifest](07-runtime.md)，先凍結硬限制，再套用能力。按當次啟用的功能判定。P2 固定 A 要求 `explicit_splits, vocab_load, text_tokenize, fixed_ids, logits, exact_layers, output_row_mapping, device_events`，再依查表方式套用下表。Rust 詞表識別、原文分詞與固定 ID 分別驗證，見[第 02 章](02-gguf.md#固定輸入識別的重算方式)。P3 的混合組與策略 B 須有 `expert_dispatch`。P4 依功能分別要求 `external_pages`、`state_restore` 和 `sample_from_logits`。未支援最後一項時只可回到較早的完整狀態重算。選配 MTP 另驗 `draft_hidden_rows, draft_sync`、逐列 logits 與接受前綴還原。P0 的探測結果可為 unknown，正式模式缺任何必要項均拒絕。外部對照不授予引擎能力。草稿入場另驗 [X12 草稿全拒絕的能力檢查](05-context.md#x12-草稿全拒絕的能力檢查)。
 
-- `Backend.translate(plan) → BackendRequest` 產生裝置順序、層位置、輸出頭及張量覆寫。回傳有損轉換清單，不能表達的硬限制報 `CAPABILITY`。[Strata 的啟動紀錄](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/run_manifest.hpp#L1-L9)與[派送計數](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/dispatch_stats.hpp#L1-L8)分別啟發配置和實際運算兩份證據。
-- `Backend.load` 後先比較 `planned_device / allocated_device`、常駐型別、實體區間和副本。在私有測試序列跑最短路徑，收集 `executed_device, kernel, input_rows, output_rows, bytes, fallback_reason`。能在載入時判定的錯誤須在 Ready 前拒絕。只在特定形狀出現的偏差最晚在該步提交前拒絕，註銷該能力紀錄。探測序列清空後才接正式請求。
+- `Qwen4Graph.bind(plan)` 把已核准的層區間、輸出頭、專家擁有者、轉型及取列策略綁到固定算子。缺任一必要算子即報 `CAPABILITY`。[Strata 的啟動紀錄](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/run_manifest.hpp#L1-L9)與[派送計數](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/dispatch_stats.hpp#L1-L8)分別啟發配置和實際運算兩份證據。
+- `Engine.load` 後先比較 `planned_device / allocated_device`、常駐型別、實體區間和副本。在私有測試序列跑最短路徑，收集 `executed_device, kernel, input_rows, output_rows, bytes, fallback_reason`。能在載入時判定的錯誤須在 Ready 前拒絕。只在特定形狀出現的偏差最晚在該步提交前拒絕，註銷該能力紀錄。探測序列清空後才接正式請求。
 - 回報區分模型、請求與步驟。共用資料按 `allocation_id` 去重，事件另有 `event_id, dependency_ids, stream_id, plan_id`。只有匯總數據時逐項量測填 `null` 並附 `aggregate_only`，不能拿期望值填補。
 
-**雙卡轉換反例。** 對原始 41 層含一個 NextN 的兩片，b11941 [讀取全部層](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model.cpp#L1409-L1412)，[全卸載另計輸出位置](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model.cpp#L2445-L2447)。指定層分割、`n_gpu_layers=-1`、比例 a:b、無自動調整與覆寫時，[分配函式](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model.cpp#L1660-L1710)把 `i / 42 < a / (a+b)` 的位置給首卡。只數主層 0–39，1:1 得 21+19，21:19 得 23+17，20:22 才是 20+20 的探測候選。省略比例時按可用顯存。輸入層預設指定 CPU，因此仍須另驗 embedding。改用 40 層 trunk、其他版本或 Strata 時重建位置規則。M2／M3 同時驗證比例、實體配置與執行事件。
+**外部比例反例。** 對原始 41 層含一個 NextN 的兩片，b11941 [讀取全部層](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model.cpp#L1409-L1412)，[全卸載另計輸出位置](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model.cpp#L2445-L2447)。指定層分割、`n_gpu_layers=-1`、比例 a:b、無自動調整與覆寫時，[分配函式](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model.cpp#L1660-L1710)把 `i / 42 < a / (a+b)` 的位置給首卡。只數主層 0–39，1:1 得 21+19，21:19 得 23+17，20:22 才是 20+20 的探測候選。省略比例時按可用顯存。輸入層預設指定 CPU，因此仍須另驗 embedding。上例只解釋外部數據。LayerFerry 直接按 cut、卡序及角色配置，不把比例翻成層數。M2／M3 核對實體配置與執行事件。
 
 ### F01 受控查表能力
 
-`Backend.load` 對啟用的外部表呼叫 `RowStore.open`，模型結束時排空讀取再關閉來源。`scope` 包含模型、請求、epoch、token 範圍與輸入識別。model 計算列號，storage 只處理已驗證的檔案區間，`PackedRows` 附 token 與頭的原始次序、型別、形狀及租約。前向運算在消費層之前收取結果。預取命中時先核對 scope，未命中則用當前 ticket 的輸入重求。受控讀取須先完成 [X05 正式開檔與探測交接](07-runtime.md#x05-正式開檔與探測交接)，驗證票依 [X11 草稿驗證的私有查表](06-model-placement.md#x11-草稿驗證的私有查表)。
+`Engine.load` 對啟用的外部表呼叫 `RowStore.open`，模型結束時排空讀取再關閉來源。`scope` 包含模型、請求、epoch、token 範圍與輸入識別。qwen4 依 model 的常數計算列號，storage 只處理已驗證的檔案區間，`PackedRows` 附 token 與頭的原始次序、型別、形狀及租約。前向運算在消費層之前收取結果。預取命中時先核對 scope，未命中則用當前 ticket 的輸入重求。受控讀取須先完成 [X05 正式開檔與探測交接](07-runtime.md#x05-正式開檔與探測交接)，驗證票依 [X11 草稿驗證的私有查表](06-model-placement.md#x11-草稿驗證的私有查表)。
 
-能力值只取 `supported / unsupported / unknown`。同一條路徑的所有必要項都有相同條件下的通過證據才能放行。有一項不支援就拒絕，否則有缺項記為未知，僅可繼續隔離探測。舊設計的 `external_ple_rows` 只保留作相容顯示，直接讀時由三項檢查合成，不能作為能力輸入，僅有此欄時各子項仍為未知。這些能力與 KV 的 `external_pages` 獨立。
+能力值只取 `supported / unsupported / unknown`。同一條路徑的所有必要項都有相同條件下的通過證據才能放行。有一項不支援就拒絕，否則有缺項記為未知，僅可繼續隔離探測。不接受 `external_ple_rows` 單一開關作為證據。這些能力與 KV 的 `external_pages` 獨立。
 
 | 模型與要求 | 同時成立的證據 | 由誰驗 |
 | --- | --- | --- |
-| 模型無外部表 | 不適用，跳過讀取器、費用和檔案探測 | model 驗描述 |
-| 受控 `disk + direct` | `external_lookup_rows`、`skip_full_table_load`、`direct_read` | backend 驗列注入與原表零配置，storage 驗該檔案、位置、長度與緩衝對齊 |
+| T00 只檢查或合成測例無表 | 不啟動執行期查表，來源驗證仍照常 | model 驗描述。兩個 Qwen4 規格缺 PLE 均拒絕 |
+| 受控 `disk + direct` | `external_lookup_rows`、`skip_full_table_load`、`direct_read` | qwen4 驗列注入與原表零配置，storage 驗該檔案、位置、長度與緩衝對齊 |
 | 受控 `disk + buffered` | 前兩項加 `buffered_read` | 重跑定位與短讀測試，分列系統快取 |
 | `mapped` 或 `ram` | 另立對照計畫，驗證映射或整表容量與實際來源 | 只可計入對照組，不能通過 P2 磁碟條件 |
 
-M3、W5、R2 對 direct 三項跑 27 種組合，只有全 supported 可放行。另驗舊旗標與細項相反、列注入正確但仍配置整表、明確 direct 僅有 buffered，以及同一檔案換讀取粒度。檔案支援不代表整條計算圖通過，載入後還要核對[實際副本與列內容](06-model-placement.md)。
+M3、W5、R2 對 direct 三項跑 27 種組合，只有全 supported 可放行。另驗舊旗標被拒、列注入正確但仍配置整表、明確 direct 僅有 buffered，以及同一檔案換讀取粒度。檔案支援不代表整條計算圖通過，載入後還要核對[實際副本與列內容](06-model-placement.md)。
 
 ## 4. 組態與一次請求
 
-建議操作分為 `inspect`、`plan`、`run`、`bench`。優先序為明確參數、組態檔、已記錄的預設值。重複鍵、未知鍵、負長度、重複裝置和無法滿足的硬限制必須報錯。下例是 P2 目標輸入，裝置名稱為測例別名，模型來源另見[分片清單](02-gguf.md)。
+建議操作分為 `inspect`、`plan`、`run`、`bench`。優先序為明確參數、組態檔、已記錄的預設值。重複鍵、未知鍵、負長度、重複裝置和無法滿足的硬限制必須報錯。不設引擎選單。拒絕舊版頂層 `mode`、指定外部執行檔與模糊匹配模型。`weight_policy.ple.mode` 只指定 PLE 的儲存方式。下例是 P2 目標輸入，裝置名稱為測例別名，模型來源另見[分片清單](02-gguf.md)。
 
 ```json
 {
   "schema": 1,
-  "mode": "controlled",
+  "profile": "qwen4-35b-a3b-ud-q8",
   "device_order": ["gpu-a", "gpu-b"],
   "cut": 20,
   "gpu_reserve_bytes": [2147483648, 2147483648],
@@ -229,7 +248,7 @@ M3、W5、R2 對 direct 三項跑 27 種組合，只有全 supported 可放行�
 }
 ```
 
-明確給 `cut` 時不得改切點。`auto` 才進入候選搜尋。2 GiB 是每卡示例餘量，工作區需另計。`cpu_experts=false` 僅禁止 CPU 計算路由專家，CPU 仍負責列號、讀取與中轉。`weight_policy` 的儲存模式及快取大小見[第 06 章](06-model-placement.md)。首版只接受一個槽位。帶有媒體、草稿或多槽的輸入在沒有該能力時直接拒絕。CLI 預計把生成內容寫到標準輸出，診斷走標準錯誤，結構化報告送至另行指定的檔案。
+`profile` 必須與已驗來源清單完全相符。明確給 `cut` 時不得改切點。`auto` 才進入候選搜尋。2 GiB 是每卡示例餘量，工作區需另計。`cpu_experts=false` 僅禁止 CPU 計算路由專家，CPU 仍負責列號、讀取與中轉。`weight_policy` 的儲存模式及快取大小見[第 06 章](06-model-placement.md)。首版只接受一個槽位。帶有媒體、草稿或多槽的輸入在沒有該能力時直接拒絕。CLI 預計把生成內容寫到標準輸出，診斷走標準錯誤，結構化報告送至另行指定的檔案。
 
 ### F05 雙卡基準與通過條件
 
@@ -237,7 +256,7 @@ M3、W5、R2 對 direct 三項跑 27 種組合，只有全 supported 可放行�
 
 | 凍結時點 | 必填內容 |
 | --- | --- |
-| 測試前 | 原始兩片有序摘要、輸入契約、引擎及 DLL 建置、卡序 UUID、20+20、[跨裝置的精度邊界](04-experts.md#n03-跨裝置的精度邊界)、[輸出位置與診斷預算](03-placement.md#n08-輸出位置與診斷預算)、單槽、停用媒體、MTP、前綴與圖重播。保持主網路原編碼，記錄算子累加精度、FP32 logits 和狀態格式，轉換另組 |
+| 測試前 | 原始兩片有序摘要、輸入契約、Rust 建置、cubin 及 CUDA 相依 DLL、卡序 UUID、20+20、[跨裝置的精度邊界](04-experts.md#n03-跨裝置的精度邊界)、[輸出位置與診斷預算](03-placement.md#n08-輸出位置與診斷預算)、單槽、停用媒體、MTP、前綴與圖重播。保持主網路原編碼，記錄算子累加精度、FP32 logits 和狀態格式，轉換另組 |
 | 規劃前 | 上例全部欄位、各卡上限與預留、主機實體與提交預留、固定頁上限、路徑、允許功能及六個正值期限。預算快照、探測與校準各有識別，載入前重查 |
 | 入場前 | `case_id, input_kind, input_origin, input_ids_sha256, stop_ids, max_output_tokens, row_policy, expected_path`。保存每票 `output_row_ids` 的產生規則和各列動作，執行中另記實際清單。聊天另存渲染器、參數和模板摘要。自由生成用固定 ID、停止集合 {248046}、最多 128 個、無停止字串。重放另存續段摘要與強制數 |
 
@@ -292,7 +311,7 @@ M6、C4、W4、V3 在第 1、17、64、128 個結果位置分別讓觀察值為 
 
 ### 一次完整的貪婪生成請求
 
-1. 先驗兩片與後端能力，核對 GPU A 負責 `[0,20)`、GPU B 負責 `[20,40)`。以實際分詞後 4,096 個輸入與 128 個輸出保留 4,224 個位置。模板及特殊 token 已含在輸入中。
+1. 先驗兩片與 Rust 分詞及 CUDA 能力，核對 GPU A 負責 `[0,20)`、GPU B 負責 `[20,40)`。以實際分詞後 4,096 個輸入與 128 個輸出保留 4,224 個位置。模板及特殊 token 已含在輸入中。
 2. 依序送八個 512 token 區塊。每塊先跑 A，再把殘差經選定路徑交給 B。單序列第一版一次只提交一塊。兩卡完成同一區間才更新對外可見位置。
 3. 最後一個輸入位置的 logits 產生第一個輸出。若剛好輸出 128 個且未提前結束，另有 127 次單 token forward，共 135 次提交。最後已處理 4,223 個位置，另有 1 個輸出尚未送回模型。
 4. 結束時可直接釋放。若要保存完整對話，先把最後一個 token 再送入一次且不再取樣，或把它明確記為待處理尾端。報告分列這次額外運算，不能重複輸出。
@@ -313,14 +332,14 @@ M6、C4、W4、V3 在第 1、17、64、128 個結果位置分別讓觀察值為 
 
 **生成模式。** 要求明確的 `output_row_ids`，逐微批次記錄 logits 要求列、實際最後層 FFN 列、動作列與原始位置的映射。[Strata 的輸出選取](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/program/logits_selection.hpp#L9-L22)限制保存列，b11941 的[末層裁列](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp#L525-L563)在[特定條件](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-graph.h#L1087-L1094)下還會省略部分 FFN 計算。兩者不可用同一計數推斷。KV、循環及卷積狀態仍須更新到所有已處理位置。
 
-若 8 塊 prefill 共 r 列實際進入末層 FFN，其他層不裁列，127 個 decode 各處理一列，則路由數為 `8 × (39 × 4096 + r + 40 × 127)`。每塊只算最後一列時 r=8，總數 1,318,656，A 為 675,680，B 為 642,976。M6、D3 依各層實際有效列及已核准的裁列條件驗算。無法解釋的缺列仍失敗。P2 預設每塊要求末列，證明後端是否裁列，全列偵錯另跑，分開列帳及比較。
+若 8 塊 prefill 共 r 列實際進入末層 FFN，其他層不裁列，127 個 decode 各處理一列，則路由數為 `8 × (39 × 4096 + r + 40 × 127)`。每塊只算最後一列時 r=8，總數 1,318,656，A 為 675,680，B 為 642,976。M6、D3 依各層實際有效列及已核准的裁列條件驗算。無法解釋的缺列仍失敗。P2 預設每塊要求末列，核對實際裁列，全列偵錯另跑，分開列帳及比較。
 
 ### F03 微批次與裁列映射
 
 `RowSpec` 使用 ticket 內的原始列號。`output_row_ids` 嚴格遞增、無重複且小於 `end−begin`。每個微批次附 `input_map[micro_row] → ticket_row`，每次裁列或重排再附 `source_map[compact_row] → micro_row`。兩表合成後才查 `ticket_row → (RequestKey, sequence_id, epoch, begin + ticket_row)`。多槽的每列先確定所屬 ticket，絕不共用全批的 begin。
 
 1. model 依原始位置組裝 PLE，狀態算子覆蓋整段。末層若允許裁列，殘差、注入、FFN、路由結果用同一份映射。保留每次造訪的實際列、logits 目的列及取樣來源。
-2. P2 的八個 prefill 塊各要求 `[511]`，單列 decode 要求 `[0]`。後端可算更多 FFN 列，額外列仍須列帳。前七塊只觀察。改變 C 的比較用[輸出位置與診斷預算](03-placement.md#n08-輸出位置與診斷預算)另立案例。末塊若拆成兩份 256 列，第一份沒有要求輸出列，第二份緊密列 0 對應微批次列 255、原始列 511、絕對位置 4,095。不得改成每個微批次都要求末列。無法表示空需求時須明列多算成本或拒絕。
+2. P2 的八個 prefill 塊各要求 `[511]`，單列 decode 要求 `[0]`。引擎可算更多 FFN 列，額外列仍須列帳。前七塊只觀察。改變 C 的比較用[輸出位置與診斷預算](03-placement.md#n08-輸出位置與診斷預算)另立案例。末塊若拆成兩份 256 列，第一份沒有要求輸出列，第二份緊密列 0 對應微批次列 255、原始列 511、絕對位置 4,095。不得改成每個微批次都要求末列。無法表示空需求時須明列多算成本或拒絕。
 3. 提交前核對實際有效列集合、反向索引、共享與路由遮罩、輸出序號及狀態位置。M6、D3、W4、R5 故意把 `511,1023,…,4095` 換成 `0,512,…,3584`，即使路由總數仍為 1,318,656，也要在首個歧異處報 `ROW_MAP_MISMATCH`。另測重複、缺列、跨槽錯配與圖重播沿用舊表。
 
 ## 5. 錯誤、取消與觀測
@@ -335,12 +354,12 @@ M6、C4、W4、V3 在第 1、17、64、128 個結果位置分別讓觀察值為 
 | --- | --- | --- |
 | `INPUT` 2 | `EMPTY_INPUT, CONTEXT_LIMIT, NO_VALID_TOKEN, OPTION_CONFLICT` | 解析或入場即拒絕，既有模型保留。步中遮罩無解只中止該步並結束請求 |
 | `MODEL` 3 | `INVALID_HEADER, INVALID_RANGE, SHARD_MISMATCH, DIGEST_MISMATCH, LIMIT_EXCEEDED, SOURCE_CHANGED` | 關閉未交接租約。限制超標區分於內容不符，不以舊計畫替代 |
-| `CAPABILITY` 4 | `DIRECT_IO_UNSUPPORTED, UNSUPPORTED_OP, UNSUPPORTED_PRETOKENIZER, UNVERIFIED_CAPABILITY` | 探測缺項、形狀或指定路徑不支援時列出必要證據，不降級 |
+| `CAPABILITY` 4 | `DIRECT_IO_UNSUPPORTED, UNSUPPORTED_MODEL, UNSUPPORTED_OP, UNSUPPORTED_PRETOKENIZER, UNVERIFIED_CAPABILITY` | 探測缺項、形狀或指定路徑不支援時列出必要證據，不降級 |
 | `BUDGET` 5 | `EXPERT_CAPACITY, POOL_LIMIT, QUEUE_FULL, RESOURCE_RACE, OOM` | 列出池和缺額。僅在自動載入期間遭遇後兩碼，且尚未接受請求時，可排空後重規劃一次 |
 | `PLACEMENT` 6 | `DEVICE_MISMATCH` | 拒絕與計畫不符的配置與執行位置，失效能力須重測 |
 | `STATE` 6 | `ROW_MAP_MISMATCH, STALE_EPOCH, DEPENDENCY_CYCLE, RESUME_GAP` | 拒絕錯誤步驟，隔離不可信狀態。缺續跑紀錄時拒絕用舊快照接手。已過期回呼只清自身租約 |
 | `IO` 7 | `SHORT_READ, READ_FAILED, WRITE_FAILED, DELIVERY_UNKNOWN` | 附操作、分片、位移、期望和實際長度。必要讀取失敗才中止相依票，來源失效依 N10 處理。排空後回收。交付不明禁止重送 |
-| `BACKEND` 8 | `KERNEL_FAILED, DEVICE_LOST, TIMEOUT` | 記錄算子或期限，排空相依工作。致命裝置錯誤或排空逾期則隔離實例 |
+| `BACKEND` 8 | `KERNEL_FAILED, DEVICE_LOST, TIMEOUT` | 此類別指本引擎內的硬體或執行失敗。記錄算子或期限，排空相依工作。致命裝置錯誤或排空逾期則隔離實例 |
 | `NUMERIC` 8 | `NONFINITE, INVALID_ROUTE` | 附首個層、列與 slot，拒絕發布非有限值或非法路由 |
 | `EVIDENCE` 9 | `INCOMPLETE, MISMATCH` | 核對缺件或判準失敗，保存原始證據，不能改記為通過 |
 | `CANCELLED` 130 | `USER_CANCELLED` | 停派、撤銷未核發寫入的項目、排空。依原身分回傳同一終態 |
@@ -358,8 +377,8 @@ M6、C4、W4、V3 在第 1、17、64、128 個結果位置分別讓觀察值為 
 | 編號 | 注入條件 | 預期 |
 | --- | --- | --- |
 | M1 | 純離線讀取模型目錄與裝置快照 | 不建立 CUDA context，重算計畫一致 |
-| M2 | managed 只能回報分配比例 | 可作基準，精確切層測試標為未驗證 |
-| M3 | 預計切點 20、實際 21，或要求 controlled 但只支援 managed | 拒絕進入 Ready，報期望與實際 |
+| M2 | 以外部比例取代 cut、注入引擎選項或在非 CUDA 建置要求雙卡 | 未知選項回 INPUT，缺 CUDA 回 CAPABILITY，均不啟動推論 |
+| M3 | 預計切點 20、實際 21，或 GPU 指定層實際用 CPU | 拒絕進入 Ready，報期望與實際 |
 | M4 | 在第二張卡載入、最後一塊 prefill、首次 decode 分別注入失敗 | 不洩漏映射與事件，不交付失敗步的輸出 |
 | M5 | 排隊到綁槽交接、派送中、提交前後各取消兩次 | 單一終態、無重複提交、慢讀恢復依序寫入、槽位不接受舊事件 |
 | M6 | P2 共用案例完整生成，另測第一步即停止 | 逐列對帳。核對 8+127、8+0、8+16 次 forward 和精確命中的零次 forward 取樣，分別核對觀察、強制、自然滿長及草稿另組的輸出位置 |

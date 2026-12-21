@@ -1,14 +1,14 @@
 # LayerFerry 推論引擎研究與實驗設計
 
-2026-12-18 研究，2026-12-20 補充磁碟查表實驗與 Strata 原始碼對照。對象為 Windows 雙 RTX 2080 Ti 22 GiB、Qwen4-35B-A3B UD-Q8_K_XL、單人互動。詳見[本機證據與容量計算](qwen4-workstation.md)和[架構草案](architecture.md)。以下決策均待實驗驗收。
+2026-12-18 研究，2026-12-20 補充磁碟查表實驗與 Strata 原始碼對照。對象為 Windows 雙 RTX 2080 Ti 22 GiB、Qwen4-35B-A3B UD-Q8_K_XL、單人互動。詳見[本機證據與容量計算](qwen4-workstation.md)和[架構草案](architecture.md)。2026-12-21 已選定 Rust + CUDA。以下外部引擎供研究，正確性、容量與效能仍待實驗驗收。
 
 ## 先做哪一件事
 
-依[開工計畫](start-plan.md)先做 Tiny 離線驗檔，再按 [Tiny Qwen4 測試順序](architecture.md#tiny-qwen4-測試順序)跑通小模型。正式 Q8 的 P0 相容性和 E0 準備可以獨立進行，整模雙卡測試須通過[正式模型診斷](design/08-verification.md#z12-正式-q8-從算子到四層)。以下實驗針對正式 Q8，另建基準與量測紀錄。
+依[開工計畫](start-plan.md)先做 Rust Tiny 離線驗檔，再按 [Tiny Qwen4 測試順序](architecture.md#tiny-qwen4-測試順序)跑通小模型。正式 Q8 的 P0 來源與輸入檢查和 E0 準備可以獨立進行，整模雙卡測試須通過[正式模型診斷](design/08-verification.md#z12-正式-q8-從算子到四層)。以下實驗針對正式 Q8，另建基準與量測紀錄。
 
-**先讓同一份模型在可對照的條件下跑通，再決定哪些算子需要自己寫。** 第一版最有價值的能力是能說清楚每張卡放了什麼、等待誰，以及增加上下文或換用 CPU 會付出多少成本。
+**先驗證同一份 Qwen4 權重在 Rust CPU 和 CUDA 上的結果，再比較放置成本。** 第一版的量測要能說明每張卡放了什麼、等待誰，以及增加上下文或換用 CPU 會付出多少成本。
 
-1. 優先驗證現成的 llama.cpp / GGML 路徑，保留獨立的模型描述、放置計畫、正確性測試和量測。Strata 是現成服務的對照。若需要控制單個專家的去向，先找後端派送位置，再替換相關部分。
+1. Rust 直接讀原始檔、建立 Qwen4 文字圖、派送專家並提交序列。CUDA 承接已指派的矩陣與專用運算。依[交叉驗證](design/08-verification.md#rust-與-cuda-的交叉驗證)建立獨立基準。外部測量另列，不納入必要依賴。
 2. 先測兩卡分層，讓每卡處理自己層內的專家。額外顯存不夠時，依成本比較外移 KV 或 CPU 處理冷專家。專家可以都常駐的情況下，先優化分塊、交接和運算。
 3. 把服務的主指標拆成等待時間、首 token 延遲、生成間隔與最大可用長度。對單一使用者，批次吞吐量增加不一定縮短同一輪回答。
 
@@ -38,23 +38,23 @@
 
 原始樣本均保留[建置及設定來源](design/07-runtime.md)。能否重跑、能否對照、能否歸因分開判定。兩個引擎若只能拿到文字和總時間，就只能比較相同輸入條件下的端到端觀察。
 
-## 後端選擇
+## 外部實作的研究用途
 
-| 方案 | 適用範圍 | 暫時的選擇與退出條件 |
+| 研究對象 | 適用範圍 | 在本案的用途與界線 |
 | --- | --- | --- |
-| llama.cpp C API | [b11941 模型實作](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp) 已有 PLE、GDN、門控殘差與 MTP 相關程式。[標頭](https://github.com/ggml-org/llama.cpp/blob/b11941/include/llama.h) 提供明確指定分片的介面 | 最先驗證同量化參考。模型架構名稱相符仍須核對張量與數值。若目前建置缺支援，隔離測另一固定版本，保留原環境 |
-| GGML 算子與自訂派送 | [多卡模式](https://github.com/ggml-org/llama.cpp/blob/master/docs/multi-gpu.md) 與[服務參數](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) 可建立分層、CPU MoE 和專家快取基線 | 若 C API 無法觀測路由或控制每個專家，先做最小後端插入點。檢查 CUDA graph 重播時權重指標及派送結果是否仍正確 |
+| llama.cpp C API | [b11941 模型實作](https://github.com/ggml-org/llama.cpp/blob/b11941/src/models/qwen4exp.cpp) 已有 PLE、GDN、門控殘差與 MTP 相關程式。[標頭](https://github.com/ggml-org/llama.cpp/blob/b11941/include/llama.h) 提供明確指定分片的介面 | 查驗張量和運算順序，保留下方歷史失敗。Rust 直接讀兩片並驗自己的詞表，不接入該 API |
+| GGML 算子與自訂派送 | [多卡模式](https://github.com/ggml-org/llama.cpp/blob/master/docs/multi-gpu.md) 與[服務參數](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) 可建立分層、CPU MoE 和專家快取基線 | 參考量化區塊、路由與快取的失敗模式。LayerFerry 以 Rust 專家表和 CUDA 事件實測，圖重播另驗 |
 | KTransformers | [KT-Kernel](https://github.com/kvcache-ai/ktransformers/blob/main/kt-kernel/README.md) 提供 AVX2、AVX-512、AMX 等不同路徑，亦考量 NUMA | 參考工作池與資料布局。先檢查本機指令集及 Windows 編譯需求，不套用 AMX 結果 |
-| ik_llama.cpp | [專案說明](https://github.com/ikawrakow/ik_llama.cpp) 提醒 graph 分工與部分卸載的組合曾有輸出異常回報 | 作為開關 CUDA graph 的回歸測試靈感。未確認目標模型和平台組合前不列為必要依賴 |
+| ik_llama.cpp | [專案說明](https://github.com/ikawrakow/ik_llama.cpp) 提醒 graph 分工與部分卸載的組合曾有輸出異常回報 | 作為開關 CUDA graph 的回歸測試靈感。無需連結或啟動此外部程式 |
 | vLLM、SGLang | [vLLM 混合狀態管理](https://docs.vllm.ai/en/stable/design/hybrid_kv_cache_manager/) 取各類狀態共同可命中的前綴。[SGLang 檢查點](https://github.com/sgl-project/sglang/blob/main/docs/docs/advanced_features/hybrid_cache_checkpoints.mdx) 討論分叉與區塊保存成本 | 借鑑多輪狀態設計。單機首版不要求部署這兩套服務 |
-| 全自製 C++ / CUDA | 直接控制流、位元組布局、算子與狀態 | 只有量測指出既有後端無法解決的瓶頸，且有獨立參考時才開始替換。優先替換可單獨驗證的一個算子 |
+| NVIDIA CUDA | [Driver API](https://docs.nvidia.com/cuda/archive/12.6.3/cuda-driver-api/index.html) 和 [cuBLAS](https://docs.nvidia.com/cuda/archive/12.6.3/cublas/index.html) | 選定的 GPU 路徑。依[建置規格](design/07-runtime.md#rust-與-cuda-建置)驗證 Rust 呼叫、預編譯核心、矩陣方向及裝置完成事件 |
 
 ### 本機 llama.cpp 的具體相容性風險
 
 - 本機 b11941 的 `llama-server --help` 列出 `--cpu-moe`、`--n-cpu-moe`、`--moe-cache-mib`、`--split-mode`、`--tensor-split`。未列出新版 `--shard`、`--moe-cache-cpu-share` 或 `--moe-cache-fit`。不同選項不保證可以組合使用。
-- [該版載入器](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model-loader.cpp) 在沒有明確清單時會用檔名前綴推導分片。本機 Q8 第一片和共用 PLE 第二片的前綴不同。已用 `llama_model_load_from_splits` 明確傳入原始第一片與 PLE，通過目錄讀取後在詞表階段失敗。新版可另測[顯式額外分片](https://github.com/ggml-org/llama.cpp/blob/master/docs/models.md)。
+- [該版載入器](https://github.com/ggml-org/llama.cpp/blob/b11941/src/llama-model-loader.cpp) 在沒有明確清單時會用檔名前綴推導分片。本機 Q8 第一片和共用 PLE 第二片的前綴不同。已用 `llama_model_load_from_splits` 明確傳入原始第一片與 PLE，通過目錄讀取後在詞表階段失敗。另見上游的[顯式額外分片](https://github.com/ggml-org/llama.cpp/blob/master/docs/models.md)。
 - 沒有必要先改名、複製一份 20 GiB PLE 或修改 Strata 安裝。若失敗，要分辨是路徑推導、元資料、算子、驅動架構或容量問題。Strata 的 trunk 和 pack 只用於其對應路徑。
-- 同一個 GGML 實作若同時作為候選與參考，只能證明整合一致。自訂算子另需小型獨立 FP32 參考、固定輸入和可比對中間結果。
+- 同一個解碼或運算函式若同時作為候選與參考，只能證明整合一致。自訂算子另需小型獨立 FP32 參考、固定輸入和可比對中間結果。
 
 ## 論文提供的假設
 
@@ -91,19 +91,19 @@
 
 | 代號 | 對照與操作 | 必須留下的證據 |
 | --- | --- | --- |
-| E0 身分與支援 | 固定原始兩片、模板、詞表、引擎、驅動和編譯目標。關閉 MTP、影像、前綴重用與額外代理處理 | 完整檔案雜湊、詞表載入、[歷史長度與能力範圍](design/07-runtime.md#n06-歷史長度與能力範圍)、[候選同分與計畫識別](design/03-placement.md#n09-候選同分與計畫識別)、載入失敗位置、輸入 token 序列一致性。不能關閉的功能另分組 |
+| E0 身分與支援 | 固定原始兩片、模板、詞表、Rust 建置、CUDA 核心、驅動和編譯目標。關閉 MTP、影像、前綴重用與額外代理處理 | 完整檔案雜湊、詞表載入、[歷史長度與能力範圍](design/07-runtime.md#n06-歷史長度與能力範圍)、[候選同分與計畫識別](design/03-placement.md#n09-候選同分與計畫識別)、載入失敗位置、輸入 token 序列一致性。不能關閉的功能另分組 |
 | E1 正確性 | 先核對[真實權重的算子參考](design/08-verification.md#f08-真實權重的算子參考)。固定[跨裝置的精度邊界](design/04-experts.md#n03-跨裝置的精度邊界)和[重放與取樣的提交規則](design/01-modules.md#n05-重放與取樣的提交規則)。短序列、2047–2053、4095–4097，在同一 token 前綴比較整段、分塊與逐步重放 | 各層誤差、路由 ID 與權重、QSA 選取、GDN 與 PLE 歷史、首個分歧位置與 FP32 KV 對照。不能只比較生成文字 |
 | E2 硬體成本 | 依[非對稱傳輸路徑](design/07-runtime.md#f12-非對稱傳輸路徑)量兩方向固定頁傳輸、兩段中轉及重疊。分開測小向量、單專家、分塊殘差。CPU 從單封裝實體核心測到跨群組 | 有效頻寬、小資料延遲、CPU 記憶體流量、等待、熱機後時脈與溫度。記錄最壞方向。另測取消與槽回收 |
-| E3 基準 | 同模型的單卡加 CPU、20+20、21+19。兩卡順序互換。受控雙卡先按[4,096+128 共用案例](design/01-modules.md#f05-雙卡基準與通過條件)分別跑重放、合成診斷和[自然滿長案例](design/01-modules.md#n02-自然輸入與滿長驗收)，再 32K、128K。依[輸出位置與診斷預算](design/03-placement.md#n08-輸出位置與診斷預算)在每個切點比較 256 至 4096 分塊 | 各卡峰值、實際層分配、分塊交接、首字、逐 token 間隔、兩卡重疊率。單卡全常駐不可能時註明容量不足 |
+| E3 基準 | 同模型的單卡加 CPU、20+20、21+19。兩卡順序互換。LayerFerry 雙卡先按[4,096+128 共用案例](design/01-modules.md#f05-雙卡基準與通過條件)分別跑重放、合成診斷和[自然滿長案例](design/01-modules.md#n02-自然輸入與滿長驗收)，再 32K、128K。依[輸出位置與診斷預算](design/03-placement.md#n08-輸出位置與診斷預算)在每個切點比較 256 至 4096 分塊 | 各卡峰值、實際層分配、分塊交接、首字、逐 token 間隔、兩卡重疊率。單卡全常駐不可能時註明容量不足 |
 | E4 專家 | 按[各段原始路由權重](design/04-experts.md#f06-專家容量與三裝置證據)分別測 100% 對照和 75%、50% 混合。先均勻、再靜態熱度，最後才測動態派送與跨卡輔助 | 同一容量、輸入及轉型位置下的路由覆蓋、CPU 參與層數、上傳 bytes、等待、跨任務退化。無法配置的組合保留失敗原因 |
 | E5 長上下文 | 32K 至 1M，加入 256K。依[KV 編碼的品質對照](design/08-verification.md#n07-kv-編碼的品質對照)另測編碼。比較放置時對比完整 KV、32K 常駐與較大常駐窗口。固定相同 KV 精度、專家清單和算子，見[長文同長度對照](design/03-placement.md#f14-長文同長度對照) | 記錄實際填充長度、頁面存取、外移量、最大可用長度及任務得分。保留輸出空間，1M 上限內不能再額外加 128 |
-| E6 草稿與服務 | MTP 關閉、草稿長度 1/2/3（後端支援時），分離單槽與多槽，測取消、編輯、分叉、長短請求混合 | 依[精確命中後取樣](design/05-context.md#f15-精確命中後取樣)、[草稿驗證與狀態對齊](design/05-context.md#n12-草稿驗證與狀態對齊)及[合批的故障範圍](design/07-runtime.md#f18-合批的故障範圍)驗證接受數、每提交 token 成本、拒絕後狀態、排隊與尾延遲。更換草稿權重須獨立報告 |
+| E6 草稿與服務 | MTP 關閉、草稿長度 1/2/3（P4 後獨立選配），分離單槽與多槽，測取消、編輯、分叉、長短請求混合 | 依[精確命中後取樣](design/05-context.md#f15-精確命中後取樣)、[草稿驗證與狀態對齊](design/05-context.md#n12-草稿驗證與狀態對齊)及[合批的故障範圍](design/07-runtime.md#f18-合批的故障範圍)驗證接受數、每提交 token 成本、拒絕後狀態、排隊與尾延遲。更換草稿權重須獨立報告 |
 
-**E0 已知失敗。** [本機 b11941 詞表探測](design/02-gguf.md#本機-b11941-詞表探測)分開記錄檔名推導錯誤與明確清單後的詞表不相容。能從 GGUF 離線重建 ID，仍須獨立驗證候選建置能建立模型、套用模板和產生 logits。此建置沒有 E3 成績。
+**E0 外部對照的歷史失敗。** [本機 b11941 詞表探測](design/02-gguf.md#本機-b11941-詞表探測)分開記錄檔名推導錯誤與明確清單後的詞表不相容。能從 GGUF 離線重建 ID，仍須獨立驗證 Rust 建置能載入模型、處理原文和產生 logits，聊天模板另外核發能力。此建置沒有 E3 成績。
 
 ### E2 補充實驗，Qwen4 n-gram 表的存取方式
 
-依[第 06 章](design/06-model-placement.md)先驗證來源、列內容、解碼值和消費層。固定同一份原始 Q8、切點、專家分配、KV、實際 token ID 及運算型別。直接讀、一般定位讀取、只讀映射與預載整表分組測量。後端若不能跳過整表配置，列為另一條代管路徑。
+依[第 06 章](design/06-model-placement.md)先驗證來源、列內容、解碼值和消費層。固定同一份原始 Q8、切點、專家分配、KV、實際 token ID 及運算型別。直接讀、一般定位讀取、只讀映射與預載整表分組測量。Rust 磁碟組若意外配置或映射整表，即判該組失敗。
 
 1. 先測單步 16 列與 512-token 提示，逐項改動列快取容量（0、65,536、262,144 列）、在途讀取數（1、8、32）及預取（0、1 塊）。逐 token 與整批比較去重效果。依[讀取粒度與快取順序](design/06-model-placement.md#f10-讀取粒度與快取順序)排除單槽強制預取。每個快取容量為五個合法配對、共 15 組，另測無效設定。各組固定相同檔案驗證流程。
 2. 分列已驗檔、應用快取清空、應用快取預熱與作業系統檔案快取狀態。未證明冷快取時標為未知。不可為建立冷快取移除其他程序的工作集。
