@@ -4,6 +4,8 @@ LayerFerry 是為本機 MoE 模型規劃的 Windows 推論引擎。設計目標�
 
 **目前是設計階段，尚無可執行版本。** 首輪採用 [Tiny Qwen4 測試流程](docs/architecture.md#tiny-qwen4-測試順序)，從 CPU 數值對照逐步驗證雙卡分層、CPU 專家分流和磁碟查表。正式驗收目標是雙 RTX 2080 Ti 22 GiB 與 Qwen4-35B-A3B UD-Q8_K_XL GGUF。先評估 llama.cpp／GGML 的可用範圍，再決定需要自行實作的部分。
 
+[Tiny 驗收規劃](docs/architecture.md#tiny-十四項驗收補充)涵蓋兩條 CPU 參考、逐算子比對、量化過渡，以及 CPU 專家、磁碟查表與 KV 外移的 12 種組合。詳見[必要驗收矩陣](docs/design/08-verification.md#y14-必要驗收矩陣)。測試工具與整模推論尚待實作。
+
 ## 模型放在哪裡
 
 先看[模型分配設計與資料流](docs/design/06-model-placement.md)或直接查[912 個張量的分配表](docs/q8-placement.csv)。以下是 Qwen4 Q8 的首個雙卡候選。
