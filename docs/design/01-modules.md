@@ -63,6 +63,14 @@ Rust 負責權重索引、Qwen4 文字計算圖、CPU 算子、規劃、調度�
 
 ```text
 LayerFerry/
+├─ .gitignore                    排除本機權重與建置產物
+├─ models/                       預設唯讀模型根，可指定其他磁碟
+│  ├─ Tiny-Qwen4/                固定三檔，僅供測試
+│  └─ Qwen4-35B-A3B/
+│     ├─ UD-Q8_K_XL/             本機基準第一片
+│     ├─ UD-Q6_K_XL/             各發行版本各有一個目錄
+│     ├─ UD-Q4_K_M/              其他名稱依第 02 章
+│     └─ shared/                 可共用的 PLE 第二片
 ├─ Cargo.toml、Cargo.lock        套件版本、相依與 cuda 功能
 ├─ rust-toolchain.toml           固定 rustc、Cargo 與目標
 ├─ build.rs                      T03 起只在 cuda 建置驗工具並產生 cubin
@@ -70,30 +78,84 @@ LayerFerry/
 ├─ src/
 │  ├─ lib.rs、main.rs、cli/      Rust 入口、組態、結束碼與輸出
 │  ├─ contract/                  錯誤、識別、唯讀描述、資源與票號
-│  ├─ model/                     Tiny Safetensors、正式 GGUF、詞表、量化描述與視圖
+│  ├─ model/                     模型索引、來源驗證與詞表
+│  │  ├─ catalog/                探索、選取和來源清單
+│  │  ├─ gguf/                   正式分片與張量視圖
+│  │  └─ quant/                  區塊格式與布局約束
 │  ├─ qwen4/                     四路殘差、PLE、GDN、QSA、MoE 與輸出頭
-│  ├─ cpu/                       純量 FP32、量化解碼與受檢查的向量化
+│  ├─ cpu/                       純量 FP32 與受檢查的向量化
+│  │  └─ quant/                  按格式解碼
 │  ├─ cuda/                      裝置執行緒、Driver、cuBLAS、核心與事件
 │  ├─ storage/                   檔案租約、Windows I/O、列快取與取消
-│  ├─ hardware/、planner/         硬體快照、放置搜尋與逐池驗算
-│  ├─ experts/、context/          專家派送、序列狀態、KV 頁與回復
-│  └─ runtime/、telemetry/        請求、取樣、提交、錯誤與追蹤
+│  ├─ hardware/                  裝置快照與拓撲
+│  ├─ planner/                   放置搜尋與逐池驗算
+│  ├─ experts/                   專家所有權與派送
+│  ├─ context/                   序列狀態、KV 頁與回復
+│  ├─ runtime/                   啟動、請求、取樣與排空
+│  └─ telemetry/                 清單、事件與證據
 ├─ tests/
-│  ├─ offline.rs、fixtures/       純 CPU 小檔、錯誤注入與算術
+│  ├─ offline.rs、cases/         離線測試入口與分組
+│  ├─ fixtures/                  可公開的合成描述和反例
 │  ├─ support/                   測試專用假鐘、事件和裝置快照
 │  ├─ reference/                 隔離 Python 參考與驗證資料
-│  └─ workstation.rs             顯式選取、需要實體 GPU 的整合測試
-└─ docs/                         設計、研究及可公開的資料表
+│  └─ workstation.rs、device/    實體 GPU 與磁碟整合測試
+├─ target/                       本機產物，分 cpu/ 和 gpu/
+├─ docs/
+│  ├─ design/                    八章契約與驗收
+│  └─ 研究、索引、開工計畫與 CSV
+└─ README.md、AGENTS.md、MEMORY.md
 ```
 
-以上為逐階段建立的目標目錄。T00 的最小集合見[開工計畫](../start-plan.md)。正式執行路徑不接受測試替身或測試注入參數。
+以上是分階段建立的目標，權重及產物由本機提供。`models/` 只放資料，`src/model/` 管理來源讀取與驗證，`src/qwen4/` 決定運算。`cuda/` 放裝置原始碼，`src/cuda/` 放 Rust 呼叫與所有權管理。T00 的最小集合見[開工計畫](../start-plan.md)。正式執行路徑不接受測試替身或測試注入參數。
 
 | 建置單元 | 可以依賴 | 不得承擔的責任 |
 | --- | --- | --- |
-| 契約、模型索引、規劃器 | 標準型別、唯讀檔案介面、注入的快照 | 啟動 GPU、讀環境決定配置、直接呼叫模型 |
+| 契約、模型索引、規劃器 | 契約只用基礎型別。索引使用受控的唯讀介面，規劃器接收不可變描述與快照 | 啟動 GPU、讀環境決定配置、直接呼叫模型 |
 | cpu、cuda、storage | 契約、平台、各自持有的資源與已核定的描述 | 決定模型拓撲、縮短上下文、改變放置或自行提交結果 |
 | qwen4、執行期 | 固定算子、計畫、狀態與派送 | 從磁碟載入其他引擎、混用兩份可變序列狀態 |
 | CLI、工具、遙測 | 公開介面或事件結構 | 保存即將失效的張量指標、重做模型運算 |
+
+### S01 專案目錄與模組邊界
+
+**M1–M6。** 以下各章的檔名、首次需要的階段與測試歸屬是開工規劃。T00–T09 沿用 Tiny 流程。表中的 P0 指正式權重的獨立預檢，P2–P5 依總覽放行。7a–7e 指[量化擴充批次](../start-plan.md#各量化版本的開工順序)。某階段第一次需要該檔案時才建立最小可驗內容。並列檔名按說明順序分工。若正式 P0 的獨立項提前開工，先取其實際需要的共用檔案，例如 Q8-A 的區塊描述與純量解碼。這不會提前核發 Tiny 或整模驗收。
+
+#### 專案與建置邊界
+
+- 依 [Cargo 套件布局](https://doc.rust-lang.org/cargo/guide/project-layout.html)維持一個套件。`src/lib.rs` 宣告模組並公開 CLI 入口和必要的型別化檢查介面。`src/main.rs` 只傳入參數、取得程序位置、接收退出碼，不重複宣告函式庫的模組。`src/` 下每個 Rust 子目錄採一份 `mod.rs` 登記子模組和最小可見介面，不同時建立同名的同層 `.rs`。參考 [Rust 模組路徑](https://doc.rust-lang.org/reference/items/modules.html)。演算法放具名檔，跨模組預設限制在套件函式庫內。
+- `Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml` 在 T00 固定依賴及工具鏈。`build.rs` 在 T03 才加入。二進位、建置暫存與 cubin 依 [S07 建置與模型生命週期](07-runtime.md#s07-建置與模型生命週期) 處理。權重、測試清單、參考輸出、在途記錄不可編進發布檔。可編入的資料限必要的版本描述、固定摘要及核心產物。
+- T00 首次放入本機資料前，先規劃於根 `.gitignore` 排除 `/models/`、`/target/`、`*.gguf`、`*.safetensors`。同時檢查索引與發布包，禁止打包真實權重、使用者清單和私有報告。[Git 忽略規則](https://git-scm.com/docs/gitignore)不影響已追蹤檔案。離線反例以短描述在外部測試暫存目錄產生。`models/` 內沒有需要追蹤的占位檔。這一輪只記設計。
+- `docs/architecture.md` 管總覽與跨章路徑，`docs/design/` 各章管理下表對應的檔案。`docs/start-plan.md` 管交付順序。`research.md`、`strata-audit.md`、`qwen4-workstation.md` 及同目錄 CSV 管研究證據，不作執行時登錄資料。根 README 說明使用範圍，AGENTS 和 MEMORY 保存工程規範及已驗知識。
+
+#### 入口與共用型別
+
+| `src/` 內的檔案 | 首次需要 | 責任與交付 | 驗收 |
+| --- | --- | --- | --- |
+| `main.rs`、`lib.rs` | T00 | 程序入口與函式庫邊界。公開操作回傳結構化結果，不能讓函式庫直接結束程序 | M1、M6 |
+| `cli/args.rs`、`cli/suite.rs` | T00 | 解析命令與顯式參數，驗 Y13 測試清單、重複鍵及作用域 | M1、M4 |
+| `cli/roots.rs` | T00 | 依 S02 固定模型根、Tiny 來源、清單與輸出位置，避免相對於程序工作目錄 | M1、L2 |
+| `cli/verify.rs` | T00 | 只組合 Tiny 的 inspect、verify 與證據寫入，完成後釋放來源租約 | M1、L5 |
+| `cli/test.rs` | T01 | 展開 Z10 的測試依賴與程序交接，T02 起依 T09 加入所選範圍的整批彙整及續跑 | M4、V2 |
+| `cli/config.rs`、`cli/commands.rs` | P0 | 合併正式組態並保留來源，分派列舉、檢查、規劃及後續執行命令 | M1、M6 |
+| `contract/error.rs`、`contract/range.rs` | T00 | F11 分類與首因，受檢查的位移、大小與區間 | M1、L3 |
+| `contract/identity.rs`、`contract/source.rs` | T00 | N09 編碼及內容身分，來源角色、檔案觀測、Qwen4Spec 及 TensorEncoding 共用欄位。由 model 建立實值 | M1、L5 |
+| `contract/event.rs` | T00 | 定義證據事件與缺值。寫檔和計時留在遙測模組 | M4、R7 |
+| `contract/op.rs`、`contract/resource.rs` | T02 | 算子形狀與轉型描述，資源池、租約及事件序號 | B1、D1 |
+| `contract/ticket.rs`、`contract/rows.rs` | T02 | 請求、序列與唯一票號，輸入列及輸出列映射。完成和取消都核對相同身分 | M4、C1 |
+
+#### 依賴規則
+
+| 呼叫端 | 可以直接使用的專案模組 | 邊界 |
+| --- | --- | --- |
+| `contract` | 無 | 共同型別不持有 CUDA、Windows 或執行期物件 |
+| `storage`、`cpu`、`cuda` | `contract` | 各持有自身資源。事件從上層傳入。解碼器接收已驗區塊描述 |
+| `telemetry` | `contract, storage` | 只透過核對過的輸出位置寫入，無權開啟模型資料或改動計畫 |
+| `model`、`hardware` | `model` 用 `contract, storage`。`hardware` 用 `contract, cpu` 和已啟用的 `cuda` | 模型檢查不連動裝置初始化。純快照試算走資料輸入 |
+| `planner`、`experts`、`context` | `contract` | 只處理描述、工作及狀態。透過票與事件協調，不互相取得提交權 |
+| `qwen4` | `contract, model, experts, context` | 讀取已驗視圖，產生算子、成本及下一批工作。不可繞過 runtime 自行開檔或發布狀態 |
+| `runtime` | 上述全部 | 組合實際的工作者、計畫和租約，按事件推進計算圖。`cuda` 僅在功能啟用時可達 |
+| `cli` | `contract, model, telemetry`、`storage` 的路徑檢查及已交付的 `runtime` | T00 只進驗檔流程。組態、測試與正式執行分入口，不直接控制裝置 |
+
+表中的依賴指專案內 Rust 模組的引用。描述型別由 `contract` 定義，實體資源留在其擁有者。例如 `runtime` 按模型視圖取已驗的檔案租約和表描述交給 `storage`，由 `qwen4` 提供布局給 `planner`。下文呼叫簡記描述整體操作，不能據此增加反向引用。每次新增模組都要檢查循環、非預期公開型別、測試程式進入正式建置，以及 CPU 建置觸及 CUDA 的情形。
 
 ### Rust 所有權邊界
 
@@ -127,7 +189,7 @@ T02 用 Rust 純量依序完成整張圖。T03 起先用一般串流與明確事
 | `storage`、`context` | 原編碼的 PLE 列及序列私有狀態 | [Q06](06-model-placement.md#q06-多格式磁碟查表) 驗每列長度及解碼位置，[Q05](05-context.md#q05-權重版本與序列隔離) 驗使用者與存活期 |
 | `runtime`、測試端 | 分片與布局摘要、逐項能力、預算、探測及誤差證據 | [Q07](07-runtime.md#q07-建置探測與失敗處置) 禁止缺項啟動，[Q08](08-verification.md#q08-分級驗收與數值對照) 逐版本授予已驗範圍 |
 
-`profile` 選擇一份確切來源清單。`Q4`、`Q6` 和 `general.file_type` 只可作搜尋提示。首輪不提供覆寫位寬的開關。`inspect` 可在未授權執行時列出逐角色型別、未知代碼、缺失分片與受影響的算子。`plan` 只對明確選定的版本作容量試算，`run` 與 `bench` 必須核對同一組正式身分。變更版本要重新提交來源。不得因預算不足而挑選另一版，也不得把其中幾層改用其他模型的權重。
+`profile` 鎖定所需的規格與有序角色。`entry` 定位模型庫內的實際副本。`Q4`、`Q6` 和 `general.file_type` 只可作搜尋提示。首輪不提供覆寫位寬的開關。`inspect` 可在未授權執行時列出逐角色型別、未知代碼、缺失分片與受影響的算子。`plan` 只對明確選定的版本作容量試算，`run` 與 `bench` 必須核對同一組正式身分。變更版本要重新提交來源。不得因預算不足而挑選另一版，也不得把其中幾層改用其他模型的權重。
 
 ## 2. 共享資料與生命週期
 
@@ -135,6 +197,8 @@ T02 用 Rust 純量依序完成整張圖。T03 起先用一般串流與明確事
 
 | 契約 | 必要內容 | 建立者與有效期 |
 | --- | --- | --- |
+| `CatalogSnapshot` | 根身分、程序內掃描代次、完整性、排序後的條目及各項首因 | model 只保留有界中繼資料。單一目標也能直接定位，無須先讀完整模型庫 |
+| `SelectedSource` | 入口模式、來源根、可用的目錄觀測、profile、角色路徑及預期摘要 | model 依 [S02 模型目錄與版本選取](02-gguf.md#s02-模型目錄與版本選取) 建立。開檔時重新核對，不能直接用於執行 |
 | `ModelSpec` | 分片角色、檔案租約及暫時識別、張量視圖，內含 `Qwen4Spec` 的幾何、輸入規則、最高位置與必要算子 | model。檢查後唯讀，底層檔案租約保持到最後一個映射釋放 |
 | `WeightGroup` | 角色、檔案區間、最小可切分單位、使用層、讀取時機與允許位置 | model 依架構建立。planner 決定常駐及計算位置，實際分配由 CPU 與 CUDA 工作者回報 |
 | `ReadTicket` | 請求代次、epoch、實體讀取代次、輸入身分、列號、來源區段、目的緩衝、讀者與完成事件 | storage 持有至 I/O 排空，消費端再持有結果至最後傳輸完成。預取無權提交序列 |
@@ -154,7 +218,9 @@ T02 用 Rust 純量依序完成整張圖。T03 起先用一般串流與明確事
 下列以簡記表示 Rust 模組呼叫與資料流，省略借用標記。`Engine` 屬於 `runtime`。`Engine.load` 在消耗單次許可後於內部呼叫 `Qwen4Graph.bind(plan)`，失敗時釋放已接手的資源。`forward` 和 `dispatch` 借用票的工作範圍，提交權留在序列擁有者。所有可能失敗的呼叫回傳 `Result<T,Error>`。同步回傳成功只涵蓋本次呼叫承諾的範圍，例如提交工作成功仍須等待完成事件。
 
 ```text
-ModelReader.inspect(source, limits)             → ModelSpec
+Catalog.scan(root, limits)                     → CatalogSnapshot
+Catalog.select(selector, observations)         → SelectedSource
+ModelReader.inspect(selected_source, limits)    → ModelSpec
 ModelReader.verify(spec, expected_digests)      → VerifiedModel
 DeviceProbe.snapshot(device_ids)               → HardwareSnapshot
 ExecutionCaps.probe(model, devices)             → ExecutionCaps
@@ -182,6 +248,8 @@ Engine.close()                                 → DrainReport
 
 [選配草稿驗證](05-context.md#n12-草稿驗證與狀態對齊)沿用同一組介面。驗證票的 `RowSpec` 另附 `verify_group, baseline_version, proposal_ids, hidden_row_ids`，回傳含基線來源與逐列主模型結果的 Completion。只允許一次原子發布接受前綴與取樣結果，部分接受時依 N12 換票。不得把提議本身送入交付佇列。
 
+正式模型庫可先 `scan` 再 `select`。明選目錄只觀測指定路徑和必要的同層名稱。平放的獨立清單直接解析指定檔名。T00 的 `cli/roots.rs` 固定位置，再由 `model/reader.rs` 依內建三檔規格建立相同的 `SelectedSource`，無須引入 `catalog/`。以上入口都必須經過 `inspect`。
+
 | 交接 | 成功條件 | 失敗時誰負責 |
 | --- | --- | --- |
 | `inspect → verify → load` | 同一組檔案與目錄、內容摘要相符、驗算過的計畫引用同一模型 | model 關閉未交接的檔案。engine 回收已經接手的配置 |
@@ -192,7 +260,8 @@ Engine.close()                                 → DrainReport
 
 | 操作 | 執行範圍 | 邊界 |
 | --- | --- | --- |
-| `inspect`、`plan` | Rust 解析、建索引與離線快照試算 | 不初始化 CUDA，試算無載入許可 |
+| `inspect --list` | 只讀模型庫的目錄、檔案屬性和來源清單 | 不開 GPU、不讀張量、不核發模型身分 |
+| `inspect`、`plan` | 指定一組來源後，以 Rust 解析、建索引或離線快照試算 | 不初始化 CUDA，試算無載入許可 |
 | `test tiny` | 依目標核對來源、CPU 參考、Rust 與 CUDA 運算 | 僅核發所選範圍。CPU 結果不能授權 GPU |
 | `run`、`bench` | 依已驗證的 Qwen4 計畫逐層執行，記錄實體配置與事件 | 要求 CUDA 卻未編入、能力不足或缺證據時明確拒絕，禁止換成 CPU 整模執行 |
 
@@ -224,6 +293,21 @@ Engine.close()                                 → DrainReport
 M3、W5、R2 對 direct 三項跑 27 種組合，只有全 supported 可放行。另驗舊旗標被拒、列注入正確但仍配置整表、明確 direct 僅有 buffered，以及同一檔案換讀取粒度。檔案支援不代表整條計算圖通過，載入後還要核對[實際副本與列內容](06-model-placement.md)。
 
 ## 4. 組態與一次請求
+
+### 模型選取介面
+
+以下是預定的命令參數。來源規則由 [S02 模型目錄與版本選取](02-gguf.md#s02-模型目錄與版本選取) 定義。`--config` 指定一份正式組態，`models_root` 是可省略的本機絕對路徑。`--entry` 只用於本次呼叫。`--profile` 可供單獨檢查選擇精確規格，正式組態已有 profile 時兩者必須相等。
+
+| 操作 | 接受的選取方式 | 遇到不一致時 |
+| --- | --- | --- |
+| `test tiny verify` | `--suite`、`--out` 與可選的 `--models-root`。只讀指定 Tiny 目錄 | 不接受正式組態、正式來源或任意相對目錄。T00 只交付這個入口 |
+| `inspect --list` | 預設根或 `--models-root`。列舉也可顯示未登錄的家族 | 禁止夾帶 `--config`、`--entry`、`--profile`、`--source`。完整性、單項狀態與結束碼分開 |
+| `inspect` | 正式版本用 `--entry`、確切 profile 或獨立 `--source`。來源檢查可單獨執行 | 不能拿 Tiny 走正式流程。未登錄的項目只呈現可安全取得的資訊，禁止推論 |
+| `plan`、`run`、`bench` | `--config` 內必有 profile。可明選 `--entry`、獨立 `--source`，或依 profile 唯一定位 | 配對與身分必須相符。資料不足時只報缺件與可用的檢查結果 |
+
+先查語法及互斥選項，再解析位置、核對候選數與分片，最後查內容、容量和執行能力。參數互斥或兩個明示的 profile 不同報 `OPTION_CONFLICT`，使用者提供的路徑格式不合法報 `INVALID_MODEL_PATH`。內部清單語法損壞報 `INVALID_HEADER`，角色、版本、相對位置或缺片不符報 `SHARD_MISMATCH`。發現多份副本時回報可選鍵，不用上次的成功紀錄選取。錯誤與測試外層結束碼分別依 F11 及第 07 章處理。
+
+### 正式組態範例
 
 建議操作分為 `inspect`、`plan`、`run`、`bench`。優先序為明確參數、組態檔、已記錄的預設值。重複鍵、未知鍵、負長度、重複裝置和無法滿足的硬限制必須報錯。不設引擎選單。拒絕舊版頂層 `mode`、指定外部執行檔與模糊匹配模型。`weight_policy.ple.mode` 只指定 PLE 的儲存方式。下例是本機 Q8 的 P2 目標輸入，裝置名稱為測例別名，模型來源另見[分片清單](02-gguf.md)。
 
@@ -366,8 +450,8 @@ M6、C4、W4、V3 在第 1、17、64、128 個結果位置分別讓觀察值為 
 
 | 類別與結束碼 | 代碼舉例與時點 | 本次操作的處置 |
 | --- | --- | --- |
-| `INPUT` 2 | `EMPTY_INPUT, CONTEXT_LIMIT, NO_VALID_TOKEN, OPTION_CONFLICT` | 解析或入場即拒絕，既有模型保留。步中遮罩無解只中止該步並結束請求 |
-| `MODEL` 3 | `INVALID_HEADER, INVALID_RANGE, SHARD_MISMATCH, DIGEST_MISMATCH, LIMIT_EXCEEDED, SOURCE_CHANGED` | 關閉未交接租約。限制超標區分於內容不符，不以舊計畫替代 |
+| `INPUT` 2 | `EMPTY_INPUT, CONTEXT_LIMIT, NO_VALID_TOKEN, OPTION_CONFLICT, INVALID_MODEL_PATH, MODEL_AMBIGUOUS` | 解析或入場即拒絕，既有模型保留。步中遮罩無解只中止該步並結束請求 |
+| `MODEL` 3 | `ROOT_NOT_FOUND, MODEL_NOT_FOUND, INVALID_HEADER, INVALID_RANGE, SHARD_MISMATCH, DIGEST_MISMATCH, LIMIT_EXCEEDED, SOURCE_CHANGED` | 關閉未交接租約。限制超標區分於內容不符，不以舊計畫替代 |
 | `CAPABILITY` 4 | `DIRECT_IO_UNSUPPORTED, UNSUPPORTED_MODEL, UNSUPPORTED_QUANT_TYPE, UNSUPPORTED_OP, UNSUPPORTED_PRETOKENIZER, UNVERIFIED_CAPABILITY` | 探測缺項、形狀或指定路徑不支援時列出必要證據，不降級 |
 | `BUDGET` 5 | `EXPERT_CAPACITY, POOL_LIMIT, QUEUE_FULL, RESOURCE_RACE, OOM` | 列出池和缺額。僅在自動載入期間遭遇後兩碼，且尚未接受請求時，可排空後重規劃一次 |
 | `PLACEMENT` 6 | `DEVICE_MISMATCH` | 拒絕與計畫不符的配置與執行位置，失效能力須重測 |

@@ -8,7 +8,7 @@
 
 [回到 Tiny 測試順序](../architecture.md#tiny-qwen4-測試順序)
 
-**T00–T09，R1–R8。** 每組使用新的 run_id，在專案外分開保存來源、參考輸出與候選紀錄。固定 Windows 版本、CPU 執行緒數與親和性、磁碟和可用預算。需要 CUDA 的格另記卡序、UUID、驅動及函式庫。T00 不探測 GPU。先收基線，禁止替測試關閉其他服務。
+**T00–T09，R1–R8。** 每組使用新的 run_id，在專案外分開保存來源識別、參考輸出與候選紀錄。模型本身依 S02 讀取。固定 Windows 版本、CPU 執行緒數與親和性、磁碟和可用預算。需要 CUDA 的格另記卡序、UUID、驅動及函式庫。T00 不探測 GPU。先收基線，禁止替測試關閉其他服務。
 
 1. **T01 參考環境探測。** 在隔離環境記 Python、PyTorch、Transformers、safetensors 的版本、來源提交及套件摘要。上游[模型卡](https://huggingface.co/tiny-random/qwen4-moe)的開發版與 H20 結果不保證本機相容。本次本機 Transformers 5.17.0 未見 `qwen4_moe` 模組目錄。先確認原生 `Qwen4MoeForConditionalGeneration` 能讀固定設定及所有啟用鍵。禁用遠端程式碼、自動裝置分配及網路補檔。逐筆解釋合併、重命名、未用與缺失鍵。先在來源帳分類 334 個文字權重與常數、33 個視覺和 31 個草稿張量。映射前後分開計數，合併表須追到 128 個來源。上游[可忽略意外的草稿鍵](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L993-L998)，不能用零警告代替逐筆核對。未確認映射就停止 T01，保留 T00 和獨立算子結果。
 2. **私有試跑。** 評估模式、無梯度、單 CPU 執行緒、固定種子 0、停用混合精度與 TF32。先用 tiny-one 驗證模型、位置、遮罩與輸出，再清空狀態重跑。GPU 另驗目標架構核心、同步錯誤、兩方向 peer 和鎖頁路徑。A 到 B 的事件須能串起來源完成、搬移和消費，無 peer 時驗兩段主機中轉。無事件不得核發 GPU 能力。依 N06 分別登記實測長度、批次、歷史和輸出需求，禁止靜默退回 CPU。
@@ -31,7 +31,7 @@
 **2026-12-21 來源核對。** 固定提交的 modeling_qwen4_moe.py 原始 128,707 bytes，SHA-256 `9ff17dd92320b081b148e2352faa71d75ced1ae7f091bd5929bbba84869bc947`。核對[相依版本表](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/dependency_versions_table.py)的 huggingface-hub ≥2.4.0 且 <3、tokenizers ≥0.23.1 且 <0.24。當時本機全域套件分別為 1.31.0、0.23.2，不能直接用全域環境作參考。依 wheel 實際依賴再解鎖定版本，禁止就地升級。若無可用套件，停止 T01，仍可做 T00 和不依賴模型的測例。
 
 1. 連網準備階段在隔離建置目錄取指定提交，核對 HEAD，建 wheel。把建置工具、直接與遞移依賴、平台標籤、索引來源、Python 安裝檔及所有 wheel 的 SHA-256 存入來源清單。鎖檔每項固定版本及允許的 wheel 摘要，先解決依賴再封存。衝突即受阻，變更任何版本重建整組。
-2. 在全新 venv 內執行 `python -m pip install --no-index --find-links wheelhouse --require-hashes -r requirements.lock`，再做 `python -m pip check` 及安裝清單比對。清單、wheelhouse 與模型均在專案外預備。隔離網路，設 `HF_HUB_OFFLINE=1`，空快取，模型僅取本機路徑。使用原生類別、FP32、eager、固定 ID，禁用 remote code 及 processor。
+2. 在全新 venv 內執行 `python -m pip install --no-index --find-links wheelhouse --require-hashes -r requirements.lock`，再做 `python -m pip check` 及安裝清單比對。環境、測試清單與 wheelhouse 放在專案外。從 `tests/reference/` 取已審查的鎖檔。只給參考程序已選定的 Tiny 三檔位置，重新核對原件，不從模型目錄匯入 Python 模組。隔離網路，設 `HF_HUB_OFFLINE=1`，空快取，模型僅取本機路徑。使用原生類別、FP32、eager、固定 ID，禁用 remote code 及 processor。
 3. 驗三檔、實際 class 來源、所有映射、未啟用權重與執行裝置。固定 `eval`、無梯度、eager attention、CPU、單執行緒，記錄實際 MoE 與 GDN 核心。傳 `input_ids` 為 [1,n] int64，連續文字不填充，對外傳含前綴的有效位置遮罩 [1,M]，由原生類別建立內部遮罩。B 以 `cache` 收送歷史，A 不沿用。核對 [cache 與位置](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L1622-L1699)及 [logits_to_keep](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L2650-L2722) 的實際回傳。指定末列時取 1，全列取 0。依 Y03 先跑單列、查表、短重放，再跑長例。第二個全新環境重建，比對來源與離散欄，浮點按第 08 章驗。缺套件、嘗試連網、錯版或自動生成缺失權重均不可發布。環境、轉換規則或模型改變，舊包唯讀，重新跑 T00、T01 及相依格。
 
 ### Y10 三項功能聯測
@@ -115,6 +115,60 @@ Y13 以 `out/suite_id/case_id/variant_id/run_id` 隔離，僅接受安全檔名�
 - **呼叫邊界。** 僅 `src/cuda` 封裝 `cudarc::driver::sys` 與 `cudarc::cublas::sys`。由 [Driver 模組介面](https://docs.nvidia.com/cuda/archive/12.6.3/cuda-driver-api/group__CUDA__MODULE.html) 載入 cubin，按 `extern "C" __global__` 名稱取函式。逐核心凍結參數順序、固定寬度、位移、對齊、步幅單位、指標所屬裝置、可讀寫範圍及動態共享記憶體。Rust 端依序保存每個參數的值，以指向這些值的指標陣列呼叫 [`cuLaunchKernel`](https://docs.nvidia.com/cuda/archive/12.6.3/cuda-driver-api/group__CUDA__EXEC.html)，呼叫返回前保持參數地址有效，禁止直接傳 Rust enum、slice 或未指定布局的結構。啟動前核對範圍與裝置上限，啟動後另查完成事件與非同步錯誤。
 - **執行緒與釋放。** 每卡一名持有者，保留該卡的 [primary context](https://docs.nvidia.com/cuda/archive/12.6.3/cuda-driver-api/group__CUDA__PRIMARY__CTX.html) 並在工作執行緒設為 current。建立計算和傳輸串流、事件池、cuBLAS handle 和有界工作區。跨卡以有順序的完成訊號交接。停收、等使用者排空、逐一釋放池與 handle、卸載模組、銷毀事件與串流、解除當前 context 再歸還引用。禁止重設其他使用者持有的裝置。中途失敗按已取得的資源逆序清理，不能確認安全就隔離。
 - **診斷。** 操作系統若在進入 Rust 主程式前即拒絕載入 DLL，由啟動測試程序保存退出狀態、匯入表與缺件，標明尚無引擎報告。成功進入後依 F11 記實際載入路徑和原始錯誤。啟用 CUDA 的建置可能在啟動時就需要 DLL，離線無 NVIDIA 環境使用 CPU 建置。禁止把載入失敗當成自動 CPU 執行成功。
+
+### S07 建置與模型生命週期
+
+**R1–R8。** 檔案依 [S01 專案目錄與模組邊界](01-modules.md#s01-專案目錄與模組邊界) 的方向相依。T00 在 CLI 組合驗檔和證據，不建立推論引擎。T02 再把同一份模型契約交給 Rust 執行期。每個 CLI 執行只鎖定一組來源。聯測可依次建立新實例，每個實例只有一份模型及一份實際計畫。
+
+#### 建置、裝置與執行期
+
+| 預定路徑 | 首次需要 | 責任與交付 | 驗收 |
+| --- | --- | --- | --- |
+| `build.rs`、`cuda/include/abi.cuh` | T03 | 只編譯 S04 已啟用的來源清單。標頭固定參數、對齊和版本，驗 Rust 與裝置兩端布局 | R1、R2 |
+| `cuda/include/math.cuh` | T03 | 共用受檢查的數學與轉型操作。不得在此改算子順序或放置政策 | R2、V3 |
+| `src/cuda/driver.rs`、`src/cuda/worker.rs` | T03 | 核對函式與 context，每卡工作者擁有佇列和生命週期 | R1、R7 |
+| `src/cuda/streams.rs`、`src/cuda/events.rs` | T03 | 建立計算及拷貝串流，記錄完成、失敗及跨工作者交接 | R3、R4 |
+| `src/cuda/memory.rs`、`src/cuda/transfer.rs` | T03 | 配置、保護及歸還實體池，執行有界傳輸。T04 再驗 peer 與主機中轉 | R3、R4 |
+| `src/cuda/abi.rs`、`src/cuda/kernels.rs` | T03 | 依序包裝參數，驗 cubin、符號、形狀及上下限並啟動核心 | R1、R2 |
+| `src/cuda/blas.rs` | T03 | 管理 cuBLAS handle、資料方向、運算精度、串流與工作區 | R2、V3 |
+| `src/cuda/graph.rs` | 選配 | 基準通過後才加入捕捉、重播及地址失效檢查。獨立驗證峰值 | R5 |
+
+建置腳本只接受固定清單中的裝置原始碼、標頭及工具鏈設定。依相對路徑區分同名檔，記每個編譯單元與產物摘要。禁止掃描 `models/` 尋找程式、核心、動態庫或建置參數。加減本機模型不改 Build 身分。CPU 建置無 CUDA 模組引用或產物依賴。
+
+| `src/` 內的檔案 | 首次需要 | 責任與交付 | 驗收 |
+| --- | --- | --- | --- |
+| `telemetry/manifest.rs`、`telemetry/events.rs` | T00 | 固定執行清單，寫入有序事件、階段、識別、來源及缺值原因 | R1、R7 |
+| `telemetry/writer.rs`、`telemetry/summary.rs` | T00 | 透過 storage 發布受保護的證據檔。彙整 T00 結果。從 T02 的 CPU 範圍起依 T09 跨格驗封 | M4、V4 |
+| `telemetry/metrics.rs` | T02 | 依事件計算工作量、峰值、等待與清理餘額，分開呈現預期與實際 | R2、V5 |
+| `runtime/engine.rs`、`runtime/load.rs` | T02 | 擁有唯一活動實例。驗單次許可、接手租約、配置及逐項對帳 | R1、R2 |
+| `runtime/probe.rs`、`runtime/executor.rs` | T02 | 建立隔離探測及能力範圍。按工作描述呼叫 CPU、儲存及啟用的 CUDA | R1、R2 |
+| `runtime/admit.rs`、`runtime/scheduler.rs` | T02 | 核對入場和票額度，排定有界工作、事件依賴、期限與背壓。P5 擴充排隊 | M4、R8 |
+| `runtime/sampler.rs`、`runtime/delivery.rs` | T02 | 執行指定取樣或強制動作，依已提交版本交付和確認。不得推進下一張票 | M6、R6 |
+| `runtime/shutdown.rs` | T02 | 停收、排空、核對剩餘租約、逾期隔離及逆序釋放 | R4、R7 |
+| `runtime/service.rs`、`runtime/switch.rs` | P5 | 選配的本機服務與序列化換版。只接受本機管理者指定的目標 | R7、R8 |
+
+#### 目錄更新與來源交接
+
+- **加入與移除。** 使用者在庫外備妥檔案後，將完整版本放到獨立目錄。共用表先備妥，清單最後放入。改版優先使用新目錄。先排空受影響的實例再由使用者移動或移除舊檔，特別核對 shared 的其他引用。引擎只讀、重列及報錯，不提供下載、覆寫、清理、合併或同步工具。
+- **重新列舉。** 每個需要模型的 CLI 呼叫重新解析 [S02 模型目錄與版本選取](02-gguf.md#s02-模型目錄與版本選取)。唯讀 `test tiny report` 只驗既有證據，不要求模型仍在原位置。列舉在私有快照中完成，以本次根身分和 `scan_id` 標記，不保存資料庫。P5 管理者要求重列時先建立完整快照，再一次替換供查詢的版本。舊掃描晚到不得回寫。中途失敗時列出不完整原因，舊清單只能標為過期供查詢。直接指定目標仍須獨立檢查其必要目錄和衝突。
+- **交接。** 目錄遍歷期間檔案仍可能變動。解析時凍結本次 entry，重查其根、清單、相關檔案與租約。有新增副本影響唯一選取時，重新選取或要求明選。已取得有效租約後，其他項目變動不改綁當前實例。磁碟換掛、原件被替換、保護期中斷依 [S06 權重路徑與共用分片](06-model-placement.md#s06-權重路徑與共用分片) 和 X05 重新驗證。
+- **追查。** 本機 RunManifest 另記入口模式、根位置來源、觀測代次、entry、profile、清單摘要、角色與租約代次、各項狀態和失效原因。沒有掃描時代次填不適用。路徑與程序代次不參與內容摘要。對外報告以別名替代私人路徑，不輸出模型原文或使用者輸入。Z11 的完成證據只供回查。
+
+#### 單次執行及換版失敗
+
+單次 CLI 依序選取、檢查、驗證、規劃、載入、私有探測、服務本次工作及排空。列舉在探索後停止，`inspect` 和離線 `plan` 不建立實例，T00 止於 `verified`。初版切換模型即結束前一實例，再用另一份選取啟動。禁止在生成途中替換一層、改讀其他分片或改量化版本。
+
+下表只規劃 P5 常駐服務。管理操作同時只允許一個寫入者，以預期 `instance_id` 及管理代次比對。一般推論請求不能指定任意來源路徑，也不會暗中觸發換版。
+
+| 階段 | 成功時 | 失敗時 |
+| --- | --- | --- |
+| A 就緒，預檢 B | 僅用有界主機資源檢查 B 的選取、角色、規格及可讀性。預檢不授權載入 | 目標有歧義、缺件、格式錯或預檢取消，釋放預檢資源。A 的租約和能力仍有效時繼續供應 A |
+| 停止接收 A | 原子撤銷就緒。排隊或綁定中尚未入槽者按 N14 取消並以舊鍵結案，已入槽者在原期限和排空上限內完成，取消依 F17 處理 | 無法安全排空時依本章期限隔離。舊請求不得轉送 B，未證明回收前不啟動 B |
+| 卸載 A | 依 [S05 模型切換與序列所有權](05-context.md#s05-模型切換與序列所有權) 等交付與最後讀者結束，依序釋放頁、工作者、實體池、來源及控制代碼。核對基線 | 記錄未回收的工作和資源。仍有未知引用時保持不可用，禁止以預計回收量計算空間 |
+| 冷載入 B | 重開預檢時選定的來源，核對觀測並完整驗證。重新取得現況預算、路徑能力及新許可。以新的實例號配置並完成私有測試後才發布就緒 | 檔案改變、預算不足或探測失敗時，依已取得資源逆序回收。僅能依第 03 章為同一目標有限重算。回收成功則回到未載入，否則隔離 |
+| 要求回到 A | 重新指定原版本，走一次全新載入。新請求必須使用新實例號 | 不自動把 B 的請求送到 A，不恢復 A 的在途工作、前綴或交付權 |
+
+全程記錄目標、舊及新實例、階段、首次失敗、排空成本、殘留額度和可重試條件。依 F17 只保留必要的舊終態紀錄，舊鍵不能操作新實例。用 S08 的失敗注入分開驗「仍在 A」、「未載入」和「隔離」三個結果。
 
 ### 啟動與能力核發
 
@@ -268,7 +322,7 @@ Windows 的受監督模式參考[程序生命週期](https://github.com/Niko1221
 
 首版 CLI 不開網路服務。P5 先在本機回環位址提供單槽的就緒查詢、提交、串流、取消與排空。資料欄位包括協定版本、實例、請求、隔離域、輸入形式、輸出與時間上限、事件序號及終態。管理操作限本機擁有者。診斷和終態回執不得含原文、原始權重或存取憑證。[快照後的進度與續傳](05-context.md#n13-快照後的進度與續傳)所需的 ID 和輸出只在隔離域內的有界記憶體保存，終止或過期即撤銷內容，租約排空後釋放。未指定佇列長度、輸入上限、資料保存範圍或隔離方式時，不開放多使用者。
 
-- `ready` 要求實例正確、必要能力有效、模型已就緒且未排空。`busy` 與故障分開。佇列採有界先進先出，額滿回報可重試的忙碌結果。依 N14 共同發布請求記錄和排隊名額。排隊計入截止時間，入場前重查預算。同一隔離域內重複的活躍請求 ID 拒絕，同一代次的取消具有冪等性。換模型先排空舊實例，再驗證新計畫。
+- `ready` 要求實例正確、必要能力有效、模型已就緒且未排空。`busy` 與故障分開。佇列採有界先進先出，額滿回報可重試的忙碌結果。依 N14 共同發布請求記錄和排隊名額。排隊計入截止時間，入場前重查預算。同一隔離域內重複的活躍請求 ID 拒絕，同一代次的取消具有冪等性。換模型依 S07 先排空舊實例，再驗證新計畫。
 - 多槽先按最壞狀態量計費。只合併同模型、相容布局與取樣路徑的工作，逐列保留序列、位置與輸出映射。長提示在已提交的子塊邊界讓出執行權，輪到已在生成的各槽前進一步，再繼續提示。以[提示讓出機制](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/src/program/prefill_yield.hpp#L1-L10)作對照。只有能確認為單槽的取消、逾時或換槽才限定在該槽。共用工作失敗依下表決定範圍。
 - 外部研究的[流水分組](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/program/batch_groups.hpp#L1-L10)、[多引擎副本](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/serve/replicas.py#L1-L11)和逐層跨卡是三種不同配置。本案首版只做單實例逐層跨卡。每個副本各有模型、卡組和預算。未證明可共用的資源全額計入。首輪不推斷合批、草稿、動態專家及前綴共享可任意組合。每個組合獨立驗收。
 - 外部協定轉接、結構化輸出、工具呼叫、視覺、跨機通訊與桌面介面均排除於本次開工範圍。未啟用的型別在排隊前回報不支援，不丟掉內容後繼續生成。

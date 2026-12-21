@@ -66,13 +66,13 @@ Rust 的 `experts` 從[模型分配表](06-model-placement.md)讀取 Qwen4 各�
 
 | 物件 | 必要欄位 | 約束 |
 | --- | --- | --- |
-| `ExpertKey` | `layer_id, expert_id` | 40 × 256 個鍵。共享專家另列，不占選取名額 |
+| `ExpertKey` | `layer_id, expert_id` | 正式 40 × 256 個鍵，Tiny 8 × 32 個鍵。共享專家另列，不占選取名額 |
 | `ExpertLocation` | `key, storage, compute, replica_ids, weight_views, plan_id` | 記錄原始位置、實際運算裝置和三個矩陣的視圖。副本不得造成重複執行 |
 | `Route` | `ticket_id, visit_id, physical_layer_id, ticket_row, slot, expert_id, weight` | ticket_row 按[微批次與裁列映射](01-modules.md#f03-微批次與裁列映射)反查，位置為該票 begin 加 ticket_row。slot 是原始 top-k 次序 |
 | `DispatchBatch` | `destination, row_map, expert_offsets, assignments, input_lease, output_lease, result_kind, cast_site_id` | 一個目的地可含多位專家。保留反向索引及輸出是否加權 |
 | `LayerCompletion` | `ticket_id, visit_id, state_id, plan_id, events, received_mask, first_error` | 每列 8 個路由位元與一個共享完成位元。CPU 工作、傳輸與 GPU 都完成才可合併 |
 
-`ticket_id` 對應 `(RequestKey, sequence_id, epoch, step_id)`。同一造訪、同一原始列、同一 slot 只允許填入一次。主網路計畫載入時要求 10,240 個鍵完整覆蓋、每鍵一個計算者、gate／up／down 同一計算者，且具備對應的量化算子。禁止只把部分權重搬到遠端後假設該處能直接計算。草稿另依 [X10 草稿專家切片與所有權](02-gguf.md#x10-草稿專家切片與所有權) 核對。
+`ticket_id` 對應 `(RequestKey, sequence_id, epoch, step_id)`。同一造訪、同一原始列、同一 slot 只允許填入一次。主網路計畫載入時要求正式 10,240 或 Tiny 256 個鍵完整覆蓋、每鍵一個計算者、gate／up／down 同一計算者，且具備對應的量化算子。禁止只把部分權重搬到遠端後假設該處能直接計算。草稿另依 [X10 草稿專家切片與所有權](02-gguf.md#x10-草稿專家切片與所有權) 核對。
 
 上述簡寫適用每個實體層只執行一次的 Qwen4，`visit_id = layer_id`。支援[重複造訪與狀態鍵](06-model-placement.md#f20-重複造訪與狀態鍵)時，權重與位置按實體鍵查詢，派送、回執、合併遮罩及狀態版本再帶 `visit_id` 與 `state_id`。D1 與 D4 要把前一次造訪的遲到回執送進下一次，驗證不能代填新結果。首版未實作這種模型時在載入前拒絕。
 
@@ -83,6 +83,46 @@ Rust 的 `experts` 從[模型分配表](06-model-placement.md)讀取 Qwen4 各�
 | B | 路由專家固定分給主卡、輔助卡或 CPU | 每層跨卡回傳和同步。主卡須先放得下所有固定成本 |
 
 P2 先做 A，P3 在同一切點下測 A 加 CPU。B 使用獨立的[跨卡專家計畫](03-placement.md#f19-跨卡專家計畫)，須另列實驗，不能把其他卡的剩餘空間直接加到 A 的容量。
+
+### S04 計算圖與專家程式分工
+
+**D1–D6、L4、M2。** 只為通過 [S02 模型目錄與版本選取](02-gguf.md#s02-模型目錄與版本選取) 的來源建立 Qwen4 文字圖。Tiny 和正式版本依各自的規格展開層與張量視圖。量化變體共用圖，編碼差異由逐張量描述攜帶。不得按資料夾名稱分支，或讓量化目錄指定要載入的程式。
+
+#### 計算圖與派送
+
+| `src/` 內的檔案 | 首次需要 | 責任與交付 | 驗收 |
+| --- | --- | --- | --- |
+| `qwen4/spec.rs`、`qwen4/layout.rs` | T02 | 將 model 已驗的 Qwen4Spec 展開成圖所需幾何，再列每站的形狀、轉型、可用運算和工作區上限 | L4、B3 |
+| `qwen4/graph.rs`、`qwen4/forward.rs` | T02 | 排定每層造訪與依賴，核對事件後產生下一組工作，結果只交還票的擁有者 | M2、V2 |
+| `qwen4/input.rs`、`qwen4/ple.rs` | T02 | 詞嵌入與輸入映射，依歷史計算列號並處理查表結果、門控與卷積。禁止直接呼叫讀檔 API | W3、C2 |
+| `qwen4/hc.rs`、`qwen4/gdn.rs` | T02 | 四路殘差混合與注入，GDN 的頭序、卷積和循環更新 | V2、C1 |
+| `qwen4/qsa.rs`、`qwen4/moe.rs` | T02 | 索引、壓縮和舊頁需求，FFN 的路由、共享分支與合併順序 | C2、D3 |
+| `qwen4/output.rs` | T02 | 選輸出列、末端 HC、正規化與輸出頭，保留原位置。取樣由 runtime 控制 | M6、V3 |
+| `qwen4/draft.rs` | T08 | 選配的草稿圖與驗證列對接，未確認權重與能力時不建立 | C7 |
+| `experts/table.rs`、`experts/routes.rs` | T02 | 核對規劃器交付的擁有者表與投影範圍，驗路由 slot、權重及有效列 | D1、D4 |
+| `experts/dispatch.rs`、`experts/merge.rs` | T02 | 按計算者分組、保留還原索引與完成遮罩。T05 加入跨處理器去重及回傳 | D2、D3 |
+| `experts/queues.rs` | T05 | 有界遠端工作、背壓與取消。等候事件時不持有序列提交鎖 | D5、D6 |
+| `experts/replay.rs` | P3 | 固定路由重放與自然命中紀錄分流，不能把重放結果當成自然路由 | D6 |
+
+#### 數值核心的檔案對照
+
+下表 Rust 檔案都相對於 `src/cpu/`，裝置檔案相對於專案根的 `cuda/`。Rust 先做可單獨比對的參考運算，CUDA 依相同形狀與輸入契約另驗。普通矩陣乘由 `src/cuda/blas.rs` 負責，不另寫重複的矩陣乘核心。裝置建置與呼叫由 [S07 建置與模型生命週期](07-runtime.md#s07-建置與模型生命週期) 管理。
+
+| Rust 純量 | CUDA 裝置 | 首次需要 | 工作及關鍵比對 |
+| --- | --- | --- | --- |
+| `matrix.rs`、`elementwise.rs` | `elementwise.cu` | T02／T03 | 非方陣方向、嵌入取列、正規化、旋轉、激活及 HC。先比逐站輸出 |
+| `ple.rs` | `ple.cu` | T02／T03 | Tiny BF16 與後續正式壓縮列還原、投影後門控與卷積。T06 核對磁碟列順序 |
+| `gdn.rs`、`qsa.rs` | `gdn.cu`、`qsa.cu` | T02／T03 | 循環矩陣、索引選取、因果注意力與尾鍵，不直接寫已提交頁 |
+| `moe.rs` | `route.cu`、`merge.cu` | T02／T03 | 穩定選取、專家內激活和按原 slot 合併。測同分、反序與漏一筆結果 |
+| `kv.rs` | `kv.cu` | T02／T03 | 寫讀 KV 與收集選定列。正式 P2 再驗 N07 的 INT8 布局，不能借用權重量化器 |
+| `quant/q8_0.rs` | `quant/q8_0.cu` | T02／T03 | Y11 的原始碼字與分塊解碼。產生合成碼字限測試端 |
+| `quant/q6_k.rs`、`quant/q5_k.rs` | `quant/q6_k.cu`、`quant/q5_k.cu` | 7a／7b | 依序驗高兩位與負比例、第五位與最小值 |
+| `quant/q4_k.rs`、`quant/iq4_nl.rs` | `quant/q4_k.cu`、`quant/iq4_nl.cu` | 7c | 線性分組與非線性碼表，驗 IQ4_NL 詞嵌入和第二片 |
+| `quant/iq4_xs.rs`、`quant/q5_1.rs` | `quant/iq4_xs.cu`、`quant/q5_1.cu` | 7d／7e | 依序驗跨組比例和 Q5_1 的偏移，涵蓋 96 bytes 表列 |
+
+`src/cpu/features.rs` 於 T02 回報實際可用指令集。`src/cpu/pool.rs` 於 T05 管計算執行緒、親和性及工作完成。`src/cpu/quant/mod.rs` 按已驗型別選純量解碼器，不負責算檔案位移。若格式僅支援某個角色，必須和完整模型支援分開呈現。
+
+**切換時的防錯。** `ExpertKey` 僅在一份已載入實例內唯一。表持有 `instance_id, model_id, plan_id, generation`。每批派送及回傳先比對表身分、票和造訪，再用層與專家索引取槽。相同 ID 的 Q4 與 Q6 可能指向不同的位移及核心。換版必須重建表、校準、工作佇列與完成遮罩。注入同層同專家、上一實例的成功回傳，預期只回收舊工作，不計入新票的八個 slot。
 
 ### Q04 混合投影與解碼派送
 

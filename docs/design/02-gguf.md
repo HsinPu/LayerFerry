@@ -10,7 +10,7 @@
 
 [回到 Tiny 測試順序](../architecture.md#tiny-qwen4-測試順序)
 
-**T00 固定來源。** [tiny-random/qwen4-moe](https://huggingface.co/tiny-random/qwen4-moe) 是隨機初始化的測試權重。固定 [63b032856688b3841b0d968ef6ff6a2fab6c48dc](https://huggingface.co/tiny-random/qwen4-moe/tree/63b032856688b3841b0d968ef6ff6a2fab6c48dc)。2026-12-20 以 Python 唯讀取得下列原始 bytes，兩次核對完整 SHA-256。未執行上游程式碼。測試檔放專案外，固定 ID 路徑只需要這三檔。
+**T00 固定來源。** [tiny-random/qwen4-moe](https://huggingface.co/tiny-random/qwen4-moe) 是隨機初始化的測試權重。固定 [63b032856688b3841b0d968ef6ff6a2fab6c48dc](https://huggingface.co/tiny-random/qwen4-moe/tree/63b032856688b3841b0d968ef6ff6a2fab6c48dc)。2026-12-20 以 Python 唯讀取得下列原始 bytes，兩次核對完整 SHA-256。未執行上游程式碼。預設讀取專案根的 `models/Tiny-Qwen4/`，也可依 S02 指定本機外部來源，固定 ID 路徑只需要這三檔。
 
 | 有序角色與相對檔名 | bytes | SHA-256 |
 | --- | ---: | --- |
@@ -120,7 +120,7 @@
 
 ## 1. 分片清單
 
-第一個正式 P2 的 GGUF 驗收組合固定為已調查的 Qwen4-35B-A3B UD-Q8_K_XL。以下 JSON 描述原始來源，檔名相對於由呼叫者指定的模型目錄。摘要來自[本機完整檔案核對](../qwen4-workstation.md)。換版本時建立新清單，不用舊摘要核對新檔。
+第一個正式 P2 的 GGUF 驗收組合固定為已調查的 Qwen4-35B-A3B UD-Q8_K_XL。以下 JSON 為 S02 的平放範例，兩片和獨立來源清單位於同一目錄。採用模型庫時，路徑改成相對於模型家族目錄，角色、長度與摘要不變。摘要來自[本機完整檔案核對](../qwen4-workstation.md)。換版本時建立新清單，不用舊摘要核對新檔。
 
 ```json
 {
@@ -146,11 +146,74 @@
 }
 ```
 
-第二片雖然檔名有 Q6，內容是 Q8_0 共用表。以清單角色、序號、雜湊、實際張量判斷。拒絕重複檔案身分、序號顛倒或遺漏。沒有清單時只做探索，列出候選及缺件，不自動改名或補抓。Strata 的 `trunk40`、pack 與 `mtp-rt` 是獨立的衍生物路徑，不能與上述兩片拼成三片模型。
+第二片雖然檔名有 Q6，內容是 Q8_0 共用表。以清單角色、序號、雜湊、實際張量判斷。拒絕重複檔案身分、序號顛倒或遺漏。既無內建配對也沒有有效來源清單時只做探索，列出候選及缺件，不自動改名或補抓。Strata 的 `trunk40`、pack 與 `mtp-rt` 是獨立的衍生物路徑，不能與上述兩片拼成三片模型。
 
 **同名等長的實際反例。** v0.2.35 的[Q8 清單](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/strata_control/qwen4_family.py#L1678-L1679)和[較早版本](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/strata_control/qwen4_family.py#L1937-L1945)記錄了同名、同為 40,530,169,952 bytes 的第一片。上表本機版本的摘要以 `fd55f4db` 開頭，新清單則以 `30782cc4` 開頭。兩者可搭配相同的[Q8_0 PLE 表](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/terminal/strata_control/qwen4_family.py#L1801-L1806)。完整識別值見[本機調查](../qwen4-workstation.md)。
 
-L2／L5 先保留舊清單並用測試替身改掉第一片的內容摘要，必須在載入前回報 `DIGEST_MISMATCH`。若明確提供新版清單，仍須重新驗證所有角色並建立新模型身分。即使停用草稿，首版不跨這兩個身分沿用衍生檔、熱度資料、檢查點或校準結論。測例不需要改寫實際分片或下載新權重。
+L2／L5 先保留舊清單並用測試替身改掉第一片的內容摘要，必須在載入前回報 `DIGEST_MISMATCH`。測例若改用另行登錄的新版規格與清單，仍須重新驗證所有角色並建立新模型身分。僅替換本機清單不會授權新版。即使停用草稿，首版不跨這兩個身分沿用衍生檔、熱度資料、檢查點或校準結論。測例不需要改寫實際分片或下載新權重。
+
+### S02 模型目錄與版本選取
+
+**M1、L1–L6、R1。** 一個模型根可以放多個家族、版本與量化。首輪可選的正式規格只有本機 Q8 與 Q02 的八組候選，按完成的能力逐版開放。Tiny 固定三檔只走測試。新增目錄可被列出，仍須驗證來源、算子及裝置。
+
+#### 規格與實體副本
+
+`src/model/profiles.rs` 中每個 profile 有唯一鍵、適用家族、固定來源修訂或本機基準、格式、標準版本目錄、有序角色、預設檔名、長度、完整摘要、輸入及架構約束。建置測試拒絕重複鍵、標準目錄衝突、缺角色及不完整摘要。相同內容放在另一個目錄可共用 profile。若換了發行修訂且任何必要檔案內容改變，必須使用新鍵，保留舊鍵原有的語意。
+
+| 要回答的問題 | 使用的欄位 | 不能據此推論 |
+| --- | --- | --- |
+| 本機找到哪份資料 | 根位置、`entry` 或獨立清單 | 目錄存在不保證檔案完整 |
+| 這份資料應符合哪組限制 | `profile`、角色及預期摘要 | 同一規格可能有多份實體副本 |
+| 這次實際驗過什麼 | F07 的 `inspection_id` 和 `model_id` | 檔頭相同不能證明內容相同 |
+| 哪個實例能服務這張票 | 啟動後的 `instance_id`、`plan_id` 和完整 RequestKey | 歷史成功紀錄不授權另一個實例 |
+
+#### 根目錄與來源優先序
+
+| 入口 | 綁定方式 | 邊界 |
+| --- | --- | --- |
+| 一般模型庫 | `--models-root` 指定的本機絕對路徑優先，次為正式組態 `models_root`，最後為 `P/models`。選定值稱為 R | 每次只用一個 R。外部例為 `D:/Models`。明確位置缺失就報錯，不合併根目錄、不退回預設 |
+| Tiny 測試 | 保持 T00 五欄。`model_dir` 給 `Tiny-Qwen4` 時讀 `R/Tiny-Qwen4`。保留既有的明確本機絕對目錄 | 指定絕對 `model_dir` 時不探索 R，不得再給 `--models-root`。測試不讀正式推論組態。模型目錄、外部清單與輸出不得混用 |
+| 平放的既有 GGUF | 正式操作可明確指定 `--source` 指向本機絕對路徑的獨立清單，檔案相對於清單所在目錄，沿用上例的欄位與 S02 的可信摘要規則 | 不掃描 R。與顯式模型根、`--entry`、`--list` 互斥。只能指向清單同層的兩個檔名。原始檔不必改名或搬動 |
+
+P 表示執行檔所屬專案或可攜目錄。從已核對的執行檔位置判斷。開發時識別 `P/target/{cpu,gpu}/x86_64-pc-windows-msvc/{debug,release}/layerferry.exe` 這一段完整後綴。可攜版以 `P/layerferry.exe` 的父目錄為 P。自訂建置目錄或測試驅動器應明確傳入 R，單元測試注入執行檔位置。不得從目前工作目錄、套件編譯機路徑或一路向上搜尋同名資料夾猜測。R 僅唯讀，缺根報 `MODEL/ROOT_NOT_FOUND`，空根列出零筆。沒有自動建立、搬家或下載動作。
+
+#### 固定布局與共用表
+
+本節 P、R 僅表示路徑。`entry` 為相對 R 的選取鍵。Tiny 唯一鍵為 `Tiny-Qwen4`。正式鍵為 `家族/版本目錄`，例如 `Qwen4-35B-A3B/UD-Q4_K_M`。使用正斜線分隔，兩段各 1–96 個 ASCII 英數、底線、連字號或內嵌句點，首尾須為英數或底線。保留 `shared` 與 Windows 裝置名。列舉保留實際拼法，選取須完全相同。忽略 ASCII 大小寫後的碰撞視為衝突，禁止靠列舉先後取捨。中文、空格可用於本機絕對根，根與子路徑的檢查見 [S06 權重路徑與共用分片](06-model-placement.md#s06-權重路徑與共用分片)。
+
+| 模型庫位置 | 內容與判斷 |
+| --- | --- |
+| `R/Tiny-Qwen4/` | 前述 `config.json`、`generation_config.json`、`model.safetensors`。不讀任意程式、權重旁的測試指令或替代摘要 |
+| `R/Qwen4-35B-A3B/<release>/` | `<release>` 取本機 `UD-Q8_K_XL` 或 Q02 完整標籤。按已登錄的原始第一片檔名定位。第二片可放在同一目錄，檔名按該版的有序清單，本機 Q8 沿用上例含 Q6 的檔名 |
+| `R/Qwen4-35B-A3B/shared/` | 可選的共享來源。建議名稱為第二片完整 SHA-256 的 64 個小寫十六進位字元加 `.gguf`。可透過版本清單指定原始檔名。名稱只定位，內容按 F07 重驗 |
+| `R/Qwen4-35B-A3B/<slot>/source.json` | 可選的本機來源清單。適用自訂目錄、非標準檔名、同版多份副本或明確選用 shared。`<slot>` 可以是標準版本目錄。只准使用本節 schema 1，路徑基準為家族目錄 |
+
+- **有清單。** 拒絕未知欄位、重複鍵、重複角色或錯序。取 `schema=1`、`profile`、`format=gguf-v3-le` 和 `shards`，每片依序核對 `role, split, path, bytes, sha256`。第一片路徑必須為 `<slot>/<檔名>`，第二片限 `<slot>/<檔名>` 或 `shared/<檔名>`。兩個位置都在同一模型家族。標準目錄名與 profile 也須一致。內建版本描述才提供可信的預期摘要，來源清單僅能完整重述及定位。明確清單損壞、缺檔或與內建紀錄不符時停止該項，不改用附近的檔案。
+- **無清單。** 只對已登錄的標準家族與版本目錄展開內建清單。依上述固定原名及 shared 的完整摘要名，檢查兩個明確的第二片位置。只有一份時記錄所選路徑。兩處都存在時要求用 `source.json` 明選，兩處都缺時列出缺件，不搜尋其他家族或版本。沒有登錄的名稱只能列為待辨識。不得按修改時間、檔名相似度或剩餘記憶體選擇。
+- **實例。** `UD-Q4_K_M/source.json` 可沿用 Q02 的 `qwen4-35b-a3b-ud-q4-k-m`，第一片填 `UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf`，第二片填 `shared/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf`。兩片的長度、完整摘要按 M 那一列驗。只有同一份 IQ4_NL 表通過驗證才可供 XL 及 S 另行引用。
+
+#### 列舉與選取
+
+1. **探索。** `inspect --list` 查 Tiny 和根下兩層目錄。只列檔名、長度、檔案身分與可選的 `source.json`，不讀權重資料、不開 CUDA。跳過保留的 shared，不遞迴進入連結或版本內子樹。第一版單次最多 4,096 個項目、65,536 個目錄項、單份清單 64 KiB、清單累計 16 MiB。不論是否登錄，所有走訪的檔案和目錄均計入目錄項。讀到上限時只檢查是否仍有下一項，未完成時不得把前段結果當成全庫。逐項釋放控制代碼。若全域超限或遍歷中斷，報 `LIMIT_EXCEEDED` 或讀取錯誤，標為不完整。禁止用不完整集合判定唯一性。
+2. **顯示。** 按 entry 的 UTF-8 bytes 升序列出 `entry, profile, expected_architecture, release, roles, missing, status, reason`。每個角色分開顯示預期與觀測長度及本地或共用來源。`candidate` 只表示符合位置及基本長度，其他狀態為 `incomplete, conflict, invalid, unregistered`。單項同時有多個異常時，依無效路徑或清單、命名或來源衝突、未登錄、缺件的順序決定主要狀態。長度不符列為 invalid。附上其餘已知原因，未讀取的欄位保留未知。單項損壞保留首因，未影響的項目仍可列出。完整列舉成功可含失敗列。`inspect --entry` 對正式項目另讀目標檔頭，列出實際架構、各張量型別和 F07 證據。未知模型不載入其程式碼。
+3. **精確選取。** `--entry` 直接定位一個項目，核對家族、目錄及路徑碰撞，不以清單序號選取。僅指定 `profile` 時，完整列舉所有宣告或對應這個 profile 的項目，包含有缺件的副本。已登錄且確知零筆報 `MODEL_NOT_FOUND`，多筆報 `MODEL_AMBIGUOUS` 並列選取鍵。同家族的壞清單導致候選歸屬無法確定時也報歧義，要求明選。未登錄規格若要求執行則報 `UNSUPPORTED_MODEL`。只有一筆仍要驗該項。`--entry` 與明示 profile 並用須相符。版本內及共用候選都出現又未明選時同樣報 `MODEL_AMBIGUOUS`。正式 `plan/run/bench` 保持組態中的確切 profile。未指定模型不得默認第一筆。
+4. **交接。** 先依 S06 重新開啟並比對目錄與檔案身分。將實際來源、預期角色及相對位置凍結為唯讀選取結果，再依下節執行檢查。`inspection_id` 在讀目錄後形成，`model_id` 只在驗完兩片或 Tiny 三檔後形成。路徑、entry、掃描代次不參與 X04 的內容身分。同內容搬家可得到相同 model_id，檔案租約、路徑能力、預算與載入許可仍須重建。
+
+#### 模型模組檔案分工
+
+| `src/model/` 內的檔案 | 首次需要 | 責任與交付 | 驗收 |
+| --- | --- | --- | --- |
+| `profiles.rs` | T00 | 固定 Tiny 有序來源與摘要。正式 P0 加入 Q8，7a–7e 逐批登錄 Q02 的角色表、修訂與預期摘要 | L1、L5 |
+| `reader.rs`、`verify.rs` | T00 | 將檔案租約和目錄組成 ModelSpec，逐片驗內容並消耗原描述交出 VerifiedModel | L1、L5 |
+| `tiny.rs`、`safetensors.rs` | T00 | 解讀 Tiny 兩個 JSON 和有序角色，讀取 Safetensors 表頭與區間。T02 增加 Y06 映射驗算 | L1、L3 |
+| `inventory.rs`、`identity.rs` | T00 | 產生與核對固定欄位 CSV，組合輸入、架構及有序來源身分 | L4、L5 |
+| `view.rs` | T00 | 具名來源視圖、軸序、步幅、父區間與別名。P0 補合併及專家切片 | L3、L4 |
+| `quant/layout.rs` | T02 | 先描述 Y11 的 Q8_0，之後按 Q02 增加 GGML 型別碼、區塊與列長。只提供布局 | L3、B3 |
+| `catalog/scan.rs`、`catalog/select.rs` | P0 | 有界列舉與排序，解析唯一 entry、清單模式和衝突。底層開檔交由 storage | M1、L2 |
+| `catalog/manifest.rs` | P0 | 解析來源清單、展開標準配對、比對固定 profile，交出指定兩個角色。不得從 CSV 動態授權 | L2、L5 |
+| `gguf/header.rs`、`gguf/directory.rs` | P0 | 解讀有界鍵值及 split，依原序驗證目錄、區間、對齊和資料起點 | L1、L3 |
+| `gguf/roles.rs`、`gguf/views.rs` | P0 | 比對主層、草稿、第二片及各量化帶，拆出邏輯 GDN、HC 和專家視圖 | L4、W1 |
+| `tokenizer.rs`、`template.rs` | P0 | 由已驗詞表分詞及還原，處理固定模板與特殊 ID。取樣和實際交付留在 runtime | L6 |
 
 ### Q02 分片與量化區塊
 
@@ -167,7 +230,7 @@ L2／L5 先保留舊清單並用測試替身改掉第一片的內容摘要，必
 | UD-Q5_K_XL | 17 | Q6_K／Q8_0 | Q5_K、Q6_K | Q5_1 |
 | UD-Q5_K_S | 16 | Q8_0／Q8_0 | IQ4_XS、Q4_K、Q5_K、Q6_K | Q5_1 |
 
-1. **清單。** 沿用上方 schema 1 與角色順序。發行目錄的第一片、第二片分別對應 `backbone_with_nextn`、`ple`，split 依序為 0、1。新增版本的 `profile` 為 `qwen4-35b-a3b-` 加發行標籤的 ASCII 小寫，底線改為連字號，例如 `qwen4-35b-a3b-ud-q4-k-m`。例如第一片為 `UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf`，第二片序號為 `00002`。實際路徑可在來源根目錄內明確指定，分片身分以角色、長度與預期整檔摘要核對，不能由檔名或使用者自報的位數替代。
+1. **清單。** 沿用上方 schema 1 與角色順序。發行目錄的第一片、第二片分別對應 `backbone_with_nextn`、`ple`，split 依序為 0、1。新增版本的 `profile` 為 `qwen4-35b-a3b-` 加發行標籤的 ASCII 小寫，底線改為連字號，例如 `qwen4-35b-a3b-ud-q4-k-m`。該版本第一片為 `UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf`，第二片序號為 `00002`。實際路徑可在來源根目錄內明確指定，分片身分以角色、長度與預期整檔摘要核對，不能由檔名或使用者自報的位數替代。
 2. **組合。** 第一片要求 `qwen4exp`、`general.quantization_version=2` 和第 3 節的主網路結構。核對分片順序、名稱全集、原始各軸、每個型別及區間，另驗詞表、模板、特殊 ID 與 PLE 常數。第二片可僅含 split 三鍵，必須有唯一正確的表。多組共用同一份第二片時，只有核對預期完整摘要和角色相符才可引用。第一片不同仍是獨立模型。見[發行方的表格說明](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/3260a77d6f04ad2a5b227b1915b6a1d148140fad/engram/README.md)。
 3. **辨識。** 每個張量直接讀目錄的型別代碼。例如兩個 file_type 15 的檔案，M 使用 IQ4_XS 而 XL 沒有。檔案分類數字 15 不能當作張量型別 15。未知編碼可保留代碼與名稱，停止推導該張量大小，不准猜成最接近的位寬。可辨識部分不得拼成可執行計畫。
 4. **可重查的證據。** 2026-12-21 依[來源檔案清單](https://huggingface.co/api/models/unsloth/Qwen4-35B-A3B-GGUF/revision/3260a77d6f04ad2a5b227b1915b6a1d148140fad?blobs=true)的檔長、LFS SHA-256 與 HTTP 區間回應，核對八個第一片的完整鍵值、各 911 筆目錄，以及按 LFS 摘要去重的三份第二片目錄。CSV 的 `tensor_info_sha256` 僅取第一片從第一個張量名稱長度到末筆 offset 結束的原始 bytes，本版本八組均為 `[10948108,11006548)`。不含前置鍵值與末端對齊。整檔摘要欄來自發行者，沒有讀完八組權重。正式驗證仍須在本機依 F07 重算全部內容，並核對實際目錄起點。

@@ -14,6 +14,19 @@ LayerFerry 是為 Windows x64 本機 **Qwen4 MoE** 設計的文字推論引擎�
 - T03 起，同一專案啟用 `cuda` 功能，由 Rust 經 cudarc 呼叫 CUDA Driver API、cuBLAS 及預編譯的 `sm_75` 專用核心。詳見[建置與執行條件](docs/design/07-runtime.md#rust-與-cuda-建置)。
 - 輸入規劃限於 Tiny Qwen4 原始 Safetensors 測試組及明確登錄的 Qwen4-35B-A3B 雙片 GGUF。Strata、llama.cpp 和 GGML 保留為研究資料，產品無需安裝這些引擎。
 
+## 專案目錄與模型庫
+
+規劃將 **`models/` 放在專案最外層**，與 `src/`、`cuda/`、`tests/` 和 `docs/` 並列。模型由使用者在本機準備，也可將整個模型根指定到另一顆硬碟。權重不隨 Git 或程式分送。下表是開工後的預定位置。
+
+| 位置 | 用途 |
+| --- | --- |
+| `models/Tiny-Qwen4/` | 先放 `config.json`、`generation_config.json`、`model.safetensors`，只供測試 |
+| `models/Qwen4-35B-A3B/UD-Q8_K_XL/` | 第一個正式基準。Q6、Q4、Q5 各發行版本另設同層目錄 |
+| `models/Qwen4-35B-A3B/shared/` | 選配。各版本只可共用已核對摘要和格式的 n-gram 第二片 |
+| `src/model/`、`src/qwen4/` | Rust 的模型檢查和 Qwen4 計算圖，與權重分開 |
+
+模型庫能列出多個版本，每次只載入指定的一組。換版時重新驗來源和容量，並建立新的序列與快取。詳見[專案目錄與八章分工](docs/architecture.md#專案目錄與模型管理)、[版本選取規則](docs/design/02-gguf.md#s02-模型目錄與版本選取)及[分批開工計畫](docs/start-plan.md#建立目錄與模型庫的順序)。
+
 ## 哪些量化版本列入計畫
 
 本機 Q8 之外，規劃八組原始雙片。依[量化支援設計](docs/architecture.md#qwen4-moe-量化支援)驗證每個張量，同一個檔案內的 gate、up、down 可能各用不同編碼。檔名的位數不能直接決定解碼器或顯存需求。
@@ -26,7 +39,7 @@ LayerFerry 是為 Windows x64 本機 **Qwen4 MoE** 設計的文字推論引擎�
 
 [開工順序](docs/start-plan.md#各量化版本的開工順序)列出每批要補的解碼、磁碟與雙卡測例。[分片與容量表](docs/qwen4-quantizations.csv)記錄發行清單和目錄試算。[詞表、模板及架構參數](docs/design/02-gguf.md#固定輸入識別的重算方式)已與本機 Q8 核對相符。八組尚未完成本機整檔驗證或推論測試。
 
-## 模型放在哪裡
+## 運行時權重怎麼分配
 
 先看[模型分配設計與資料流](docs/design/06-model-placement.md)或直接查[912 個張量的分配表](docs/q8-placement.csv)。以下是 Qwen4 Q8 的首個雙卡候選。
 
@@ -55,13 +68,13 @@ LayerFerry 是為 Windows x64 本機 **Qwen4 MoE** 設計的文字推論引擎�
 
 | 設計 | 要解決的問題 |
 | --- | --- |
-| [01 專案結構與模組介面](docs/design/01-modules.md) | Rust 和 CUDA 如何交接資料，誰負責執行、取消和回收？ |
-| [02 Qwen4 MoE 權重載入與文字輸入](docs/design/02-gguf.md) | 如何驗證 Tiny 三檔、各版 GGUF 兩片、張量形狀、詞表和分詞？ |
+| [01 專案結構與模組介面](docs/design/01-modules.md) | 專案如何分目錄，Rust 和 CUDA 如何交接資料，誰負責執行、取消和回收？ |
+| [02 Qwen4 MoE 權重載入與文字輸入](docs/design/02-gguf.md) | 如何定位一個版本，驗證 Tiny 三檔、各版 GGUF 兩片、張量形狀、詞表和分詞？ |
 | [03 記憶體預算與自動配置](docs/design/03-placement.md) | 如何決定雙卡切點、各卡專家數和主機需求，空間不足時如何回報？ |
 | [04 CPU／GPU 專家調度](docs/design/04-experts.md) | 如何解碼混合投影、分派每層選出的專家、合併加權結果並量測等待？ |
 | [05 KV Cache 與長上下文](docs/design/05-context.md) | 如何分頁、取回遠端歷史，並在取消或編輯時還原完整狀態？ |
 | [06 MoE 模型分配與硬碟查表](docs/design/06-model-placement.md) | 每個權重放在哪裡，何時從磁碟讀取，顯存或 RAM 不足時調整哪些項目？ |
-| [07 啟動、資源調度與故障恢復](docs/design/07-runtime.md) | 怎麼確認實際執行版本、協調預取與必要傳輸，取消或故障時如何回收？ |
+| [07 啟動、資源調度與故障恢復](docs/design/07-runtime.md) | 怎麼確認實際執行版本與安全換版、協調預取與必要傳輸，取消或故障時如何回收？ |
 | [08 數值參考、效能證據與退出條件](docs/design/08-verification.md) | 如何找出第一個計算錯誤，公平比較速度與判定長文是否可用？ |
 
 ## 研究與資料

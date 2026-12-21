@@ -1,13 +1,14 @@
 # LayerFerry 設計紀錄
 
 - 2026-12-21 專案選定 Windows x64、Rust + CUDA、Qwen4 MoE 單一引擎，仍在設計階段。Rust 持有計畫與唯一提交權，CUDA 工作由所屬裝置執行緒排空。Strata、llama.cpp 只作外部研究。見[開工計畫](docs/start-plan.md)。
+- 2026-12-21 [模型庫設計](docs/architecture.md#專案目錄與模型管理)選定根 `models/`，可明選外部磁碟。entry 定位副本，profile 限定規格，完整內容決定模型身分。每個實例只載入一組來源。搬家或換版須重查租約、路徑能力與預算。目錄和命令尚未建立。
 
 - T00 只驗 Tiny 三檔，T01 是隔離的 Python 參考，T02 驗 Rust CPU。T03 才編入 CUDA。兩種建置的模型身分可相同，建置和套件身分不同，依 [Z11](docs/design/07-runtime.md#z11-整批證據與續跑)禁止跨建置引用成功批次。
 - 比較 Strata 時需區分模型格式、啟動器與實際引擎。主程式碼目錄的 BUILD.json 無法單獨識別另行安裝的引擎。
 - [Strata 模組對照](docs/strata-audit.md)以固定提交為準。獨立 q4lite 仍有原始碼，v0.2.35 的打包規則已改。分層時 Main 是末段，應以實際卡序與 UUID 核對，不能從編號推斷。
 - 雙卡啟動參數只表示使用意圖。用服務狀態核對引擎版本、遙測的啟動紀錄核對切層，再用裝置事件量重疊時間。啟動時的均勻專家排序表也不能當成工作負載的路由熱度。
 - Qwen4 的 UD-Q8_K_XL 可共用檔名含 Q6 的 Q8_0 PLE 分片。依明確清單、分片序號、張量角色及完整雜湊核對。區分原始 41 層、40 層主網路與獨立草稿權重，避免重複計算。見[本機調查](docs/qwen4-workstation.md)。
-- 2026-12-21 [八組量化目錄](docs/qwen4-quantizations.csv)顯示同為檔案分類 15 的 UD-Q4_K_M 與 XL 使用不同的專家編碼。三類第二片分別是 IQ4_NL、Q5_1、Q8_0，每列 72、96、136 bytes。首軸整除、步幅及 256 KiB 檔尾逐表核對。共用第二片仍須隔離主模型狀態。來源範圍見 [Q02](docs/design/02-gguf.md#q02-分片與量化區塊)。
+- 2026-12-21 [八組量化目錄](docs/qwen4-quantizations.csv)顯示同為檔案分類 15 的 UD-Q4_K_M 與 XL 使用不同的專家編碼。三類第二片分別是 IQ4_NL、Q5_1、Q8_0，每列 72、96、136 bytes。首軸整除、步幅及 256 KiB 檔尾逐表核對。共用第二片仍須隔離主模型狀態。[九版容量試算](docs/design/03-placement.md#s03-單一模型的規劃與預算)按第二片完整摘要分三組，理論可減少 97,282,180,224 bytes 的重複檔長。來源範圍見 [Q02](docs/design/02-gguf.md#q02-分片與量化區塊)。
 - 分層時同時計入 QSA 索引、KV、GDN 循環與卷積、PLE 歷史。按卡檢查容量。Windows 處理器群組與實體封裝可不一致，GPU peer access 必須雙向探測。
 - 原始兩片有 912 個張量。第一片主網路 881 個張量拆成 1,021 個邏輯視圖，與本機 trunk 目錄吻合。切片不增加權重 bytes。tokenizer 的 EOS 248046 與 PLE 的歷史分隔 ID 248044 用途不同。見[載入規格](docs/design/02-gguf.md)。
 

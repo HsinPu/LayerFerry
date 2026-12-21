@@ -8,7 +8,7 @@
 
 - **一個 Rust 專案。** 單一 `layerferry` Cargo 套件，Edition 2024，`x86_64-pc-windows-msvc`。同名函式庫和 CLI 共用模型描述、預算、Qwen4 計算圖、CPU 算子、調度與狀態。`cuda` 是唯一增加 GPU 運算的功能。詳見[目錄和所有權](design/01-modules.md#1-目錄與依賴方向)。
 - **一條 CUDA 路徑。** T03 才加入 CUDA Driver API、cuBLAS 和以 nvcc 預編譯的專用核心。Rust 經 cudarc 管理呼叫，CUDA 只接收已驗證的工作與緩衝。首輪只針對 RTX 2080 Ti 的 `sm_75`。禁止在 GPU 測試失敗時改跑 CPU 並沿用原結果。
-- **兩種來源。** `tiny-qwen4-v1` 直接讀固定兩個 JSON 和一個 Safetensors。正式 Qwen4-35B-A3B 沿用雙片 GGUF，本機 `qwen4-35b-a3b-ud-q8` 為第一組，再按[量化開工順序](#各量化版本的開工順序)擴充指定的八組。n-gram 表留在第二片。沒有格式轉檔、外部引擎接入或其他模型的開發工作。獨立 Python 參考只用於測試。
+- **兩種來源。** `tiny-qwen4-v1` 直接讀固定兩個 JSON 和一個 Safetensors。正式 Qwen4-35B-A3B 沿用雙片 GGUF，本機 `qwen4-35b-a3b-ud-q8` 為第一組，再按[量化開工順序](#各量化版本的開工順序)擴充指定的八組。n-gram 表留在第二片。沒有格式轉檔、外部引擎接入或其他模型架構的開發工作。獨立 Python 參考只用於測試。
 
 ## 開發順序
 
@@ -24,6 +24,30 @@
 
 前五批依[測試節點](design/01-modules.md#z10-可獨立執行的測試節點)排程。正式 P0 的來源、詞表探測與 Q8-A 可獨立提早做。第 6 批的 Q8-B、C、D 需 Q8-A 及 Y11 Tiny，Q8-E 再等三個單層與 T04。第 7 批的離線格式測例可先準備，整模沿用已驗的第 6 批流程。首輪以文字和命令列為限。圖形介面、服務、視覺輸入、速度比較和 1M 長文均在本輪範圍外。
 
+## 建立目錄與模型庫的順序
+
+**此表是開工後的交付順序。** 先看[總覽與目錄](architecture.md#專案目錄與模型管理)。每批只建立有呼叫端、測例及完成條件的檔案。新 Rust 模組依 S01 在所屬目錄的 `mod.rs` 登記。首輪維持一個套件，使用者權重與測試紀錄不隨 Git 或發布包分送。
+
+| 時點 | 新增或擴充的路徑 | 交付與停點 |
+| --- | --- | --- |
+| T00 放檔前 | [S01 專案目錄與模組邊界](design/01-modules.md#s01-專案目錄與模組邊界) 的根設定、`.gitignore` 及 `models/` 約定 | 檢查索引及排除規則，再由使用者提供 `models/Tiny-Qwen4/` 三檔或外部位置。空庫可跑離線反例。S08-01、02、10 適用部分須通過 |
+| T00 驗檔 | `src/cli/`、`src/contract/`、[S02 模型目錄與版本選取](design/02-gguf.md#s02-模型目錄與版本選取) 的 Tiny 部分、[S06 權重路徑與共用分片](design/06-model-placement.md#s06-權重路徑與共用分片) 的唯讀與輸出部分 | 只解析一個 Tiny 來源，按下表驗 T00，無正式目錄遍歷、GGUF、Python 或 GPU 依賴 |
+| T01 參考 | [S08 測試目錄與多模型驗收](design/08-verification.md#s08-測試目錄與多模型驗收) 的 `tests/reference/` 及 `src/cli/test.rs` | 將同組已選定來源交給隔離參考，核對摘要和數值。來源與答案分開保存，不能把執行環境裝進模型目錄 |
+| T02 CPU | [S03 單一模型的規劃與預算](design/03-placement.md#s03-單一模型的規劃與預算)、[S04 計算圖與專家程式分工](design/04-experts.md#s04-計算圖與專家程式分工)、[S05 模型切換與序列所有權](design/05-context.md#s05-模型切換與序列所有權) 的純 CPU 部分及 `src/runtime/` | 依序驗算子、狀態、計畫、排程、可回收實例與 Y11。先用合成工作驗 S08-08，不能標為已驗真實換版 |
+| T03–T04 | [S07 建置與模型生命週期](design/07-runtime.md#s07-建置與模型生命週期) 的 `build.rs`、`cuda/`、`src/cuda/` 及 `tests/workstation.rs` | 先重查 CPU 依賴，後驗 CUDA 新建置的前置、單卡、雙卡、規劃與執行事件 |
+| T05 專家 | `src/cpu/pool.rs`、`src/planner/owners.rs`、`src/experts/queues.rs`、`tests/device/experts.rs` | 從 T04 分別驗 75% 和 50% 專家留在 GPU，兩種比例獨立報告 |
+| T06 磁碟 | `src/planner/lookup.rs`、`src/storage/` 的對齊、非同步讀取、快取與排空、`tests/device/ple.rs` | 從 T04 驗原表、一般讀、直接讀、取消與快取衝突。無須等待 T05 |
+| T07 狀態與聯測 | `src/context/residency.rs`、`src/context/checkpoint.rs`、`tests/device/kv.rs` 和 `tests/device/integration.rs` | T07-KV 從 T04 獨立開始。與 T06 通過的單項驗 T07-Disk-KV，再彙整為 T07-Complete。Y10 十二格按各自前置另驗 |
+| T08 選配 | `src/qwen4/draft.rs`、`src/context/speculative.rs`、`tests/device/draft.rs` | 只在 T07-Complete 與草稿圖確認後啟用。故障保留，不能改寫無草稿基準 |
+| T09 彙整 | `src/cli/test.rs`、`src/telemetry/summary.rs` 及 `tests/cases/proof.rs` | CPU 範圍自 T02 起就需要報告。工作站另核對 T07-Complete、十二格和收尾。依 Z11 附完整批次與受阻項 |
+| 正式 P0 | `src/model/catalog/`、`src/model/gguf/`、詞表、`src/cli/config.rs` 和 `src/cli/commands.rs`、`src/storage/directory.rs` | 先用合成樹驗 S08-03 至 07，再驗本機 Q8。可提前做來源和 Q8-A，沒有實作的執行命令不對外宣告 |
+| 正式 P2 與 7a–7e | 各版在 `models/Qwen4-35B-A3B/` 有自己的目錄。擴充 `src/model/profiles.rs`、`src/model/quant/`、`src/cpu/quant/`、`cuda/quant/` 及核對表 | 首版驗同內容重載，第二版起實測 S08-07、08 的跨版情形。每版的放行條件見[量化批次](#各量化版本的開工順序) |
+| P3 混合 | `src/experts/replay.rs`、`tests/device/experts.rs` | 先比固定派送，再比實際命中，核對每版主機與雙卡的分工 |
+| P4 長文 | 擴充 `src/context/checkpoint.rs`，新增 `src/context/prefix.rs`、`tests/device/long.rs` | 分級驗 KV 外移、編碼品質、完整恢復及重載後的隔離 |
+| P5 選配服務 | `src/runtime/service.rs`、`src/runtime/switch.rs`、`src/context/resume.rs`、`tests/device/switch.rs` | 單槽先驗 S08-09 的重複操作、失敗隔離、排空與回執，才開多槽。首輪 CLI 不依賴服務 |
+
+**資料分區。** 開發端只追蹤根設定、程式、公開測例和文件。權重使用預設的 `models/` 或外部模型根。`target/cpu/` 和 `target/gpu/` 可各自重建。範例在專案外的 `D:/lf-tests/` 放測試清單和分次隔離的輸出目錄，`D:/lf-ref/` 放參考環境。兩者均不得放在模型樹內。重建程式不改動模型和舊證據。
+
 ## 第一批怎麼做
 
 ### 建置與依賴
@@ -31,38 +55,48 @@
 1. 確認 [Windows MSVC 目標](https://doc.rust-lang.org/rustc/platform-support/windows-msvc.html)、VS 2022 x64 工具、連結器、Windows SDK 與能編譯 Edition 2024 的 Rust stable。記錄 `rustup show active-toolchain`、`rustc -Vv`、`cargo -V`、MSVC 與 SDK 的實際版本。第一次建置前固定確切 Rust 修訂版及目標到 `rust-toolchain.toml`，不使用浮動版本當驗收依據。
 2. T00 的 `Cargo.toml` 宣告套件、函式庫和 CLI，`default = []`。以 `serde`、`serde_json` 的 [MapAccess](https://serde.rs/deserialize-map.html) 逐物件檢查解碼後的重複鍵，在轉入結構之前檢查深度、型別及欄位數。`sha2` 串流驗 SHA-256，`windows-sys` 只為所需檔案身分與保護操作開功能。CSV 按第 02 章固定欄位與正規化讀取。這一批不引入 CUDA 套件、Python 執行期或推論框架。
 3. 首次準備依賴時由維護者產生一次 `Cargo.lock`，審查套件來源、授權、功能、校驗值及建置腳本，再提交鎖檔。於可取得相依的準備環境使用 [cargo fetch](https://doc.rust-lang.org/cargo/commands/cargo-fetch.html) 的 `--locked --target x86_64-pc-windows-msvc` 備齊鎖定內容。交付離線環境時一併備妥相同工具鏈及對應快取或受控的本機來源。驗收使用 `--frozen`，缺件回報，不臨時更新鎖檔或連網。
-4. T00 先只建立下表的檔案。後續依序加入 `tests/reference/`、`src/qwen4/`、`src/cpu/` 和實際需要的狀態、規劃與派送模組。`build.rs`、`src/cuda/`、`cuda/` 和 `tests/workstation.rs` 留到 T03。每次新增相依都要重查鎖檔及 CPU 離線建置。
+4. T00 先只建立下表的檔案及其模組宣告。後續依序加入 `tests/reference/`、`src/qwen4/`、`src/cpu/` 和實際需要的狀態、規劃與派送模組。`build.rs`、`src/cuda/`、`cuda/` 和 `tests/workstation.rs` 留到 T03。每次新增相依都要重查鎖檔及 CPU 離線建置。
 
 ### T00 工作拆分
 
 | 工作順序 | 檔案及責任 | 完成條件 |
 | --- | --- | --- |
-| 1 | `Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`src/lib.rs`、`src/main.rs`、`src/contract/` | 可離線建置 CLI 和測試。先驗受檢查的 u64、半開區間、錯誤物件與 N09 編碼 |
-| 2 | `src/storage/`、`tests/offline.rs`、`tests/fixtures/` | 同一唯讀租約從檢查保持到驗證結束。測路徑越界、短讀、換檔、取消與釋放，正反例只用自建小檔 |
-| 3 | `src/model/` 的 `ModelReader.inspect` | 解析兩個 JSON 和 Safetensors 目錄，獨立建帳，核對型別、形狀、軸順序、區間覆蓋、PLE 分塊與角色。得到 `ModelSpec` |
-| 4 | `ModelReader.verify`、`tests/offline.rs` | 同一租約分段重算全部內容及每個張量的摘要，與固定版本比較。僅成功者取得 `VerifiedModel` |
-| 5 | `src/cli/`、`src/telemetry/` | 只接 `test tiny verify`。保存執行清單、帳目、首差、退出碼、清理結果及完成清單，離線重跑得到相同 model_id |
+| 1 | `.gitignore`、`Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`src/lib.rs`、`src/main.rs`。`src/contract/` 下的 `error.rs`、`range.rs`、`identity.rs`、`source.rs`、`event.rs` | 先驗不追蹤權重、離線建置、受檢查的 u64、半開區間、錯誤物件與 N09 編碼。登記 `tests/offline.rs` |
+| 2 | `src/storage/` 的 `path.rs`、`win32.rs`、`lease.rs`、`reader.rs`、`output.rs`。`src/cli/roots.rs` 及 `tests/` 下的 `support/fixtures.rs`、`fixtures/tiny.json`、`cases/roots.rs`、`cases/leases.rs` | 固定唯一來源與輸出。檢查路徑越界、短讀、換檔、取消與釋放。正反例只用自建小檔 |
+| 3 | `src/model/` 的 `profiles.rs`、`reader.rs`、`tiny.rs`、`safetensors.rs`、`view.rs`、`inventory.rs`。加 `tests/cases/tiny.rs` | `ModelReader.inspect` 解析兩個 JSON 和 Safetensors 目錄，獨立建帳，核對型別、形狀、軸順序、區間覆蓋、PLE 分塊與角色。得到 `ModelSpec` |
+| 4 | `src/model/verify.rs`、`src/model/identity.rs`，擴充上述離線案例 | `ModelReader.verify` 在同一租約分段重算全部內容及每個張量的摘要，與固定版本比較。僅成功者取得 `VerifiedModel` |
+| 5 | `src/cli/` 的 `args.rs`、`suite.rs`、`verify.rs`。`src/telemetry/` 的 `manifest.rs`、`events.rs`、`writer.rs`、`summary.rs` 及 `tests/cases/proof.rs` | 只接 `test tiny verify`。保存執行清單、帳目、首差、退出碼、清理結果及完成清單，離線重跑得到相同 model_id |
 
 驗收依 [F07](design/02-gguf.md#f07-模型身分與試算升級)。只升級 `inspected → verified`，不核發載入許可，所有租約釋放後才能完成。T00 不將 BF16 展開成整模常駐副本。只能報告預定轉換與來源成本。
 
 ## 第一份測試清單
 
-以下是**待實作**的最小 CLI 契約。清單與證據放在專案外。`model_dir` 指向已備妥的固定三檔，`inventory` 指向本機簽出的對照表。示例路徑和目錄名稱可換，禁止輸入清單自行提供期望摘要。
+以下是**待實作**的最小 CLI 契約。測試清單與證據放在專案外。`model_dir` 指定模型根下固定的 `Tiny-Qwen4`，`inventory` 指向本機簽出的對照表。範例假定專案位於 `D:/src/LayerFerry/`，權重在其頂層 `models/Tiny-Qwen4/`。實際使用須替換本機絕對路徑。禁止輸入清單自行提供期望摘要。
 
 ```json
 {
   "schema": 1,
   "scope": "verify",
   "profile": "tiny-qwen4-v1",
-  "model_dir": "D:/models/tiny-qwen4-v1",
+  "model_dir": "Tiny-Qwen4",
   "inventory": "D:/src/LayerFerry/docs/tiny-qwen4-tensors.csv"
 }
 ```
 
-- 五欄必填，拒絕未知、重複欄位及不符的目標。路徑須為本機絕對路徑，輸出用新目錄。唯讀 profile 隨檢查器建置，固定檔名、版本、三檔長度及摘要、CSV 摘要、映射規則、正反例和驗收限制。解析後展開成 [Y13](design/01-modules.md#y13-測試執行器) 的凍結清單，參考建置與 GPU 為不適用。
+- 五欄必填，拒絕未知、重複欄位及不符的目標。`inventory`、`--suite`、`--out` 須為本機絕對路徑，輸出用新目錄。`model_dir` 只接受固定字面值 `Tiny-Qwen4` 或一個明確的本機絕對目錄。唯讀 profile 隨檢查器建置，固定檔名、版本、三檔長度及摘要、CSV 摘要、映射規則、正反例和驗收限制。解析後展開成 [Y13](design/01-modules.md#y13-測試執行器) 的凍結清單，參考建置與 GPU 為不適用。
 - 建議首輪限制為清單與兩個設定檔每份 64 KiB，Safetensors 表頭及 CSV 各 1 MiB，巢狀深度 16、最多 1,024 個張量、每張量最多 8 軸。先驗剩餘長度與受檢查加乘，再配置緩衝。固定三檔另比精確長度。串流讀取每次最多 1 MiB。單次驗檔限 120 秒，輸出上限 16 MiB。所有上限在開始前凍結，逾限不得截斷後通過。
 - [T00 識別碼](design/02-gguf.md#t00-識別碼對照)鎖定預期值。測試清單及工具版本另綁證據。改一個資料 byte、拿同長錯檔或轉置非對稱矩陣都須被拒。結構反例須直接測解析層，避免全檔雜湊提早發現而漏測結構。
 - 另測重複 JSON 鍵、表頭長度溢位、重疊、缺口、越界、少一個 PLE 分塊、數字序錯置、錯誤摘要和驗證途中失去租約。負例必須命中預定階段及錯誤，沒有成功模型殘留。換目錄或 CSV 使用 CRLF 時 model_id 不變。
+
+### 同一組 Tiny 的三種位置
+
+| 測試清單的 `model_dir` | 額外參數 | 實際讀取的目錄 |
+| --- | --- | --- |
+| `Tiny-Qwen4` | 無 | `D:/src/LayerFerry/models/Tiny-Qwen4/`。由下例的執行檔位置決定專案根 |
+| `Tiny-Qwen4` | `--models-root D:/Models` | `D:/Models/Tiny-Qwen4/`，不理會專案內是否還有副本 |
+| `D:/models/tiny-qwen4-v1` | 無 | 直接讀既有三檔。另給 `--models-root` 須拒絕 |
+
+三者只需準備其中一種。若使用相同內容與規格，預期模型身分一致。每次獨立取得租約並檢查來源。T00 不要求建立 `shared/`、`source.json`、其他家族目錄或全庫索引。
 
 ### T00 預計怎麼驗收
 
@@ -117,7 +151,24 @@ cargo test --frozen --release --no-default-features --features cuda --target x86
 4. **GPU 與整模。** `tests/workstation.rs` 在兩張卡各驗區塊與投影，依 [Q07 建置探測與失敗處置](design/07-runtime.md#q07-建置探測與失敗處置) 核對 cubin、符號、工作區和事件。再依 [Q08 分級驗收與數值對照](design/08-verification.md#q08-分級驗收與數值對照) 從獨立站到四層，加驗各編碼轉換邊界。首次整模使用與 Q8 相同的 20+20、全 GPU 專家、原片磁碟表及完整 KV。其他切點只作後續獨立比較。
 5. **收尾。** 逐版保存來源、建置、卡序、計畫、探測、數值首差、檔案與配置帳、清理結果及 P2 六項判定。每批重跑新增與共用解碼器的離線案例，受影響的既有版本按新建置重驗。修改一個布局不准使原本拒絕的組合無條件通過。缺大檔、GPU 或完整數值參考時列出實際受阻步驟。只有全部必要項完成才列為已驗版本。
 
-正式操作沿用 `inspect`、`plan`、`run`、`bench`。同一份組態換用已登錄的 `profile` 和配套來源清單。Q4、Q5、Q6 不另開 Cargo 功能或推論後端。等價格式的其他來源須另建清單驗過，暫不自動接受。
+正式操作沿用 `inspect`、`plan`、`run`、`bench`。同一份組態換用已登錄的 `profile` 和配套來源清單。Q4、Q5、Q6 不另開 Cargo 功能或推論後端。其他來源須另行登錄並完成驗收。僅新增一份本機清單無法授權新版本。
+
+### 多模型操作與交付示例
+
+以下只表示**預定的參數和驗收結果**。完整介面見[模型選取介面](design/01-modules.md#模型選取介面)。例中的 `D:/lf-config/q4-m.json` 採第 01 章正式組態，profile 改為 `qwen4-35b-a3b-ud-q4-k-m`。試算另需明確的離線硬體快照。正式執行仍須提交輸入與驗收所需的完整條件。
+
+| 任務 | 預定命令片段 | 驗收重點 |
+| --- | --- | --- |
+| 查看預設模型庫 | `inspect --list` | 從執行檔推得專案根。只列候選、缺件及衝突。不得出現權重資料讀取 |
+| 查看另一顆磁碟 | `inspect --list --models-root D:/Models` | 只列此根。不存在時回報錯誤，不改查上一個模型庫 |
+| 確定一個版本 | `inspect --entry Qwen4-35B-A3B/UD-Q4_K_M` | 讀此版本的兩片目錄，按 S02 核對指向的 shared 表。若表與版本內第二片同時存在，要求明列來源 |
+| 既有平放的 Q8 | `inspect --source D:/existing/q8/source.json` | 用第 02 章的獨立清單及同層兩片。無須搬檔。與明示模型根或 entry 混用須拒絕 |
+| 只對所選版本試算 | `plan --config D:/lf-config/q4-m.json --entry Qwen4-35B-A3B/UD-Q4_K_M` | 檢查 profile、一致的來源與成本。不得因庫中另有 Q6 就更改切點或記憶體帳 |
+| 重載及比較 | `run` 與 `bench` 使用相同組態和同一選取鍵 | 實際執行重驗完整摘要、裝置、預算和租約，依版本分開保存。舊的試算不附載入許可 |
+
+**加入一份副本時**，可使用 `Qwen4-35B-A3B/lab-copy/` 及該目錄的 `source.json`，其中第一片路徑從 `lab-copy/` 開始。若其 profile 與 `UD-Q4_K_M` 相同，只按 profile 查詢須報歧義。兩份可各自明選。移除副本後重新列舉，原版本的內容識別和相同條件下的預算應維持不變。
+
+**加入一個新發行版本時**，先確認同一 Qwen4 架構、來源修訂、有序角色及完整摘要。補 `profiles.rs` 與第 02 章清單，再補第 03、04、06、07 章所缺的布局、成本、解碼、查表與能力。按第 05 章驗狀態隔離，第 08 章逐級驗收。僅多一份相同內容的副本無須修改程式。跨架構模型只呈現未登錄狀態。
 
 ## 已核對和尚待驗證
 
