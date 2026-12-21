@@ -35,7 +35,9 @@
 | `integration`、`mtp` | 前者按 Z10 執行所有可達格。後者只依賴 T07 彙整及草稿圖核對，可單獨排入必要前置 |
 | `all`、`report` | all 排程所選範圍並執行 T09。report 唯讀驗證既有結果，不能產生缺失的試跑證據 |
 
-**M1、M4、M6。** 每一格帶 `suite_id, case_id, variant_id, batch_id, attempt, run_id`，完整格由第 07 章 Z11 定義。`--resume <舊目錄>` 只重用同清單、同建置、同上游摘要且驗封通過的完整格，實機仍重驗租約和預算。失敗、取消、未封存及相依者建立新嘗試。舊失敗保留，禁止從三次不同套件挑成功值。紀錄與退出碼見第 07 章。第一個開發範圍僅 `verify`，見[最小清單](../start-plan.md#第一份測試清單)。
+**M1、M4、M6。** 每一格帶 `suite_id, case_id, variant_id, batch_id, attempt, run_id`，完整格由第 07 章 Z11 定義。`--resume <舊目錄>` 只重用同清單、同建置、同上游摘要且驗封通過的完整格，實機仍重驗租約和預算，磁碟差異依 [K17 換位置後的續跑判定](07-runtime.md#k17-換位置後的續跑判定)。失敗、取消、未封存及相依者建立新嘗試。舊失敗保留，禁止從三次不同套件挑成功值。紀錄與退出碼見第 07 章。第一個開發範圍僅 `verify`，見[最小清單](../start-plan.md#第一份測試清單)。
+
+T01 起的測試輸入及可觸發的動作依 [K06 測試驅動與注入權限](08-verification.md#k06-測試驅動與注入權限)。實機測例驗證的是原建置的運算與事件，不能由驅動器填入成功。獨立的 `test tiny verify` 只接受最小清單，拒絕注入欄位、`--resume` 及未交付的目標。
 
 **Y03、Y04 切票。** 單純觀察用零輸出額度，強制續段另走 X03。tiny-replay 的 11 票僅適用 C=8。切成 C=1、4、8、32 時分別有 39、15、11、8 票，全部處理 39 列。換 C 時按絕對位置比對交集，全列組補齊其餘位置。診斷列只觀察，僅原訂動作列可取樣或強制。KV 邊界組按第 05 章逐票提交，不能用微批次取代。
 
@@ -53,7 +55,7 @@
 | integration | 依第 07 章展開 12 格，另檢查兩個三項全開組的故障測例 | 缺少一格也要報其餘格及受阻原因 |
 | T09 | 所選範圍的結果清單 | 工作站要求 T07-Complete 與 integration，不能以單次子命令成功替代 |
 
-T00 使用本機三檔、對照 CSV、最小清單和離線驗證器。`scope=verify` 首批只接受 `verify`。擴充後，`scope=cpu` 的 `all` 要求 T00、T01、T02 和 T09，`scope=workstation` 另需 T03–T07、聯測及收尾。T01 另需 Y12。T03 以 T02 全部通過為前置，T04 需要 T03。`quant` 單跑只展開到 T02 的 FP32 子節點再量化，不能回呼 `cpu` 造成循環。候選全圖、正式模型與測速不得成為建立參考的前置。沒有 GPU 時能完整執行 CPU 範圍，Y02 的 GPU 子例與 T05 真實派送延到對應節點。
+T00 使用本機三檔、對照 CSV、最小清單和離線驗證器。`scope=verify` 首批只接受 `verify`。擴充後，`scope=cpu` 的 `all` 要求 T00（同一節點的兩次驗檔）、T01、T02 和 T09，`scope=workstation` 另需 T03–T07、聯測及收尾。T01 另需 Y12。T03 以 T02 全部通過為前置，T04 需要 T03。`quant` 單跑只展開到 T02 的 FP32 子節點再量化，不能回呼 `cpu` 造成循環。候選全圖、正式模型與測速不得成為建立參考的前置。沒有 GPU 時能完整執行 CPU 範圍，Y02 的 GPU 子例與 T05 真實派送延到對應節點。
 
 ## 1. 目錄與依賴方向
 
@@ -94,7 +96,8 @@ LayerFerry/
 │  ├─ runtime/                   啟動、請求、取樣與排空
 │  └─ telemetry/                 清單、事件與證據
 ├─ tests/
-│  ├─ offline.rs、cases/         離線測試入口與分組
+│  ├─ offline.rs、cases/         Cargo 離線測試入口與分組
+│  ├─ verify.ps1                 T00 實機驗檔的外部監看
 │  ├─ fixtures/                  可公開的合成描述和反例
 │  ├─ support/                   測試專用假鐘、事件和裝置快照
 │  ├─ reference/                 隔離 Python 參考與驗證資料
@@ -132,10 +135,10 @@ LayerFerry/
 | --- | --- | --- | --- |
 | `main.rs`、`lib.rs` | T00 | 程序入口與函式庫邊界。公開操作回傳結構化結果，不能讓函式庫直接結束程序 | M1、M6 |
 | `cli/args.rs`、`cli/suite.rs` | T00 | 解析命令與顯式參數，驗 Y13 測試清單、重複鍵及作用域 | M1、M4 |
-| `cli/roots.rs` | T00 | 依 S02 固定模型根、Tiny 來源、清單與輸出位置，避免相對於程序工作目錄 | M1、L2 |
-| `cli/verify.rs` | T00 | 只組合 Tiny 的 inspect、verify 與證據寫入，完成後釋放來源租約 | M1、L5 |
-| `cli/test.rs` | T01 | 展開 Z10 的測試依賴與程序交接，T02 起依 T09 加入所選範圍的整批彙整及續跑 | M4、V2 |
-| `cli/config.rs`、`cli/commands.rs` | P0 | 合併正式組態並保留來源，分派列舉、檢查、規劃及後續執行命令 | M1、M6 |
+| `cli/roots.rs` | T00 | 核對執行檔及禁止寫入的範圍，按 K01 固定唯一的 Tiny 來源與外部輸出 | M1、L2 |
+| `cli/verify.rs` | T00 | 持有驗檔期限及取消決策，組合 inspect、verify 與暫存。待來源排空後交給遙測封存 | M1、L5 |
+| `cli/test.rs` | T01 | 依 K06 展開 Z10 的測試依賴、隔離參考和限定的測試動作，T02 起依 T09 加入所選範圍的整批彙整及續跑 | M4、V2 |
+| `cli/config.rs`、`cli/commands.rs` | P0 | 合併正式組態並保留來源，分派列舉、雙片驗證、快照試算及後續執行命令 | M1、M6 |
 | `contract/error.rs`、`contract/range.rs` | T00 | F11 分類與首因，受檢查的位移、大小與區間 | M1、L3 |
 | `contract/identity.rs`、`contract/source.rs` | T00 | N09 編碼及內容身分，來源角色、檔案觀測、Qwen4Spec 及 TensorEncoding 共用欄位。由 model 建立實值 | M1、L5 |
 | `contract/event.rs` | T00 | 定義證據事件與缺值。寫檔和計時留在遙測模組 | M4、R7 |
@@ -225,7 +228,8 @@ ModelReader.verify(spec, expected_digests)      → VerifiedModel
 DeviceProbe.snapshot(device_ids)               → HardwareSnapshot
 ExecutionCaps.probe(model, devices)             → ExecutionCaps
 Qwen4Graph.layout(model, candidate)             → LayoutCosts
-Planner.solve(model, snapshot, caps, run)       → PlanReport
+Planner.solve(model, snapshot, caps, run)       → PlanReport[]
+Planner.materialize(winner, verified_model)    → PlacementPlan
 Planner.validate(plan, model, snapshot, caps)   → ValidatedPlan
 Engine.load(verified_model, validated_plan)     → LoadedModel + ActualPlacement
 RowStore.open(verified_model, table_plan)      → RowStore
@@ -261,7 +265,7 @@ Engine.close()                                 → DrainReport
 | 操作 | 執行範圍 | 邊界 |
 | --- | --- | --- |
 | `inspect --list` | 只讀模型庫的目錄、檔案屬性和來源清單 | 不開 GPU、不讀張量、不核發模型身分 |
-| `inspect`、`plan` | 指定一組來源後，以 Rust 解析、建索引或離線快照試算 | 不初始化 CUDA，試算無載入許可 |
+| `inspect`、`plan` | 指定一組來源後，以 Rust 讀目錄、按要求驗檔或以明確快照試算 | 不初始化 CUDA，試算無載入許可 |
 | `test tiny` | 依目標核對來源、CPU 參考、Rust 與 CUDA 運算 | 僅核發所選範圍。CPU 結果不能授權 GPU |
 | `run`、`bench` | 依已驗證的 Qwen4 計畫逐層執行，記錄實體配置與事件 | 要求 CUDA 卻未編入、能力不足或缺證據時明確拒絕，禁止換成 CPU 整模執行 |
 
@@ -296,16 +300,33 @@ M3、W5、R2 對 direct 三項跑 27 種組合，只有全 supported 可放行�
 
 ### 模型選取介面
 
-以下是預定的命令參數。來源規則由 [S02 模型目錄與版本選取](02-gguf.md#s02-模型目錄與版本選取) 定義。`--config` 指定一份正式組態，`models_root` 是可省略的本機絕對路徑。`--entry` 只用於本次呼叫。`--profile` 可供單獨檢查選擇精確規格，正式組態已有 profile 時兩者必須相等。
+以下是預定的命令參數。來源規則由 [S02 模型目錄與版本選取](02-gguf.md#s02-模型目錄與版本選取) 定義。`--config` 指定一份正式組態，`models_root` 是可省略的本機絕對路徑。`--entry` 只用於本次呼叫。`--account` 指定的集合只用於盤點，不建立活動模型。`--profile` 可供單獨檢查選擇精確規格，正式組態已有 profile 時兩者必須相等。
 
 | 操作 | 接受的選取方式 | 遇到不一致時 |
 | --- | --- | --- |
-| `test tiny verify` | `--suite`、`--out` 與可選的 `--models-root`。只讀指定 Tiny 目錄 | 不接受正式組態、正式來源或任意相對目錄。T00 只交付這個入口 |
-| `inspect --list` | 預設根或 `--models-root`。列舉也可顯示未登錄的家族 | 禁止夾帶 `--config`、`--entry`、`--profile`、`--source`。完整性、單項狀態與結束碼分開 |
-| `inspect` | 正式版本用 `--entry`、確切 profile 或獨立 `--source`。來源檢查可單獨執行 | 不能拿 Tiny 走正式流程。未登錄的項目只呈現可安全取得的資訊，禁止推論 |
-| `plan`、`run`、`bench` | `--config` 內必有 profile。可明選 `--entry`、獨立 `--source`，或依 profile 唯一定位 | 配對與身分必須相符。資料不足時只報缺件與可用的檢查結果 |
+| `test tiny verify` | `--suite`、`--out` 與可選的 `--models-root`。自訂位置依 [K01](02-gguf.md#k01-開發版與可攜版的根判定) 指定 `--project-root`。只讀指定 Tiny 目錄 | 不接受正式組態、正式來源或任意相對目錄。T00 只交付這個入口 |
+| `inspect --list` | 預設根或 `--models-root`。列舉也可顯示未登錄的家族 | 禁止夾帶 `--config`、`--entry`、`--profile`、`--source`、`--account`、`--verify`。完整性、單項狀態與結束碼分開 |
+| `inspect --account <清單>` | 只收明列 entry 的本機盤點清單及可選 `--models-root`，依 [K15](03-placement.md#k15-庫內檔長與共用資格) 驗整組檔案 | 不接受其他選取鍵、`--config`、`--list` 或 `--verify`。不得默認讀完整個庫 |
+| `inspect` | 正式版本用 `--entry`、確切 profile 或獨立 `--source`。單項預設只讀目錄，另給 `--verify` 依 [K11](02-gguf.md#k11-正式雙片的離線驗證) 驗完整內容 | 不能拿 Tiny 走正式流程。未登錄的項目只呈現可安全取得的資訊，禁止推論 |
+| `plan`、`run`、`bench` | `--config` 內必有 profile。可明選 `--entry`、獨立 `--source`，或依 profile 唯一定位 | 配對與身分必須相符。`plan` 須另給 `--snapshot`。`run`、`bench` 禁用離線快照，重取現況 |
+
+`--verify` 只接受一個正式 `inspect` 目標，不與 `--list` 或 `--snapshot` 混用。`--snapshot` 僅用於 [離線 plan](03-placement.md#k12-離線快照與規劃交接)。`--source` 選擇獨立清單時，正式組態不得另給 `models_root`，也不推導預設根。`--profile` 是檢查的選取或一致性約束，`plan/run/bench` 始終以 `--config` 的 profile 為準。
 
 先查語法及互斥選項，再解析位置、核對候選數與分片，最後查內容、容量和執行能力。參數互斥或兩個明示的 profile 不同報 `OPTION_CONFLICT`，使用者提供的路徑格式不合法報 `INVALID_MODEL_PATH`。內部清單語法損壞報 `INVALID_HEADER`，角色、版本、相對位置或缺片不符報 `SHARD_MISMATCH`。發現多份副本時回報可選鍵，不用上次的成功紀錄選取。錯誤與測試外層結束碼分別依 F11 及第 07 章處理。
+
+#### K03 未建立輸出時的錯誤
+
+`cli/args.rs` 和 `cli/suite.rs` 先驗參數及清單，`cli/roots.rs` 再驗 [K01 開發版與可攜版的根判定](02-gguf.md#k01-開發版與可攜版的根判定) 與輸出邊界。依下表由上往下檢查，前一步拒絕就不嘗試後一步。這裡的退出碼指 `test tiny` 外層，開始執行後按[第 07 章](07-runtime.md#執行器證據與退出碼)合併。
+
+| 最早失敗點 | 首因及外層退出碼 | 可留下的證據 |
+| --- | --- | --- |
+| 參數重複、互斥、`--suite` 讀不到或語法、欄位錯誤 | `INPUT/OPTION_CONFLICT`，2。讀不到時附底層代碼 | 僅標準錯誤，未開模型 |
+| 來源位置格式錯、無從決定根 | `INPUT/INVALID_MODEL_PATH`，2 | 同上。選定根不存在另依 F11 處理 |
+| `--out` 非新絕對目錄、重疊、經連結或建立前位置變動 | `INPUT/INVALID_OUTPUT_PATH`，2 | 同上。不得覆寫、補建父目錄或另找暫存位置 |
+| 預檢通過後建立失敗、保護中斷、寫入或發布失敗 | `IO/WRITE_FAILED`，外層 4 | 立即停止寫出，保留安全位置已寫的片段。不得發布成功 |
+| 已建立安全輸出，進入模型檢查 | F11 記內層。必要檔未備外層 3，正例發現錯檔外層 1 | 按 [K02 驗檔結案與證據發布](07-runtime.md#k02-驗檔結案與證據發布) 記失敗、缺件或實際通過 |
+
+在可安全記錄前，只向標準錯誤輸出一行 UTF-8 JSON，欄位為 `phase, category, code, retryable, argument, component_index, native_code, suite_id, inner_exit, outer_exit, reason`。參數只記名稱，元件序號自 0 起。不抄原文、絕對路徑或憑證。尚未取得的值為 null，`reason` 說明原因。未進內層不得填 0，未形成合法清單不得杜撰 `suite_id`。由外部測試程序擷取該行及程序退出碼。清單和輸出同時錯誤先報清單，已執行的內層結果不得因後來寫出失敗被改寫。
 
 ### 正式組態範例
 
@@ -444,18 +465,20 @@ M6、C4、W4、V3 在第 1、17、64、128 個結果位置分別讓觀察值為 
 
 引擎依序經過 `Empty → Inspected → Planned → Loading → Ready → Draining → Closed`。在尚未提交的載入失敗時逆序清理，成功清理才可回 Planned。裝置失效或無法確認排空時進入 Failed，禁止重用該實例。請求依[接收與入槽的原子操作](07-runtime.md#n14-接收與入槽的原子操作)交接。Prefill 與 Decode 都是 Active 內的執行階段。精確命中可直接取樣，任一階段均可取消或失敗。停止生成後在 Draining 清理交付與資源，最後只出現一個 Finished、Cancelled 或 Failed 事件。
 
+引擎的載入回滾、請求終態與 P5 管理狀態分開。關閉順序依 [K19 工作者與裝置資源的卸載](07-runtime.md#k19-工作者與裝置資源的卸載)。單一實例 Closed 後不可再開。管理者可依 [K20 未載入時的管理權與入場](07-runtime.md#k20-未載入時的管理權與入場) 從沒有活動實例的狀態接受全新的載入。
+
 ### F11 錯誤處置與缺值
 
 `category` 決定處置範圍，`code` 給出首因，`phase` 指向發生階段。下表的結束碼供 inspect、plan、run、bench 等單次操作使用。`test tiny` 將內層結果記作 `inner_exit`，外層固定依[執行器規則](07-runtime.md#執行器證據與退出碼)彙整。0 表示要求的操作已完成。成功的 inspect 可以含試算，bench 缺必要證據則回 9。服務逐請求回傳相同錯誤物件，不因請求錯誤退出整個程序。
 
 | 類別與結束碼 | 代碼舉例與時點 | 本次操作的處置 |
 | --- | --- | --- |
-| `INPUT` 2 | `EMPTY_INPUT, CONTEXT_LIMIT, NO_VALID_TOKEN, OPTION_CONFLICT, INVALID_MODEL_PATH, MODEL_AMBIGUOUS` | 解析或入場即拒絕，既有模型保留。步中遮罩無解只中止該步並結束請求 |
+| `INPUT` 2 | `EMPTY_INPUT, CONTEXT_LIMIT, NO_VALID_TOKEN, OPTION_CONFLICT, INVALID_OUTPUT_PATH, INVALID_MODEL_PATH, MODEL_AMBIGUOUS` | 解析或入場即拒絕，既有模型保留。步中遮罩無解只中止該步並結束請求 |
 | `MODEL` 3 | `ROOT_NOT_FOUND, MODEL_NOT_FOUND, INVALID_HEADER, INVALID_RANGE, SHARD_MISMATCH, DIGEST_MISMATCH, LIMIT_EXCEEDED, SOURCE_CHANGED` | 關閉未交接租約。限制超標區分於內容不符，不以舊計畫替代 |
 | `CAPABILITY` 4 | `DIRECT_IO_UNSUPPORTED, UNSUPPORTED_MODEL, UNSUPPORTED_QUANT_TYPE, UNSUPPORTED_OP, UNSUPPORTED_PRETOKENIZER, UNVERIFIED_CAPABILITY` | 探測缺項、形狀或指定路徑不支援時列出必要證據，不降級 |
 | `BUDGET` 5 | `EXPERT_CAPACITY, POOL_LIMIT, QUEUE_FULL, RESOURCE_RACE, OOM` | 列出池和缺額。僅在自動載入期間遭遇後兩碼，且尚未接受請求時，可排空後重規劃一次 |
 | `PLACEMENT` 6 | `DEVICE_MISMATCH` | 拒絕與計畫不符的配置與執行位置，失效能力須重測 |
-| `STATE` 6 | `ROW_MAP_MISMATCH, STALE_EPOCH, DEPENDENCY_CYCLE, RESUME_GAP` | 拒絕錯誤步驟，隔離不可信狀態。缺續跑紀錄時拒絕用舊快照接手。已過期回呼只清自身租約 |
+| `STATE` 6 | `ROW_MAP_MISMATCH, STALE_EPOCH, MANAGEMENT_BUSY, DEPENDENCY_CYCLE, RESUME_GAP` | 拒絕錯誤步驟，隔離不可信狀態。缺續跑紀錄時拒絕用舊快照接手。已過期回呼只清自身租約 |
 | `IO` 7 | `SHORT_READ, READ_FAILED, WRITE_FAILED, DELIVERY_UNKNOWN` | 附操作、分片、位移、期望和實際長度。必要讀取失敗才中止相依票，來源失效依 N10 處理。排空後回收。交付不明禁止重送 |
 | `BACKEND` 8 | `KERNEL_FAILED, DEVICE_LOST, TIMEOUT` | 此類別指本引擎內的硬體或執行失敗。記錄算子或期限，排空相依工作。致命裝置錯誤或排空逾期則隔離實例 |
 | `NUMERIC` 8 | `NONFINITE, INVALID_ROUTE` | 附首個層、列與 slot，拒絕發布非有限值或非法路由 |

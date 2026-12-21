@@ -102,7 +102,7 @@ P2 先做 A，P3 在同一切點下測 A 加 CPU。B 使用獨立的[跨卡專�
 | `experts/table.rs`、`experts/routes.rs` | T02 | 核對規劃器交付的擁有者表與投影範圍，驗路由 slot、權重及有效列 | D1、D4 |
 | `experts/dispatch.rs`、`experts/merge.rs` | T02 | 按計算者分組、保留還原索引與完成遮罩。T05 加入跨處理器去重及回傳 | D2、D3 |
 | `experts/queues.rs` | T05 | 有界遠端工作、背壓與取消。等候事件時不持有序列提交鎖 | D5、D6 |
-| `experts/replay.rs` | P3 | 固定路由重放與自然命中紀錄分流，不能把重放結果當成自然路由 | D6 |
+| `experts/replay.rs` | P3 | 正式模型固定路由重放與自然命中紀錄分流，不能把重放結果當成自然路由 | D6 |
 
 #### 數值核心的檔案對照
 
@@ -115,7 +115,7 @@ P2 先做 A，P3 在同一切點下測 A 加 CPU。B 使用獨立的[跨卡專�
 | `gdn.rs`、`qsa.rs` | `gdn.cu`、`qsa.cu` | T02／T03 | 循環矩陣、索引選取、因果注意力與尾鍵，不直接寫已提交頁 |
 | `moe.rs` | `route.cu`、`merge.cu` | T02／T03 | 穩定選取、專家內激活和按原 slot 合併。測同分、反序與漏一筆結果 |
 | `kv.rs` | `kv.cu` | T02／T03 | 寫讀 KV 與收集選定列。正式 P2 再驗 N07 的 INT8 布局，不能借用權重量化器 |
-| `quant/q8_0.rs` | `quant/q8_0.cu` | T02／T03 | Y11 的原始碼字與分塊解碼。產生合成碼字限測試端 |
+| `quant/q8_0.rs` | `quant/q8_0.cu` | T02／T03 | 依 K08 解碼 Y11 的已驗碼字，T03 驗 GPU。產生合成碼字限測試端 |
 | `quant/q6_k.rs`、`quant/q5_k.rs` | `quant/q6_k.cu`、`quant/q5_k.cu` | 7a／7b | 依序驗高兩位與負比例、第五位與最小值 |
 | `quant/q4_k.rs`、`quant/iq4_nl.rs` | `quant/q4_k.cu`、`quant/iq4_nl.cu` | 7c | 線性分組與非線性碼表，驗 IQ4_NL 詞嵌入和第二片 |
 | `quant/iq4_xs.rs`、`quant/q5_1.rs` | `quant/iq4_xs.cu`、`quant/q5_1.cu` | 7d／7e | 依序驗跨組比例和 Q5_1 的偏移，涵蓋 96 bytes 表列 |
@@ -123,6 +123,21 @@ P2 先做 A，P3 在同一切點下測 A 加 CPU。B 使用獨立的[跨卡專�
 `src/cpu/features.rs` 於 T02 回報實際可用指令集。`src/cpu/pool.rs` 於 T05 管計算執行緒、親和性及工作完成。`src/cpu/quant/mod.rs` 按已驗型別選純量解碼器，不負責算檔案位移。若格式僅支援某個角色，必須和完整模型支援分開呈現。
 
 **切換時的防錯。** `ExpertKey` 僅在一份已載入實例內唯一。表持有 `instance_id, model_id, plan_id, generation`。每批派送及回傳先比對表身分、票和造訪，再用層與專家索引取槽。相同 ID 的 Q4 與 Q6 可能指向不同的位移及核心。換版必須重建表、校準、工作佇列與完成遮罩。注入同層同專家、上一實例的成功回傳，預期只回收舊工作，不計入新票的八個 slot。
+
+#### K08 混合量化的來源與布局
+
+**T02 的兩條獨立路徑。** `tests/reference/quant.py` 從原始 BF16 依 [Y11](02-gguf.md#y11-量化過渡) 與 Z08 產生獨立答案。`src/cli/test.rs` 經 `runtime/executor.rs` 交給 `cpu/quant/q8_0.rs` 的測試轉換路徑，從已驗來源另行用 Rust 純量規則轉換，逐塊比對比例、碼字和解碼值。`model/quant/layout.rs` 只描述形狀和對齊。CPU、CUDA 消費 Rust 產生並核驗過的區塊，禁止直接把 Python 答案當候選輸入。合成邊界值留在 `tests/cases/quant.rs`。一般 `run` 不提供量化轉檔。
+
+**固定描述。** 令 H 為 N09 編碼後取 SHA-256，M 是 T00 的原始 32 bytes 模型識別。T00 不需要布局欄位。T02 起，每個已啟用的 Tiny 變體必須帶 `quant_layout_digest`。以下兩個對照只適用固定文字圖。
+
+| 變體 | H 的有序輸入 | 編碼長度及摘要 |
+| --- | --- | --- |
+| 原始 BF16 展開為 FP32 | `[1,"tiny-fp32-v1",M,[],null]` | 122 bytes，`187b93f87f0f385e50ce3fb097314923b8d9cc6f6219a1cce80c0b8c1fa0f0f9` |
+| 只量化八層路由 down | `[1,"tiny-down-q8-0-v1",M,entries,Q]` | 2,135 bytes，`93970b45353bb938341db0f3f373790b6da888dbc80f886c88d9b1c4a5122b1b` |
+
+`entries` 按層 0…7，每筆 `[層號,來源全名,[32,8,128],32,34,136,1088,34816]`。名稱取原始 `source_key`，其後依序為來源形狀、每塊元素、每塊 bytes、列距、專家距、層長。數字用無號 64 位，Q 是 Z08 全部 278,528 bytes 的原始 32 bytes 摘要。只有算出的碼字與固定對照相符才建立混合布局。新轉換規則要換版本，重排和裝置解碼另入 [K07 混合派送的核心識別](03-placement.md#k07-混合派送的核心識別)。
+
+T00 的 `model_id` 不因這次測試而改變。布局摘要、轉換器建置及對照摘要寫入變體證據，進入核心布局與計畫，依 [Q05](05-context.md#q05-權重版本與序列隔離) 隔離頁與狀態。改一塊應在首差停止，換層序應拒絕，切回 FP32 不得命中混合狀態。
 
 ### Q04 混合投影與解碼派送
 

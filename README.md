@@ -4,7 +4,7 @@ LayerFerry 是為 Windows x64 本機 **Qwen4 MoE** 設計的文字推論引擎�
 
 **目前是設計階段，尚無可執行版本。** 首輪採用 [Tiny Qwen4 測試流程](docs/architecture.md#tiny-qwen4-測試順序)，從 CPU 數值對照逐步驗證雙卡分層、CPU 專家分流和磁碟查表。第一個正式驗收目標是雙 RTX 2080 Ti 22 GiB 與 Qwen4-35B-A3B UD-Q8_K_XL GGUF，之後逐版加入 Q6、Q4、Q5。全程使用同一套 Rust + CUDA 引擎。
 
-**[開工計畫](docs/start-plan.md)** 列出第一批交付、建置前提及停下來檢查的條件。先做無須 GPU 的 Rust 離線驗檔工具，從固定三檔獨立產生帳目，核對 [398 筆張量清單](docs/tiny-qwen4-tensors.csv)與[模型識別碼](docs/design/02-gguf.md#t00-識別碼對照)。
+**[開工計畫](docs/start-plan.md)** 先看[開工前確認表](docs/start-plan.md#開工前確認表)，核對資料位置、失敗處理與交付條件。先做無須 GPU 的 Rust 離線驗檔工具，從固定三檔獨立產生帳目，核對 [398 筆張量清單](docs/tiny-qwen4-tensors.csv)與[模型識別碼](docs/design/02-gguf.md#t00-識別碼對照)。
 
 [Tiny 驗收規劃](docs/architecture.md#tiny-十四項驗收補充)涵蓋兩條 CPU 參考、逐算子比對、量化過渡，以及 CPU 專家、磁碟查表與 KV 外移的 12 種組合。詳見[必要驗收矩陣](docs/design/08-verification.md#y14-必要驗收矩陣)。測試工具與整模推論尚待實作。
 
@@ -26,6 +26,8 @@ LayerFerry 是為 Windows x64 本機 **Qwen4 MoE** 設計的文字推論引擎�
 | `src/model/`、`src/qwen4/` | Rust 的模型檢查和 Qwen4 計算圖，與權重分開 |
 
 模型庫能列出多個版本，每次只載入指定的一組。換版時重新驗來源和容量，並建立新的序列與快取。詳見[專案目錄與八章分工](docs/architecture.md#專案目錄與模型管理)、[版本選取規則](docs/design/02-gguf.md#s02-模型目錄與版本選取)及[分批開工計畫](docs/start-plan.md#建立目錄與模型庫的順序)。
+
+規劃中的目錄列舉只讀檔案資訊。單一正式版本可另做[雙片完整驗證](docs/design/02-gguf.md#k11-正式雙片的離線驗證)，[多版盤點](docs/design/03-placement.md#k15-庫內檔長與共用資格)只讀明列的版本。離線分配試算使用[目標建置的快照](docs/design/03-placement.md#k12-離線快照與規劃交接)，搬到其他磁碟後需[重驗受影響的讀取路徑](docs/design/07-runtime.md#k17-換位置後的續跑判定)。這些操作尚未提供。
 
 ## 哪些量化版本列入計畫
 
@@ -62,7 +64,7 @@ LayerFerry 是為 Windows x64 本機 **Qwen4 MoE** 設計的文字推論引擎�
 
 ## 詳細設計
 
-先讀[架構與驗收計畫](docs/architecture.md)，或查[二十項跨章設計](docs/architecture.md#跨章設計索引)、[十五項複查決策](docs/architecture.md#十五項複查決策)及[X01–X14 跨章補充](docs/architecture.md#十四項跨章補充)。另見 [Z01–Z12 開工前核對](docs/architecture.md#開工前十二項核對)。這些索引沿用八章的 53 組驗收案例。
+先讀[架構與驗收計畫](docs/architecture.md)，或查[二十項跨章設計](docs/architecture.md#跨章設計索引)、[十五項複查決策](docs/architecture.md#十五項複查決策)及[X01–X14 跨章補充](docs/architecture.md#十四項跨章補充)。另見 [Z01–Z12 開工前核對](docs/architecture.md#開工前十二項核對)。本次目錄、版本與資源生命週期的規則集中在 [K01–K20](docs/architecture.md#模型庫與開工前二十項核對)。這些索引沿用八章的 53 組驗收案例。
 
 [雙卡基準](docs/design/01-modules.md#f05-雙卡基準與通過條件)以 4,096 個輸入、最多 128 個輸出分開檢查提早停止、固定重放與真實生成。滿長驗收要求[預先選定的自然提示](docs/design/01-modules.md#n02-自然輸入與滿長驗收)至少一例生成滿 128 個。先用[合成小模型](docs/p1-reference.csv)比對基本計算，再以[真實權重的算子參考](docs/design/08-verification.md#f08-真實權重的算子參考)核對實際 Q8 分片。
 

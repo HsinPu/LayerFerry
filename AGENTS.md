@@ -12,6 +12,7 @@
 - P2 分別核對重放、停止注入與自然滿長。比較放置時固定邏輯轉型與輸出位置，KV 編碼差異另驗。改動 Q8 抽查時保留來源、向量生成式、精度和首個分歧點。
 - 輸入限 Tiny Qwen4 三檔及明列的正式 Qwen4 MoE 雙片。依[模型分配契約](docs/design/06-model-placement.md)分開記錄檔案來源、常駐位置及計算者。調整[逐張量分配表](docs/q8-placement.csv)時，按分片目錄驗證物理區間及每種方案的加總。正式 PLE 從原始第二片按列讀取。
 - [目錄與檔案分工](docs/architecture.md#專案目錄與模型管理)依 S01–S08 分批建立。根 `models/` 只讀本機資料，`src/model/` 管來源，`src/qwen4/` 管計算。修改路徑或版本規則時同步核對 [S02](docs/design/02-gguf.md#s02-模型目錄與版本選取)、[S06](docs/design/06-model-placement.md#s06-權重路徑與共用分片)、[S07](docs/design/07-runtime.md#s07-建置與模型生命週期)、[S08](docs/design/08-verification.md#s08-測試目錄與多模型驗收) 及[開工順序](docs/start-plan.md#建立目錄與模型庫的順序)。首批放檔前先檢查 Git 排除、索引和發布內容。
+- 依 [K01–K20](docs/architecture.md#模型庫與開工前二十項核對)核對根判定、證據發布、量化布局、盤點與換版。變更 X04 時重算兩個計畫及雙端核心向量，分開判定單版 P2 和 K18 配對。修改磁碟規則時查 K17 的相依格，不能用歷史批次替代本次路徑驗證。
 - 修改[量化清單](docs/qwen4-quantizations.csv)時依 [Q01–Q08](docs/architecture.md#qwen4-moe-量化支援)固定發行修訂、核對目錄和配對表，逐張量重算三投影、表列距、主幹及 39 個切點。發行方雜湊、整檔實驗與執行證據分開保存。
 - 先讀 README.md 與 MEMORY.md。修改配置或功能時同步說明與驗收方法，實質程式變更採語意化版本。
 - 只提交本次變更，不自動推送。量測資料須標明模型、執行檔、硬體及測試條件，避免提交模型權重。
