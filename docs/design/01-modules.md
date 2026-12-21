@@ -116,7 +116,7 @@ Engine.close()                                 → DrainReport
 
 ### 控制範圍和對帳
 
-每次啟動建立 [RunManifest](07-runtime.md)，先凍結硬限制，再套用能力。`controlled` 按當次啟用的功能判定。P2 固定 A 要求 `explicit_splits, vocab_load, fixed_ids, logits, exact_layers, output_row_mapping, device_events`，再依查表方式套用下表。詞表識別、外部分詞與內建分詞分別驗證，見[第 02 章](02-gguf.md#固定輸入識別的重算方式)。P3 的混合組與策略 B 須有 `expert_dispatch`。P4 依功能分別要求 `external_pages`、`state_restore` 和 `sample_from_logits`。未支援最後一項時只可回到較早的完整狀態重算。選配 MTP 另驗 `draft_hidden_rows, draft_sync`、逐列 logits 與接受前綴還原。P0 的探測結果可為 unknown，正式模式缺任何必要項均拒絕。`managed` 不能以另一個建置的成功紀錄取得能力。
+每次啟動建立 [RunManifest](07-runtime.md)，先凍結硬限制，再套用能力。`controlled` 按當次啟用的功能判定。P2 固定 A 要求 `explicit_splits, vocab_load, fixed_ids, logits, exact_layers, output_row_mapping, device_events`，再依查表方式套用下表。詞表識別、外部分詞與內建分詞分別驗證，見[第 02 章](02-gguf.md#固定輸入識別的重算方式)。P3 的混合組與策略 B 須有 `expert_dispatch`。P4 依功能分別要求 `external_pages`、`state_restore` 和 `sample_from_logits`。未支援最後一項時只可回到較早的完整狀態重算。選配 MTP 另驗 `draft_hidden_rows, draft_sync`、逐列 logits 與接受前綴還原。P0 的探測結果可為 unknown，正式模式缺任何必要項均拒絕。`managed` 不能以另一個建置的成功紀錄取得能力。草稿入場另驗 [X12 草稿全拒絕的能力檢查](05-context.md#x12-草稿全拒絕的能力檢查)。
 
 - `Backend.translate(plan) → BackendRequest` 產生裝置順序、層位置、輸出頭及張量覆寫。回傳有損轉換清單，不能表達的硬限制報 `CAPABILITY`。[Strata 的啟動紀錄](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/run_manifest.hpp#L1-L9)與[派送計數](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2/engine/include/strata/core/dispatch_stats.hpp#L1-L8)分別啟發配置和實際運算兩份證據。
 - `Backend.load` 後先比較 `planned_device / allocated_device`、常駐型別、實體區間和副本。在私有測試序列跑最短路徑，收集 `executed_device, kernel, input_rows, output_rows, bytes, fallback_reason`。能在載入時判定的錯誤須在 Ready 前拒絕。只在特定形狀出現的偏差最晚在該步提交前拒絕，註銷該能力紀錄。探測序列清空後才接正式請求。
@@ -126,7 +126,7 @@ Engine.close()                                 → DrainReport
 
 ### F01 受控查表能力
 
-`Backend.load` 對啟用的外部表呼叫 `RowStore.open`，模型結束時排空讀取再關閉來源。`scope` 包含模型、請求、epoch、token 範圍與輸入識別。model 計算列號，storage 只處理已驗證的檔案區間，`PackedRows` 附 token 與頭的原始次序、型別、形狀及租約。前向運算在消費層之前收取結果。預取命中時先核對 scope，未命中則用當前 ticket 的輸入重求。
+`Backend.load` 對啟用的外部表呼叫 `RowStore.open`，模型結束時排空讀取再關閉來源。`scope` 包含模型、請求、epoch、token 範圍與輸入識別。model 計算列號，storage 只處理已驗證的檔案區間，`PackedRows` 附 token 與頭的原始次序、型別、形狀及租約。前向運算在消費層之前收取結果。預取命中時先核對 scope，未命中則用當前 ticket 的輸入重求。受控讀取須先完成 [X05 正式開檔與探測交接](07-runtime.md#x05-正式開檔與探測交接)，驗證票依 [X11 草稿驗證的私有查表](06-model-placement.md#x11-草稿驗證的私有查表)。
 
 能力值只取 `supported / unsupported / unknown`。同一條路徑的所有必要項都有相同條件下的通過證據才能放行。有一項不支援就拒絕，否則有缺項記為未知，僅可繼續隔離探測。舊設計的 `external_ple_rows` 只保留作相容顯示，直接讀時由三項檢查合成，不能作為能力輸入，僅有此欄時各子項仍為未知。這些能力與 KV 的 `external_pages` 獨立。
 
@@ -214,7 +214,7 @@ M3、W5、R2 對 direct 三項跑 27 種組合，只有全 supported 可放行�
 | 否 | 是 | 是 | 是 | 通過 |
 | 是 | 是 | 是 | 是 | 通過 |
 
-P2 同時要求 `stop_correct, replay_complete, greedy_128_natural, placement_verified, numeric_verified, budget_verified` 全部成立。自然案例在第 17 次合法停止可以通過停止測試，不能由合成組補足長度。未能重建必要輸入、漏跑或缺證據標記 `EVIDENCE/INCOMPLETE`，已知失敗保留首因。不得事後換提示、略過 EOS 或把重放併入速度樣本。
+P2 同時要求 `stop_correct, replay_complete, greedy_128_natural, placement_verified, numeric_verified, budget_verified` 全部成立。自然案例在第 17 次合法停止可以通過停止測試，不能由合成組補足長度。未能重建必要輸入、漏跑或缺證據標記 `EVIDENCE/INCOMPLETE`，已知失敗保留首因。不得事後換提示、略過 EOS 或把重放併入速度樣本。證據彙整遵守 [X01 雙卡基準與高精度對照](08-verification.md#x01-雙卡基準與高精度對照)。
 
 ### N05 重放與取樣的提交規則
 
@@ -230,7 +230,16 @@ P2 同時要求 `stop_correct, replay_complete, greedy_128_natural, placement_ve
 
 M6、C4、W4、V3 在第 1、17、64、128 個結果位置分別讓觀察值為 248046，與相同注入位置的生成路徑對照。重放都應有 135 次 forward、135 列觀察、128 個強制結果、127 次送回，首個強制 ID 為 4,138，末個 6,297 留在 `replay_tail`，`committed=4223`、`sampled=output_seq=0`。生成路徑分別為 8、24、71、135 次 forward。
 
-#### 一次完整的貪婪生成請求
+### X03 強制續段的入場配額
+
+解析時把 execution、原始完整提示長度 I、續段總數 F 和預留位置寫入不可變測例。forced 要求 `max_output_tokens=0`、F 等於已驗續段 ID 數，拒絕生成、草稿或前綴共享的混合要求。greedy 和 stop_injection 要求 F=0。矛盾報 OPTION_CONFLICT。固定工作量以 checked 加法驗 `I+F ≤ T`，即使最後一個 ID 不送回也保留位置。超限在 Binding 拒絕，報 I、F 及 T。F=0 僅做 observe，無提示則沿用空輸入規則。
+
+- 提示未完成時游標為 0。完成提示後，每次 force 成功令游標 k 加一，`forced_count=k`，尾端為續段第 k−1 項，`committed=I+k−1`。消費尾端與設定下一尾端在同一提交完成。k=F 即完成，不再核發 force。
+- 中斷恢復驗提示、續段摘要及 k。尚有尾端時剩餘預留為 `1+F−k`，核對 committed 加剩餘預留仍為 I+F。只在原診斷範圍內重試，失敗不重複計費或推進。4,096+128 在 T=4,223 即拒絕，4,224 可入場，終點保留 6,297。
+
+**M6、C4、C6、W4**　掃 F=0…128。T 恰足時通過，少一個位置時在建立票前拒絕。已提交 4,223、尚有一個重放尾端時重試，不得再增加 `forced_count`。
+
+### 一次完整的貪婪生成請求
 
 1. 先驗兩片與後端能力，核對 GPU A 負責 `[0,20)`、GPU B 負責 `[20,40)`。以實際分詞後 4,096 個輸入與 128 個輸出保留 4,224 個位置。模板及特殊 token 已含在輸入中。
 2. 依序送八個 512 token 區塊。每塊先跑 A，再把殘差經選定路徑交給 B。單序列第一版一次只提交一塊。兩卡完成同一區間才更新對外可見位置。

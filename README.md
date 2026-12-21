@@ -27,7 +27,7 @@ LayerFerry 是為本機 MoE 模型規劃的 Windows 推論引擎。設計目標�
 
 ## 詳細設計
 
-先讀[架構與驗收計畫](docs/architecture.md)，或查[二十項跨章設計](docs/architecture.md#跨章設計索引)和[十五項複查決策](docs/architecture.md#十五項複查決策)。兩份索引對應八章共 53 組驗收案例。
+先讀[架構與驗收計畫](docs/architecture.md)，或查[二十項跨章設計](docs/architecture.md#跨章設計索引)、[十五項複查決策](docs/architecture.md#十五項複查決策)及[X01–X14 跨章補充](docs/architecture.md#十四項跨章補充)。三份索引對應八章共 53 組驗收案例。
 
 [雙卡基準](docs/design/01-modules.md#f05-雙卡基準與通過條件)以 4,096 個輸入、最多 128 個輸出分開檢查提早停止、固定重放與真實生成。滿長驗收要求[預先選定的自然提示](docs/design/01-modules.md#n02-自然輸入與滿長驗收)至少一例生成滿 128 個。先用[合成小模型](docs/p1-reference.csv)比對基本計算，再以[真實權重的算子參考](docs/design/08-verification.md#f08-真實權重的算子參考)核對實際 Q8 分片。
 

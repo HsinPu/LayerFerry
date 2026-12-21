@@ -4,7 +4,7 @@
 - 更新 [Strata 對照](docs/strata-audit.md)時固定上游提交，依[清單](docs/strata-modules.csv)重算全部路徑歸屬與摘要，核對原始碼行號及各章驗收。分開記錄上游、套件與本機服務版本。
 - 變更執行條件時核對[資源與恢復](docs/design/07-runtime.md)。調整[小模型](docs/design/08-verification.md)時同步重算 [P1 參考值](docs/p1-reference.csv)，驗證離散結果、容差及故障首次分歧位置。
 - 調整設計時同步核對模型視圖、配置帳、專家所有權與序列提交。使用同一個 4,096+128 案例串接八章，保留各章驗收編號。區分離線試算、後端代管與 LayerFerry 可控制的能力。
-- 改動跨章規則時，從 [F01–F20](docs/architecture.md#跨章設計索引) 和 [N01–N15](docs/architecture.md#十五項複查決策) 核對主責章節與驗收編號。先改定義再核對引用與反例，尤其是歷史範圍、運算和交付版本、在途資源回收。
+- 改動跨章規則時，從 [F01–F20](docs/architecture.md#跨章設計索引)、[N01–N15](docs/architecture.md#十五項複查決策)及[X01–X14 跨章補充](docs/architecture.md#十四項跨章補充) 核對主責章節與驗收編號。先改定義再核對引用與反例，尤其是歷史範圍、運算和交付版本、在途資源回收。
 - P2 分別核對重放、停止注入與自然滿長。比較放置時固定邏輯轉型與輸出位置，KV 編碼差異另驗。改動 Q8 抽查時保留來源、向量生成式、精度和首個分歧點。
 - 專案以 MoE 為主。依[模型分配契約](docs/design/06-model-placement.md)分開記錄檔案來源、常駐位置及計算者。調整[逐張量分配表](docs/q8-placement.csv)時，按分片目錄驗證物理區間及每種方案的加總。Qwen4 的 PLE 磁碟查表不適用於所有模型。
 - 先讀 README.md 與 MEMORY.md。修改配置或功能時同步說明與驗收方法，實質程式變更採語意化版本。
