@@ -2,7 +2,7 @@
 
 [架構總覽](../architecture.md) · [Strata 模組對照](../strata-audit.md) · [執行介面](01-modules.md) · [數值與實驗](08-verification.md)
 
-**P0 的輸出是一份能重建執行條件的紀錄 `RunManifest`。** 首版以 Rust CLI 在 Windows x64 本機執行 Qwen4 MoE。Strata 是外部比較對象，不共用其設定檔、下載目錄、程序控制或快取。P5 才引入常駐服務。以下資料型別和操作都屬於設計。
+**P0 的輸出是一份能重建執行條件的紀錄 `RunManifest`。** 首版以 Rust CLI 在 Windows x64 本機執行 Qwen4 MoE。Strata 是外部比較對象，不共用其設定檔、下載目錄、程序控制或快取。P5 才引入常駐服務。[v0.1.0](../tiny-cpu.md) 已實作 Tiny CPU 命令、同步來源讀取、分塊提交和基本驗檔封存。下列完整執行器、裝置與恢復條件屬後續驗收。
 
 ## Tiny Qwen4 執行與故障注入
 
@@ -10,7 +10,7 @@
 
 **T00–T09，R1–R8。** 每組使用新的 run_id，在專案外分開保存來源識別、參考輸出與候選紀錄。模型本身依 S02 讀取。固定 Windows 版本、CPU 執行緒數與親和性、磁碟和可用預算。需要 CUDA 的格另記卡序、UUID、驅動及函式庫。T00 不探測 GPU。先收基線，禁止替測試關閉其他服務。
 
-1. **T01 參考環境探測。** 在隔離環境記 Python、PyTorch、Transformers、safetensors 的版本、來源提交及套件摘要。上游[模型卡](https://huggingface.co/tiny-random/qwen4-moe)的開發版與 H20 結果不保證本機相容。本次本機 Transformers 5.17.0 未見 `qwen4_moe` 模組目錄。先確認原生 `Qwen4MoeForConditionalGeneration` 能讀固定設定及所有啟用鍵。禁用遠端程式碼、自動裝置分配及網路補檔。逐筆解釋合併、重命名、未用與缺失鍵。先在來源帳分類 334 個文字權重與常數、33 個視覺和 31 個草稿張量。映射前後分開計數，合併表須追到 128 個來源。上游[可忽略意外的草稿鍵](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L993-L998)，不能用零警告代替逐筆核對。未確認映射就停止 T01，保留 T00 和獨立算子結果。
+1. **T01 參考環境探測。** 在隔離環境記 Python、PyTorch、Transformers、safetensors 的版本、來源提交及套件摘要。上游[模型卡](https://huggingface.co/tiny-random/qwen4-moe)的開發版與 H20 結果不保證本機相容。本輪在隔離環境以固定提交載入 `qwen4_moe`。先確認原生 `Qwen4MoeForConditionalGeneration` 能讀固定設定及所有啟用鍵。禁用遠端程式碼、自動裝置分配及網路補檔。逐筆解釋合併、重命名、未用與缺失鍵。先在來源帳分類 334 個文字權重與常數、33 個視覺和 31 個草稿張量。映射前後分開計數，合併表須追到 128 個來源。上游[可忽略意外的草稿鍵](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L993-L998)，不能用零警告代替逐筆核對。未確認映射就停止 T01，保留 T00 和獨立算子結果。
 2. **私有試跑。** 評估模式、無梯度、單 CPU 執行緒、固定種子 0、停用混合精度與 TF32。先用 tiny-one 驗證模型、位置、遮罩與輸出，再清空狀態重跑。GPU 另驗目標架構核心、同步錯誤、兩方向 peer 和鎖頁路徑。A 到 B 的事件須能串起來源完成、搬移和消費，無 peer 時驗兩段主機中轉。無事件不得核發 GPU 能力。依 N06 分別登記實測長度、批次、歷史和輸出需求，禁止靜默退回 CPU。
 3. **執行。** T02–T05 各跑第 01 章四種短例，再跑長重放。T06、T07 各自從 T04 重建，先單獨驗，再把通過的磁碟與短常駐設定按 Z10 跑 Y10 對應格。T07 單項、100% 磁碟聯測與 T07 彙整用三個獨立紀錄。每組冷啟、清序列後暖跑、完全重啟各一次，保存三份結果。暖跑僅保留明列的唯讀快取。測試替身與實機分欄。
 4. **時限。** 首輪短例依下文六欄順序建議毫秒值 `[120000,5000,30000,5000,10000,300000]`，長例另設 step_idle_ms=120000、request_deadline_ms=3600000。開跑前凍結，逾時另建校準組。假鐘分別推到期限前 1 ms、當下、後 1 ms，再測兩個期限同刻命中。
@@ -26,9 +26,9 @@
 
 ### Y12 參考環境與離線重建
 
-**R1、R2、L5。** 候選環境為 Windows x64、CPython 3.12.10、torch 2.14.0+cu126 僅用 CPU、numpy 2.5.3、safetensors 0.8.0。Transformers 固定 [810061e9e7a4f93ba6278e33b05e996a84d1a4e8](https://github.com/huggingface/transformers/tree/810061e9e7a4f93ba6278e33b05e996a84d1a4e8)，來源標示 5.28.0.dev0。已核對[原生類別](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L2605)、路由、cache 和轉換程式。此組合待實際安裝驗證，與模型卡的開發版分開記錄。
+**R1、R2、L5。** 候選環境為 Windows x64、CPython 3.12.10、torch 2.14.0+cu126 僅用 CPU、numpy 2.5.3、safetensors 0.8.0。Transformers 固定 [810061e9e7a4f93ba6278e33b05e996a84d1a4e8](https://github.com/huggingface/transformers/tree/810061e9e7a4f93ba6278e33b05e996a84d1a4e8)，來源標示 5.28.0.dev0。已核對[原生類別](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py#L2605)、路由、cache 和轉換程式。已在兩個隔離環境執行此組合，見[參考驗證](../tiny-cpu.md#驗證結果)。下列完整 wheel 封存與驗收仍是 Y12 交付條件。
 
-**2026-12-21 來源核對。** 固定提交的 modeling_qwen4_moe.py 原始 128,707 bytes，SHA-256 `9ff17dd92320b081b148e2352faa71d75ced1ae7f091bd5929bbba84869bc947`。核對[相依版本表](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/dependency_versions_table.py)的 huggingface-hub ≥2.4.0 且 <3、tokenizers ≥0.23.1 且 <0.24。當時本機全域套件分別為 1.31.0、0.23.2，不能直接用全域環境作參考。依 wheel 實際依賴再解鎖定版本，禁止就地升級。若無可用套件，停止 T01，仍可做 T00 和不依賴模型的測例。
+**2026-12-21 來源核對。** 固定提交的 modeling_qwen4_moe.py 原始 128,707 bytes，SHA-256 `9ff17dd92320b081b148e2352faa71d75ced1ae7f091bd5929bbba84869bc947`。核對[相依版本表](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/dependency_versions_table.py)的 huggingface-hub ≥2.4.0 且 <3、tokenizers ≥0.23.1 且 <0.24。本次隔離環境分別為 2.8.0、0.23.3，另見[版本清單](../../tests/reference/requirements.txt)。禁止就地升級全域套件。若無可用套件，停止 T01，仍可做 T00 和不依賴模型的測例。
 
 1. 連網準備階段在隔離建置目錄取指定提交，核對 HEAD，建 wheel。把建置工具、直接與遞移依賴、平台標籤、索引來源、Python 安裝檔及所有 wheel 的 SHA-256 存入來源清單。鎖檔每項固定版本及允許的 wheel 摘要，先解決依賴再封存。衝突即受阻，變更任何版本重建整組。
 2. 在全新 venv 內執行 `<venv-python> -m pip install --no-index --find-links <wheelhouse> --require-hashes -r <lock>`，再做 `<venv-python> -m pip check` 及安裝清單比對。環境、測試清單與 wheelhouse 放在專案外。從 `tests/reference/` 取已審查的鎖檔。只給參考程序已選定的 Tiny 三檔位置，重新核對原件，不從模型目錄匯入 Python 模組。隔離網路，設 `HF_HUB_OFFLINE=1`，空快取，模型僅取本機路徑。使用原生類別、FP32、eager、固定 ID，禁用 remote code 及 processor。

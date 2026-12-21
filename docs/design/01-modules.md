@@ -2,7 +2,7 @@
 
 [架構總覽](../architecture.md) · [模型載入](02-gguf.md) · [記憶體配置](03-placement.md) · [專家調度](04-experts.md) · [長上下文](05-context.md)
 
-八章共用一套 Rust + CUDA 推論引擎，首版只處理 Qwen4 MoE。目錄、型別、操作和測試名稱均為設計，儲存庫尚無可執行引擎。第一條完整路徑是 Windows x64、文字、單序列、貪婪解碼。先驗 Tiny，再以原始 GGUF 兩片驗收正式 Q8 雙卡執行，再逐組驗收第 02 章的混合量化版本。各類權重的來源及計算者見[模型分配](06-model-placement.md)。
+八章共用一套 Rust + CUDA 推論引擎，首版只處理 Qwen4 MoE。[v0.1.0](../tiny-cpu.md) 已提供 Rust `TinyEngine`、`tiny infer` 與 `test tiny verify`。以下分期介面和完整驗收表包含後續開發項目。第一條完整路徑是 Windows x64、文字、單序列、貪婪解碼。先驗 Tiny，再以原始 GGUF 兩片驗收正式 Q8 雙卡執行，再逐組驗收第 02 章的混合量化版本。各類權重的來源及計算者見[模型分配](06-model-placement.md)。
 
 ## Tiny Qwen4 固定輸入與執行順序
 
@@ -24,7 +24,7 @@
 
 ### Y13 測試執行器
 
-以下為規劃介面，尚未提供可執行檔。`layerferry test tiny <目標> --suite <清單> --out <新目錄>` 將測試與一般推論隔離。`report` 必帶 `--resume <舊目錄>` 取得唯讀輸入，只在新目錄寫報告，不重跑。清單先鎖來源、參考建置、案例、各變體、必要性、資源上限、時限及預期錯誤。解析後列出依賴，拒絕重複鍵、循環、漏列和偷偷降級。測試注入器不得出現在正式計畫。
+目前只有 `verify` 目標可由此介面執行。驗證用的 CPU 參考程式另見[獨立數值對照](../tiny-cpu.md#獨立數值對照)。`layerferry test tiny <目標> --suite <清單> --out <新目錄>` 將測試與一般推論隔離。`report` 必帶 `--resume <舊目錄>` 取得唯讀輸入，只在新目錄寫報告，不重跑。清單先鎖來源、參考建置、案例、各變體、必要性、資源上限、時限及預期錯誤。解析後列出依賴，拒絕重複鍵、循環、漏列和偷偷降級。測試注入器不得出現在正式計畫。
 
 | 目標 | 前置與產物 |
 | --- | --- |
@@ -126,7 +126,7 @@ LayerFerry/
 
 - 依 [Cargo 套件布局](https://doc.rust-lang.org/cargo/guide/project-layout.html)維持一個套件。`src/lib.rs` 宣告模組並公開 CLI 入口和必要的型別化檢查介面。`src/main.rs` 只傳入參數、取得程序位置、接收退出碼，不重複宣告函式庫的模組。`src/` 下每個 Rust 子目錄採一份 `mod.rs` 登記子模組和最小可見介面，不同時建立同名的同層 `.rs`。參考 [Rust 模組路徑](https://doc.rust-lang.org/reference/items/modules.html)。演算法放具名檔，跨模組預設限制在套件函式庫內。
 - `Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml` 在 T00 固定依賴及工具鏈。`build.rs` 在 T03 才加入。二進位、建置暫存與 cubin 依 [S07 建置與模型生命週期](07-runtime.md#s07-建置與模型生命週期) 處理。權重、測試清單、參考輸出、在途記錄不可編進發布檔。可編入的資料限必要的版本描述、固定摘要及核心產物。
-- T00 首次放入本機資料前，先規劃於根 `.gitignore` 排除 `/models/`、`/target/`、`*.gguf`、`*.safetensors`。同時檢查索引與發布包，禁止打包真實權重、使用者清單和私有報告。[Git 忽略規則](https://git-scm.com/docs/gitignore)不影響已追蹤檔案。離線反例以短描述在外部測試暫存目錄產生。`models/` 內沒有需要追蹤的占位檔。這一輪只記設計。
+- T00 首次放入本機資料前，已於根 `.gitignore` 排除 `/models/`、`/target/`、`*.gguf`、`*.safetensors`。同時檢查索引與發布包，禁止打包真實權重、使用者清單和私有報告。[Git 忽略規則](https://git-scm.com/docs/gitignore)不影響已追蹤檔案。離線反例以短描述在外部測試暫存目錄產生。`models/` 內沒有需要追蹤的占位檔。
 - `docs/architecture.md` 管總覽與跨章路徑，`docs/design/` 各章管理下表對應的檔案。`docs/start-plan.md` 管交付順序。`research.md`、`strata-audit.md`、`qwen4-workstation.md` 及同目錄 CSV 管研究證據，不作執行時登錄資料。根 README 說明使用範圍，AGENTS 和 MEMORY 保存工程規範及已驗知識。
 
 #### 入口與共用型別

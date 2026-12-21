@@ -1,31 +1,45 @@
 # LayerFerry
 
-LayerFerry 是為 Windows x64 本機 **Qwen4 MoE** 設計的文字推論引擎。Rust 負責模型載入、CPU 運算、記憶體分配與調度，CUDA 負責 NVIDIA GPU 運算和傳輸。依權重的存取方式及硬體預算，在單卡或雙卡、系統記憶體與硬碟之間分配資料。
+LayerFerry 是為 Windows x64 本機 **Qwen4 MoE** 設計的推論引擎。**v0.1.0 已能用 Rust 在 CPU 載入 [Tiny Qwen4](https://huggingface.co/tiny-random/qwen4-moe)，接收 token ID 並逐步生成。** 這個模型使用隨機權重，適合驗證整個計算流程，輸出沒有可用的對話語意。
 
-**目前是設計階段，尚無可執行版本。** 首輪採用 [Tiny Qwen4 測試流程](docs/architecture.md#tiny-qwen4-測試順序)，從 CPU 數值對照逐步驗證雙卡分層、CPU 專家分流和磁碟查表。第一個正式驗收目標是雙 RTX 2080 Ti 22 GiB 與 Qwen4-35B-A3B UD-Q8_K_XL GGUF，之後逐版加入 Q6、Q4、Q5。全程使用同一套 Rust + CUDA 引擎。
+## 跑第一個例子
 
-**[開工計畫](docs/start-plan.md)** 先看[開工前確認表](docs/start-plan.md#開工前確認表)，核對資料位置、失敗處理與交付條件。先做無須 GPU 的 Rust 離線驗檔工具，從固定三檔獨立產生帳目，核對 [398 筆張量清單](docs/tiny-qwen4-tensors.csv)與[模型識別碼](docs/design/02-gguf.md#t00-識別碼對照)。
+使用 Windows x64、Rust 1.99.1、MSVC x64 工具與 Windows SDK。在專案根目錄開啟 PowerShell。前兩行準備固定版本的模型和套件，需要網路。建置完成後，推論可離線執行，無須 Python 或 GPU。
 
-[Tiny 驗收規劃](docs/architecture.md#tiny-十四項驗收補充)涵蓋兩條 CPU 參考、逐算子比對、量化過渡，以及 CPU 專家、磁碟查表與 KV 外移的 12 種組合。詳見[必要驗收矩陣](docs/design/08-verification.md#y14-必要驗收矩陣)。測試工具與整模推論尚待實作。
+```powershell
+.\tools\fetch-tiny.ps1
+cargo fetch --locked --target x86_64-pc-windows-msvc
+cargo build --release --frozen --no-default-features --bin layerferry
+$exe = ".\target\cpu\x86_64-pc-windows-msvc\release\layerferry.exe"
+& $exe tiny infer --ids "42" --max-new-tokens 8
+```
+
+輸出是 JSON。上例的 `generated_ids` 為 `[14510, 147909, 106987, 195814, 183478, 130744, 195814, 216620]`。用 `--max-new-tokens 0` 只觀察下一個 token，`--trace` 可檢查末列的 PLE 查表位置與每層入選專家。
+
+詳見 [Tiny CPU 使用與驗證](docs/tiny-cpu.md)，含 Rust API、外部模型路徑、測試命令、4,096＋128 生成與兩組參考的差異。驗檔會獨立重建 [398 筆張量清單](docs/tiny-qwen4-tensors.csv)與[模型識別碼](docs/design/02-gguf.md#t00-識別碼對照)。
+
+## 後續目標
+
+[開工計畫](docs/start-plan.md)與 [Tiny 驗收矩陣](docs/design/08-verification.md#y14-必要驗收矩陣)列出尚待驗證的 CPU 算子、量化過渡、CUDA 和分配方式。正式模型先以雙 RTX 2080 Ti 22 GiB 與 Qwen4-35B-A3B UD-Q8_K_XL GGUF 為目標，再逐版加入 Q6、Q4、Q5。這一版尚未提供文字分詞、GGUF 載入、GPU 或硬碟查表。
 
 ## 技術範圍
 
 - 單一 Cargo 套件，Rust Edition 2024。T00 驗 Tiny 三檔，T01 建立隔離的 Python 參考，T02 驗 Rust CPU。Python 僅用於測試。
-- T03 起，同一專案啟用 `cuda` 功能，由 Rust 經 cudarc 呼叫 CUDA Driver API、cuBLAS 及預編譯的 `sm_75` 專用核心。詳見[建置與執行條件](docs/design/07-runtime.md#rust-與-cuda-建置)。
+- 預計 T03 起，在同一專案加入 `cuda` 功能，由 Rust 經 cudarc 呼叫 CUDA Driver API、cuBLAS 及預編譯的 `sm_75` 專用核心。詳見[建置與執行條件](docs/design/07-runtime.md#rust-與-cuda-建置)。
 - 輸入規劃限於 Tiny Qwen4 原始 Safetensors 測試組及明確登錄的 Qwen4-35B-A3B 雙片 GGUF。Strata、llama.cpp 和 GGML 保留為研究資料，產品無需安裝這些引擎。
 
 ## 專案目錄與模型庫
 
-規劃將 **`models/` 放在專案最外層**，與 `src/`、`cuda/`、`tests/` 和 `docs/` 並列。模型由使用者在本機準備，也可將整個模型根指定到另一顆硬碟。權重不隨 Git 或程式分送。下表是開工後的預定位置。
+**`models/` 在專案最外層**，與 `src/`、`tests/` 和 `docs/` 並列。下載工具只準備 Tiny 三檔。推論可用 `--models-root` 指定其他磁碟上的絕對路徑。權重與本機工具不隨 Git 分送。
 
 | 位置 | 用途 |
 | --- | --- |
-| `models/Tiny-Qwen4/` | 先放 `config.json`、`generation_config.json`、`model.safetensors`，只供測試 |
-| `models/Qwen4-35B-A3B/UD-Q8_K_XL/` | 第一個正式基準。Q6、Q4、Q5 各發行版本另設同層目錄 |
-| `models/Qwen4-35B-A3B/shared/` | 選配。各版本只可共用已核對摘要和格式的 n-gram 第二片 |
+| `models/Tiny-Qwen4/` | 目前讀取 `config.json`、`generation_config.json`、`model.safetensors`，只供測試 |
+| `models/Qwen4-35B-A3B/UD-Q8_K_XL/` | 規劃中的第一個正式基準。Q6、Q4、Q5 各發行版本另設同層目錄 |
+| `models/Qwen4-35B-A3B/shared/` | 規劃中的共用目錄。各版本只可共用已核對摘要和格式的 n-gram 第二片 |
 | `src/model/`、`src/qwen4/` | Rust 的模型檢查和 Qwen4 計算圖，與權重分開 |
 
-模型庫能列出多個版本，每次只載入指定的一組。換版時重新驗來源和容量，並建立新的序列與快取。詳見[專案目錄與八章分工](docs/architecture.md#專案目錄與模型管理)、[版本選取規則](docs/design/02-gguf.md#s02-模型目錄與版本選取)及[分批開工計畫](docs/start-plan.md#建立目錄與模型庫的順序)。
+後續規劃讓模型庫可列出多個版本，每次只載入指定的一組。換版時重新驗來源和容量，並建立新的序列與快取。詳見[專案目錄與八章分工](docs/architecture.md#專案目錄與模型管理)、[版本選取規則](docs/design/02-gguf.md#s02-模型目錄與版本選取)及[分批開工計畫](docs/start-plan.md#建立目錄與模型庫的順序)。
 
 規劃中的目錄列舉只讀檔案資訊。單一正式版本可另做[雙片完整驗證](docs/design/02-gguf.md#k11-正式雙片的離線驗證)，[多版盤點](docs/design/03-placement.md#k15-庫內檔長與共用資格)只讀明列的版本。離線分配試算使用[目標建置的快照](docs/design/03-placement.md#k12-離線快照與規劃交接)，搬到其他磁碟後需[重驗受影響的讀取路徑](docs/design/07-runtime.md#k17-換位置後的續跑判定)。這些操作尚未提供。
 

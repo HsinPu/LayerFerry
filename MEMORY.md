@@ -1,10 +1,11 @@
-# LayerFerry 設計紀錄
+# LayerFerry 開發紀錄
 
-- 2026-12-21 專案選定 Windows x64、Rust + CUDA、Qwen4 MoE 單一引擎，仍在設計階段。Rust 持有計畫與唯一提交權，CUDA 工作由所屬裝置執行緒排空。Strata、llama.cpp 只作外部研究。見[開工計畫](docs/start-plan.md)。
-- 2026-12-21 [模型庫設計](docs/architecture.md#專案目錄與模型管理)選定根 `models/`，可明選外部磁碟。entry 定位副本，profile 限定規格，完整內容決定模型身分。每個實例只載入一組來源。搬家或換版須重查租約、路徑能力與預算。目錄和命令尚未建立。
+- 2026-12-21 以 Windows x64、Rust + CUDA、Qwen4 MoE 為單一引擎方向。[v0.1.0](docs/tiny-cpu.md) 已跑通固定 Tiny 的 Rust CPU FP32 載入、位置狀態及貪婪 ID 推論。Python 僅做獨立參考。CUDA、GGUF、分詞和磁碟查表仍按[開工計畫](docs/start-plan.md)推進。
+- 2026-12-21 [模型庫設計](docs/architecture.md#專案目錄與模型管理)選定根 `models/`，可明選外部磁碟。entry 定位副本，profile 限定規格，完整內容決定模型身分。每個實例只載入一組來源。搬家或換版須重查租約、路徑能力與預算。開發版依執行檔的完整建置後綴找根。可攜版用標記，明確位置優先。庫根不存在和缺少所選模型要分開報錯。
 - [T00 的三種證據](docs/design/08-verification.md#k05-驗檔和搬移的分別放行)分開判定。空庫只能驗控制流程，一份真實三檔可驗兩次，實體搬移另取證據。先排空來源才發布整批。模型識別與磁碟條件不同，換磁碟依 [K17](docs/design/07-runtime.md#k17-換位置後的續跑判定) 重驗相依結果。
 
 - T00 只驗 Tiny 三檔，T01 是隔離的 Python 參考，T02 驗 Rust CPU。T03 才編入 CUDA。兩種建置的模型身分可相同，建置和套件身分不同，依 [Z11](docs/design/07-runtime.md#z11-整批證據與續跑)禁止跨建置引用成功批次。
+- Tiny 的 [QSA 同分](docs/design/04-experts.md#y02-同分與排名邊界)在固定公式前綴 2,052、2,053 已實際觸發。原生 topk 可選不同區塊。先保留原始結果，再讓上游在選取前啟用穩定排序，兩條參考都重跑。相同下一個 ID 不足以證明注意力相同。
 - [計畫 schema 2](docs/design/03-placement.md#k07-混合派送的核心識別)把計算者和布局列入核心鍵，不改來源清單及 T00 的 schema 1。Tiny FP32 與混合 down 共用來源身分，[布局摘要](docs/design/04-experts.md#k08-混合量化的來源與布局)和狀態分開。換版時 CUDA 工作者歸還自有池和 context 後才退出。
 - 比較 Strata 時需區分模型格式、啟動器與實際引擎。主程式碼目錄的 BUILD.json 無法單獨識別另行安裝的引擎。
 - [Strata 模組對照](docs/strata-audit.md)以固定提交為準。獨立 q4lite 仍有原始碼，v0.2.35 的打包規則已改。分層時 Main 是末段，應以實際卡序與 UUID 核對，不能從編號推斷。

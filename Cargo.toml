@@ -1,0 +1,24 @@
+[package]
+name = "layerferry"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Offline Tiny Qwen4 MoE inference and validation"
+publish = false
+repository = "https://github.com/HsinPu/LayerFerry"
+include = ["/Cargo.toml", "/Cargo.lock", "/rust-toolchain.toml", "/src/**/*.rs", "/README.md"]
+
+[features]
+default = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console"] }
+
+[[test]]
+name = "offline"
+path = "tests/offline.rs"

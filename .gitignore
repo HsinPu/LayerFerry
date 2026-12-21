@@ -1,0 +1,24 @@
+# Machine-local models, tooling, build products and test evidence
+/models/
+/target/
+/.local/
+/runs/
+/evidence/
+*.gguf
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.cubin
+*.fatbin
+*.onnx
+*.jsonl
+*.log
+__pycache__/
+.venv/
+.env
+*.pdb
+*.exe
+*.dll
+*.tmp

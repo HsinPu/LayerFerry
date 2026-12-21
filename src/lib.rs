@@ -1,0 +1,34 @@
+//! Offline validation and native CPU inference for Tiny Qwen4.
+//!
+//! [TinyEngine] owns immutable parameters. Each [Request] starts with empty
+//! state. Token IDs are consumed exactly as supplied, without a tokenizer.
+//!
+//! ```no_run
+//! use layerferry::{Request, TinyEngine};
+//! use std::path::Path;
+//!
+//! # fn main() -> layerferry::Result<()> {
+//! let engine = TinyEngine::load(Path::new(r"D:\models\Tiny-Qwen4"))?;
+//! let result = engine.generate(Request::new(&[42], 8))?;
+//! assert_eq!(result.generated_ids[0], 14510);
+//! # Ok(())
+//! # }
+//! ```
+#![forbid(unsafe_op_in_unsafe_fn)]
+
+mod cli;
+mod context;
+mod contract;
+mod cpu;
+mod model;
+mod planner;
+mod qwen4;
+mod runtime;
+mod storage;
+mod telemetry;
+
+pub use cli::entry;
+pub use contract::{Error, Result};
+pub use planner::WeightBudget;
+pub use qwen4::{LayerTrace, RowTrace};
+pub use runtime::{Generation, Prediction, Request, TinyEngine};

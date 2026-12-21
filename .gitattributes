@@ -1,0 +1,6 @@
+# The offline oracle binds its generator by SHA-256.
+tests/reference/*.py text eol=lf
+tests/reference/requirements.txt text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+Cargo.lock text eol=lf
