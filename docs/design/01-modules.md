@@ -2,11 +2,11 @@
 
 [架構總覽](../architecture.md) · [模型載入](02-gguf.md) · [記憶體配置](03-placement.md) · [專家調度](04-experts.md) · [長上下文](05-context.md)
 
-八章共用一套 Rust + CUDA 推論引擎，首版只處理 Qwen4 MoE。目錄、型別、操作和測試名稱均為設計，儲存庫尚無可執行引擎。第一條完整路徑是 Windows x64、文字、單序列、貪婪解碼。先驗 Tiny，再以原始 GGUF 兩片驗收正式 Q8 雙卡執行。各類權重的來源及計算者見[模型分配](06-model-placement.md)。
+八章共用一套 Rust + CUDA 推論引擎，首版只處理 Qwen4 MoE。目錄、型別、操作和測試名稱均為設計，儲存庫尚無可執行引擎。第一條完整路徑是 Windows x64、文字、單序列、貪婪解碼。先驗 Tiny，再以原始 GGUF 兩片驗收正式 Q8 雙卡執行，再逐組驗收第 02 章的混合量化版本。各類權重的來源及計算者見[模型分配](06-model-placement.md)。
 
 ## Tiny Qwen4 固定輸入與執行順序
 
-以 `tiny-qwen4-v1` 作為第一個外部權重測試。先讀 [Tiny 測試順序](../architecture.md#tiny-qwen4-測試順序)和第 02 章固定版本。T00–T09 是 P0、P1 內的測試步驟，沿用 M1–M6 等原有驗收編號。原 52 列合成測例繼續獨立檢查算術。下文固定兩片、40 層、X02 及 F05 的數字僅適用正式 Q8，Tiny 依本節及各章同名專節覆寫模型參數。
+以 `tiny-qwen4-v1` 作為第一個外部權重測試。先讀 [Tiny 測試順序](../architecture.md#tiny-qwen4-測試順序)和第 02 章固定版本。T00–T09 是 P0、P1 內的測試步驟，沿用 M1–M6 等原有驗收編號。原 52 列合成測例繼續獨立檢查算術。下文兩片、40 層與 F05 適用已登錄的正式版本。Q8 專屬的來源、位移與成本須按 Q02、Q03、Q06 替換，Tiny 依本節及各章同名專節覆寫模型參數。
 
 **共同條件。** 單一文字序列、位置從 0 起，直接給整數 ID，無模板、媒體、自動 BOS、填補、前綴命中、草稿、圖重播或自動降級。先讀 BF16 原值，浮點權重展開 FP32 計算，I64 原值保留，狀態、logits、跨卡及遠端輸入均 FP32。固定嚴格 slot 次序、全列 FFN。每票要求末列 logits，另開全列診斷組逐位置比對。只改一項時保留其他設定，特別記錄任何被迫改變的算子。
 
@@ -70,7 +70,7 @@ LayerFerry/
 ├─ src/
 │  ├─ lib.rs、main.rs、cli/      Rust 入口、組態、結束碼與輸出
 │  ├─ contract/                  錯誤、識別、唯讀描述、資源與票號
-│  ├─ model/                     Tiny Safetensors、正式 GGUF、詞表與視圖
+│  ├─ model/                     Tiny Safetensors、正式 GGUF、詞表、量化描述與視圖
 │  ├─ qwen4/                     四路殘差、PLE、GDN、QSA、MoE 與輸出頭
 │  ├─ cpu/                       純量 FP32、量化解碼與受檢查的向量化
 │  ├─ cuda/                      裝置執行緒、Driver、cuBLAS、核心與事件
@@ -114,6 +114,20 @@ T02 用 Rust 純量依序完成整張圖。T03 起先用一般串流與明確事
 | MoE 與交付 | 在層擁有者計算路由、共享分支及合併。本地專家在該卡執行，混合組把指定專家交給 CPU | `experts` 核對八個 slot 和完成遮罩。`runtime` 依輸出政策取樣，`context` 在最後讀寫完成後提交 |
 
 這是實作優先序。每個融合、向量化、圖重播或變更精度的候選都要先通過[逐站數值對照](08-verification.md#rust-與-cuda-的交叉驗證)，再獨立量測。
+
+### Q01 量化輸入與共用計算圖
+
+**M1、M2、M4、M6。** 同一套 `Qwen4Spec` 決定層次、張量角色、GDN／QSA 排列、PLE 和 256 選 8 路由。每個已登錄發行版本另有一組檔案與編碼約束。換量化後重建來源視圖、成本及算子選擇，保留相同的圖與序列協議。首批擴充限於 [Q02 八組雙片 GGUF](02-gguf.md#q02-分片與量化區塊)。不增加外部推論引擎、量化器或新模型架構。
+
+| 負責模組 | 傳出的資料 | 接收端要驗的條件 |
+| --- | --- | --- |
+| `model/quant` | 唯讀 `TensorEncoding`，含父張量名、角色、分片、原始代碼、各軸、區塊元素與 bytes、列距、專家距及來源區間 | `model` 逐項核對實際目錄。浮點以單元素區塊表示。非專家沒有專家距。子視圖繼承父編碼及區間限制 |
+| `qwen4`、`planner` | 每次造訪的輸入視圖、算子、解碼目的型別、裝置、分塊形狀、常駐與暫存區間 | [Q03](03-placement.md#q03-混合精度容量帳) 逐投影計價，按 [Q04](04-experts.md#q04-混合投影與解碼派送) 查完整運算路徑 |
+| `cpu/quant`、`cuda` | Rust 純量參照值，或由 Rust 排程的 CUDA 解碼、投影與完成事件 | 解碼器只收已核對的有限區間。工作者核對描述與實際緩衝，不自行改格式或改裝置 |
+| `storage`、`context` | 原編碼的 PLE 列及序列私有狀態 | [Q06](06-model-placement.md#q06-多格式磁碟查表) 驗每列長度及解碼位置，[Q05](05-context.md#q05-權重版本與序列隔離) 驗使用者與存活期 |
+| `runtime`、測試端 | 分片與布局摘要、逐項能力、預算、探測及誤差證據 | [Q07](07-runtime.md#q07-建置探測與失敗處置) 禁止缺項啟動，[Q08](08-verification.md#q08-分級驗收與數值對照) 逐版本授予已驗範圍 |
+
+`profile` 選擇一份確切來源清單。`Q4`、`Q6` 和 `general.file_type` 只可作搜尋提示。首輪不提供覆寫位寬的開關。`inspect` 可在未授權執行時列出逐角色型別、未知代碼、缺失分片與受影響的算子。`plan` 只對明確選定的版本作容量試算，`run` 與 `bench` 必須核對同一組正式身分。變更版本要重新提交來源。不得因預算不足而挑選另一版，也不得把其中幾層改用其他模型的權重。
 
 ## 2. 共享資料與生命週期
 
@@ -202,7 +216,7 @@ Engine.close()                                 → DrainReport
 
 | 模型與要求 | 同時成立的證據 | 由誰驗 |
 | --- | --- | --- |
-| T00 只檢查或合成測例無表 | 不啟動執行期查表，來源驗證仍照常 | model 驗描述。兩個 Qwen4 規格缺 PLE 均拒絕 |
+| T00 只檢查或合成測例無表 | 不啟動執行期查表，來源驗證仍照常 | model 驗描述。所有正式與 Tiny 規格缺 PLE 均拒絕 |
 | 受控 `disk + direct` | `external_lookup_rows`、`skip_full_table_load`、`direct_read` | qwen4 驗列注入與原表零配置，storage 驗該檔案、位置、長度與緩衝對齊 |
 | 受控 `disk + buffered` | 前兩項加 `buffered_read` | 重跑定位與短讀測試，分列系統快取 |
 | `mapped` 或 `ram` | 另立對照計畫，驗證映射或整表容量與實際來源 | 只可計入對照組，不能通過 P2 磁碟條件 |
@@ -211,7 +225,7 @@ M3、W5、R2 對 direct 三項跑 27 種組合，只有全 supported 可放行�
 
 ## 4. 組態與一次請求
 
-建議操作分為 `inspect`、`plan`、`run`、`bench`。優先序為明確參數、組態檔、已記錄的預設值。重複鍵、未知鍵、負長度、重複裝置和無法滿足的硬限制必須報錯。不設引擎選單。拒絕舊版頂層 `mode`、指定外部執行檔與模糊匹配模型。`weight_policy.ple.mode` 只指定 PLE 的儲存方式。下例是 P2 目標輸入，裝置名稱為測例別名，模型來源另見[分片清單](02-gguf.md)。
+建議操作分為 `inspect`、`plan`、`run`、`bench`。優先序為明確參數、組態檔、已記錄的預設值。重複鍵、未知鍵、負長度、重複裝置和無法滿足的硬限制必須報錯。不設引擎選單。拒絕舊版頂層 `mode`、指定外部執行檔與模糊匹配模型。`weight_policy.ple.mode` 只指定 PLE 的儲存方式。下例是本機 Q8 的 P2 目標輸入，裝置名稱為測例別名，模型來源另見[分片清單](02-gguf.md)。
 
 ```json
 {
@@ -248,11 +262,11 @@ M3、W5、R2 對 direct 三項跑 27 種組合，只有全 supported 可放行�
 }
 ```
 
-`profile` 必須與已驗來源清單完全相符。明確給 `cut` 時不得改切點。`auto` 才進入候選搜尋。2 GiB 是每卡示例餘量，工作區需另計。`cpu_experts=false` 僅禁止 CPU 計算路由專家，CPU 仍負責列號、讀取與中轉。`weight_policy` 的儲存模式及快取大小見[第 06 章](06-model-placement.md)。首版只接受一個槽位。帶有媒體、草稿或多槽的輸入在沒有該能力時直接拒絕。CLI 預計把生成內容寫到標準輸出，診斷走標準錯誤，結構化報告送至另行指定的檔案。
+`profile` 必須與已驗來源清單完全相符。換用 Q02 的候選時保留相同組態結構，按新清單替換來源和 `profile`，沒有另設全域權重型別。明確給 `cut` 時不得改切點。`auto` 才進入候選搜尋。2 GiB 是每卡示例餘量，工作區需另計。`cpu_experts=false` 僅禁止 CPU 計算路由專家，CPU 仍負責列號、讀取與中轉。`weight_policy` 的儲存模式及快取大小見[第 06 章](06-model-placement.md)。首版只接受一個槽位。帶有媒體、草稿或多槽的輸入在沒有該能力時直接拒絕。CLI 預計把生成內容寫到標準輸出，診斷走標準錯誤，結構化報告送至另行指定的檔案。
 
 ### F05 雙卡基準與通過條件
 
-`schema=1` 是設計格式。上例是測試設定的一部分，合併後須將下列各欄寫入同一份 [RunManifest](07-runtime.md)，缺欄就不產生可比較的 P2 結果。`all` 指常駐位置，編碼獨立固定。若每列從 1,056 改為 1,088 bytes，17 頁 × 256 × 5 層使每卡增加 696,320 bytes，須重新規劃。
+`schema=1` 是設計格式。各版本獨立凍結來源、布局、能力與結果。上例是本機 Q8 測試設定的一部分，合併後須將下列各欄寫入同一份 [RunManifest](07-runtime.md)，缺欄就不產生可比較的 P2 結果。`all` 指常駐位置，編碼獨立固定。若每列從 1,056 改為 1,088 bytes，17 頁 × 256 × 5 層使每卡增加 696,320 bytes，須重新規劃。
 
 | 凍結時點 | 必填內容 |
 | --- | --- |
@@ -271,8 +285,8 @@ M3、W5、R2 對 direct 三項跑 27 種組合，只有全 supported 可放行�
 | 測例 | 來源與動作 | 能證明的條件 |
 | --- | --- | --- |
 | `p2-replay-v1` | 合成提示，強制續段 | 固定工作量 `replay_complete` |
-| `p2-greedy-v1` | 同一合成提示，真實 Q8 自由取樣 | 解碼與停止診斷，可計 `greedy_128_any` |
-| [`p2-text-v1`](02-gguf.md#可重放的文字輸入)與預先列明的自然組 | 驗過來源和分詞，4,096 個提示 ID，真實 Q8 自由取樣 | 滿 128 次才計 `greedy_128_natural`，同時計入 any |
+| `p2-greedy-v1` | 同一合成提示，同版正式權重 自由取樣 | 解碼與停止診斷，可計 `greedy_128_any` |
+| [`p2-text-v1`](02-gguf.md#可重放的文字輸入)與預先列明的自然組 | 驗過來源和分詞，4,096 個提示 ID，同版正式權重 自由取樣 | 滿 128 次才計 `greedy_128_natural`，同時計入 any |
 | 停止注入 | 人工控制停止位置 | 只驗 `stop_correct` |
 
 **判定。** 只計正常完成、無強制或注入的貪婪請求。第 128 次取到 EOS 也算滿長。`generated_128` 沿用為 `greedy_128_natural` 的別名。下表假設其餘條件都成立，兩組都有有效結果。
@@ -354,7 +368,7 @@ M6、C4、W4、V3 在第 1、17、64、128 個結果位置分別讓觀察值為 
 | --- | --- | --- |
 | `INPUT` 2 | `EMPTY_INPUT, CONTEXT_LIMIT, NO_VALID_TOKEN, OPTION_CONFLICT` | 解析或入場即拒絕，既有模型保留。步中遮罩無解只中止該步並結束請求 |
 | `MODEL` 3 | `INVALID_HEADER, INVALID_RANGE, SHARD_MISMATCH, DIGEST_MISMATCH, LIMIT_EXCEEDED, SOURCE_CHANGED` | 關閉未交接租約。限制超標區分於內容不符，不以舊計畫替代 |
-| `CAPABILITY` 4 | `DIRECT_IO_UNSUPPORTED, UNSUPPORTED_MODEL, UNSUPPORTED_OP, UNSUPPORTED_PRETOKENIZER, UNVERIFIED_CAPABILITY` | 探測缺項、形狀或指定路徑不支援時列出必要證據，不降級 |
+| `CAPABILITY` 4 | `DIRECT_IO_UNSUPPORTED, UNSUPPORTED_MODEL, UNSUPPORTED_QUANT_TYPE, UNSUPPORTED_OP, UNSUPPORTED_PRETOKENIZER, UNVERIFIED_CAPABILITY` | 探測缺項、形狀或指定路徑不支援時列出必要證據，不降級 |
 | `BUDGET` 5 | `EXPERT_CAPACITY, POOL_LIMIT, QUEUE_FULL, RESOURCE_RACE, OOM` | 列出池和缺額。僅在自動載入期間遭遇後兩碼，且尚未接受請求時，可排空後重規劃一次 |
 | `PLACEMENT` 6 | `DEVICE_MISMATCH` | 拒絕與計畫不符的配置與執行位置，失效能力須重測 |
 | `STATE` 6 | `ROW_MAP_MISMATCH, STALE_EPOCH, DEPENDENCY_CYCLE, RESUME_GAP` | 拒絕錯誤步驟，隔離不可信狀態。缺續跑紀錄時拒絕用舊快照接手。已過期回呼只清自身租約 |

@@ -2,7 +2,7 @@
 
 LayerFerry 是為 Windows x64 本機 **Qwen4 MoE** 設計的文字推論引擎。Rust 負責模型載入、CPU 運算、記憶體分配與調度，CUDA 負責 NVIDIA GPU 運算和傳輸。依權重的存取方式及硬體預算，在單卡或雙卡、系統記憶體與硬碟之間分配資料。
 
-**目前是設計階段，尚無可執行版本。** 首輪採用 [Tiny Qwen4 測試流程](docs/architecture.md#tiny-qwen4-測試順序)，從 CPU 數值對照逐步驗證雙卡分層、CPU 專家分流和磁碟查表。正式驗收目標是雙 RTX 2080 Ti 22 GiB 與 Qwen4-35B-A3B UD-Q8_K_XL GGUF。全程使用同一套 Rust + CUDA 引擎。
+**目前是設計階段，尚無可執行版本。** 首輪採用 [Tiny Qwen4 測試流程](docs/architecture.md#tiny-qwen4-測試順序)，從 CPU 數值對照逐步驗證雙卡分層、CPU 專家分流和磁碟查表。第一個正式驗收目標是雙 RTX 2080 Ti 22 GiB 與 Qwen4-35B-A3B UD-Q8_K_XL GGUF，之後逐版加入 Q6、Q4、Q5。全程使用同一套 Rust + CUDA 引擎。
 
 **[開工計畫](docs/start-plan.md)** 列出第一批交付、建置前提及停下來檢查的條件。先做無須 GPU 的 Rust 離線驗檔工具，從固定三檔獨立產生帳目，核對 [398 筆張量清單](docs/tiny-qwen4-tensors.csv)與[模型識別碼](docs/design/02-gguf.md#t00-識別碼對照)。
 
@@ -12,7 +12,19 @@ LayerFerry 是為 Windows x64 本機 **Qwen4 MoE** 設計的文字推論引擎�
 
 - 單一 Cargo 套件，Rust Edition 2024。T00 驗 Tiny 三檔，T01 建立隔離的 Python 參考，T02 驗 Rust CPU。Python 僅用於測試。
 - T03 起，同一專案啟用 `cuda` 功能，由 Rust 經 cudarc 呼叫 CUDA Driver API、cuBLAS 及預編譯的 `sm_75` 專用核心。詳見[建置與執行條件](docs/design/07-runtime.md#rust-與-cuda-建置)。
-- 只接受 Tiny Qwen4 原始 Safetensors 測試組及正式 Qwen4 Q8 雙片 GGUF。Strata、llama.cpp 和 GGML 保留為研究資料，產品無需安裝這些引擎。
+- 輸入規劃限於 Tiny Qwen4 原始 Safetensors 測試組及明確登錄的 Qwen4-35B-A3B 雙片 GGUF。Strata、llama.cpp 和 GGML 保留為研究資料，產品無需安裝這些引擎。
+
+## 哪些量化版本列入計畫
+
+本機 Q8 之外，規劃八組原始雙片。依[量化支援設計](docs/architecture.md#qwen4-moe-量化支援)驗證每個張量，同一個檔案內的 gate、up、down 可能各用不同編碼。檔名的位數不能直接決定解碼器或顯存需求。
+
+| 發行版本 | 第二片 n-gram 表 | 每個 token 查 16 列的資料量 |
+| --- | --- | ---: |
+| 本機 UD-Q8_K_XL、UD-Q6_K_XL、UD-Q6_K | Q8_0 | 2,176 bytes |
+| UD-Q4_K_XL、UD-Q4_K_M、UD-Q4_K_S | IQ4_NL | 1,152 bytes |
+| UD-Q5_K_M、UD-Q5_K_XL、UD-Q5_K_S | Q5_1 | 1,536 bytes |
+
+[開工順序](docs/start-plan.md#各量化版本的開工順序)列出每批要補的解碼、磁碟與雙卡測例。[分片與容量表](docs/qwen4-quantizations.csv)記錄發行清單和目錄試算。[詞表、模板及架構參數](docs/design/02-gguf.md#固定輸入識別的重算方式)已與本機 Q8 核對相符。八組尚未完成本機整檔驗證或推論測試。
 
 ## 模型放在哪裡
 
@@ -25,11 +37,11 @@ LayerFerry 是為 Windows x64 本機 **Qwen4 MoE** 設計的文字推論引擎�
 | RAM／CPU | 只快取近期查到的 n-gram 列並中轉資料。顯存不足時可接手部分專家或舊 KV 頁 |
 | 硬碟 | 20.266 GiB 的 PLE n-gram 大表留在 GGUF 第二片。每個 token 查 16 列，缺少的列按需讀取 |
 
-正式 Q8 有 40 個主層，每層從 256 位路由專家選 8 位，另有一個共享分支。Tiny 有 8 層，每層從 32 位選 8 位。上述顯存只計正式模型權重，尚須預留狀態、工作區與傳輸緩衝。
+上述正式版本都有 40 個主層，每層從 256 位路由專家選 8 位，另有一個共享分支。Tiny 有 8 層，每層從 32 位選 8 位。上表顯存只計本機 Q8 主幹權重，尚須預留狀態、工作區與傳輸緩衝。
 
 ## 研究結果
 
-2026-12-18 本機 Strata 的啟動紀錄顯示兩卡分別負責 21 和 19 層。依模型目錄試算，若保留完整主網路、1M 位置的 INT8 KV、索引和循環矩陣，單序列約需 47.76 GiB，已超過雙卡容量。先測 20+20 與 21+19，再評估把部分 KV 或冷專家移到主機。實際效能、顯存峰值與長文品質仍待驗證。
+2026-12-18 本機 Strata 的啟動紀錄顯示兩卡分別負責 21 和 19 層。依本機 Q8 模型目錄試算，若保留完整主網路、1M 位置的 INT8 KV、索引和循環矩陣，單序列約需 47.76 GiB，已超過雙卡容量。先測 20+20 與 21+19，再評估把部分 KV 或冷專家移到主機。實際效能、顯存峰值與長文品質仍待驗證。
 
 [Strata v0.2.35 原始碼對照](docs/strata-audit.md)涵蓋 64 組模組，列出可沿用的設計、缺口及驗收依據。首輪優先查證實際載入的 CUDA 核心、磁碟查表是否仍建立整表副本，以及轉換精度、暫存和輸出列造成的顯存峰值。
 
@@ -44,9 +56,9 @@ LayerFerry 是為 Windows x64 本機 **Qwen4 MoE** 設計的文字推論引擎�
 | 設計 | 要解決的問題 |
 | --- | --- |
 | [01 專案結構與模組介面](docs/design/01-modules.md) | Rust 和 CUDA 如何交接資料，誰負責執行、取消和回收？ |
-| [02 Qwen4 MoE 權重載入與文字輸入](docs/design/02-gguf.md) | 如何驗證 Tiny 三檔、Q8 兩片、張量形狀、詞表和分詞？ |
+| [02 Qwen4 MoE 權重載入與文字輸入](docs/design/02-gguf.md) | 如何驗證 Tiny 三檔、各版 GGUF 兩片、張量形狀、詞表和分詞？ |
 | [03 記憶體預算與自動配置](docs/design/03-placement.md) | 如何決定雙卡切點、各卡專家數和主機需求，空間不足時如何回報？ |
-| [04 CPU／GPU 專家調度](docs/design/04-experts.md) | 如何分派每層選出的專家、合併加權結果並量測等待？ |
+| [04 CPU／GPU 專家調度](docs/design/04-experts.md) | 如何解碼混合投影、分派每層選出的專家、合併加權結果並量測等待？ |
 | [05 KV Cache 與長上下文](docs/design/05-context.md) | 如何分頁、取回遠端歷史，並在取消或編輯時還原完整狀態？ |
 | [06 MoE 模型分配與硬碟查表](docs/design/06-model-placement.md) | 每個權重放在哪裡，何時從磁碟讀取，顯存或 RAM 不足時調整哪些項目？ |
 | [07 啟動、資源調度與故障恢復](docs/design/07-runtime.md) | 怎麼確認實際執行版本、協調預取與必要傳輸，取消或故障時如何回收？ |
