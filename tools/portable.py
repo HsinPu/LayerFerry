@@ -64,7 +64,7 @@ def index_paths(paths):
         require(not any(part.startswith(".env") for part in parts), "local configuration in index")
         require(
             Path(name).suffix.lower() in {".md", ".rs", ".py", ".ps1", ".txt", ".toml", ".lock", ".csv"}
-            or name in {".gitignore", ".gitattributes"},
+            or name in {".gitignore", ".gitattributes", "tests/reference/offline_sources.json"},
             "unexpected indexed file type",
         )
 

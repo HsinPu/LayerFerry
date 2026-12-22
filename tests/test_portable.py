@@ -50,6 +50,7 @@ class Portable(unittest.TestCase):
             ".local/tool",
             "target/extra",
             "test/results.jsonl",
+            "tests/reference/private.json",
         ]:
             with self.assertRaises(ValueError):
                 self.p["index_paths"]([*paths, bad])
@@ -57,6 +58,9 @@ class Portable(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.p["index_paths"](bad)
         self.p["index_paths"](paths)
+        self.p["index_paths"](
+            [*paths, "tests/reference/requirements.lock", "tests/reference/offline_sources.json"]
+        )
 
     def test_reject_different_frozen_exe(self):
         path = SCRIPT.parents[1] / "tests/check_portable.py"

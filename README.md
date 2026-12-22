@@ -2,6 +2,14 @@
 
 LayerFerry 是為 Windows x64 本機 **Qwen4 MoE** 設計的推論引擎。**從 v0.1.0 起，已能用 Rust 在 CPU 載入 [Tiny Qwen4](https://huggingface.co/tiny-random/qwen4-moe)，接收 token ID 並逐步生成。** 這個模型使用隨機權重，適合驗證整個計算流程，輸出沒有可用的對話語意。
 
+**v0.1.30** [CPU 雙模式驗收、續跑與測速](docs/tiny-cpu.md#v0130-cpu-基準與續跑)：短例 31/31，完整穩定 50/50、原生 48/50；保留失敗，尚未放行 CUDA。
+
+**v0.1.26** [K06 短例自動驗收](docs/tiny-cpu.md#v0126-k06-短例驅動)：Rust 預檢固定 schema 2，開發工具串接雙跑驗檔、合成、離線重建與 31 個 CPU 短例。
+
+**v0.1.25** [雙環境長序列重建](docs/tiny-cpu.md#v0125-y12-長序列重建)：4,096＋128 通過，原生 2052、2053 仍有差異。
+
+**v0.1.24** [離線重建參考環境](docs/tiny-cpu.md#v0124-y12-離線重建)：兩個新環境各 31 份短例與先前封存結果一致。Python 僅用於驗證。
+
 **v0.1.23** 新增 [P1 合成參考檢查](docs/tiny-cpu.md#v0123-p1-合成參考)，重建 52 列及六種首差負例。只供測試，不改正式推論路徑。
 
 **v0.1.22** [雙來源選擇與切換](docs/tiny-cpu.md#v0122-s08-01-雙來源切換)：可攜版請保留 `layerferry.exe` 原名；改名後請用 `--model-dir` 明確指定來源。

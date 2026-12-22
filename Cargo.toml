@@ -1,6 +1,6 @@
 [package]
 name = "layerferry"
-version = "0.1.23"
+version = "0.1.30"
 edition = "2024"
 rust-version = "1.99"
 description = "Offline Tiny Qwen4 MoE inference and validation"

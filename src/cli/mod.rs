@@ -1,6 +1,7 @@
 mod args;
 #[cfg(test)]
 mod cancel_tests;
+mod plan;
 mod roots;
 #[cfg(test)]
 mod source_tests;
@@ -48,6 +49,7 @@ fn dispatch(exe: &Path, argv: Vec<OsString>, completed: &mut Option<u8>) -> Resu
         .io(e)
     })?;
     match command {
+        Command::Plan(path) => print_json(&plan::preview(&path)?)?,
         Command::Help => println!("{}", args::HELP),
         Command::Version => println!("layerferry {}", env!("CARGO_PKG_VERSION")),
         Command::Infer {

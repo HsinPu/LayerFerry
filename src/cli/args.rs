@@ -6,12 +6,14 @@ pub(super) const HELP: &str = "LayerFerry — Tiny Qwen4 MoE (Rust CPU, fixed to
       [--models-root ABS | --model-dir ABS] [--trace] [--logits]
   layerferry test tiny verify --suite ABS --out NEW_ABS
       [--models-root ABS] [--project-root ABS]
+  layerferry test tiny plan --suite ABS (schema 2 preview only)
   layerferry --version
 Zero new tokens observes the next-token scores without sampling.
 --trace and --logits include the final processed row only.";
 pub(super) enum Command {
     Help,
     Version,
+    Plan(PathBuf),
     Infer {
         ids: Vec<u32>,
         limit: usize,
@@ -43,12 +45,13 @@ pub(super) fn parse(args: Vec<OsString>) -> Result<Command> {
         Some("--help" | "-h") if words.len() == 0 => return Ok(Command::Help),
         Some("--version" | "-V") if words.len() == 0 => return Ok(Command::Version),
         Some("tiny") if words.next().as_deref() == Some("infer") => true,
-        Some("test")
-            if words.next().as_deref() == Some("tiny")
-                && words.next().as_deref() == Some("verify") =>
-        {
-            false
-        }
+        Some("test") if words.next().as_deref() == Some("tiny") => match words.next().as_deref() {
+            Some("verify") => false,
+            Some("plan") if words.len() == 2 && words.next().as_deref() == Some("--suite") => {
+                return Ok(Command::Plan(PathBuf::from(words.next().unwrap())));
+            }
+            _ => return Err(Error::option("argv", "unknown test target or options")),
+        },
         _ => return Err(Error::option("argv", "unknown command, see --help")),
     };
     let mut opts = BTreeMap::new();

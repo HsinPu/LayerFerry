@@ -19,7 +19,7 @@ $result = & $exe tiny infer --ids "42" --max-new-tokens 8 | ConvertFrom-Json
 $result.generated_ids -join ", "
 ```
 
-目前預期版本為 `layerferry 0.1.23`，輸出為 `14510, 147909, 106987, 195814, 183478, 130744, 195814, 216620`。第一個 ID 的原始分數約為 `0.13725555`。每個原生指令結束碼應為 0。出錯時直接看標準錯誤的 JSON，先查 `category`、`code`、`reason`。
+目前預期版本為 `layerferry 0.1.30`，輸出為 `14510, 147909, 106987, 195814, 183478, 130744, 195814, 216620`。第一個 ID 的原始分數約為 `0.13725555`。每個原生指令結束碼應為 0。出錯時直接看標準錯誤的 JSON，先查 `category`、`code`、`reason`。
 
 - [下載工具](../tools/fetch-tiny.ps1)只取得 `config.json`、`generation_config.json`、`model.safetensors`。先在暫存檔核對 SHA-256，既有檔案不符會保留原檔並中止。也可自行放入同版的[三檔](design/02-gguf.md#tiny-qwen4-來源與張量驗證)，省略下載。
 - 預設目錄為專案根下的 `models/Tiny-Qwen4/`。開發版從 `target/cpu/x86_64-pc-windows-msvc/{debug,release}/layerferry.exe` 的完整後綴定位。移出專案時可在執行檔旁放 `layerferry.portable`，內容為 ASCII 的 `layerferry-portable-v1` 加一個 LF，並將 `models/` 放在旁邊。
@@ -106,7 +106,7 @@ $data = [ordered]@{
 這一節只在開發時需要。使用兩個獨立於 Rust 的上游 CPU 路徑。A 每次從完整前綴重算，B 累積分塊快取。短生成每一步都核對 A 與 B。長生成由 B 逐步選 128 次，最後再把 4,096 個輸入和前 127 個輸出交給 A，一次重算第 4,223 個位置。
 
 1. 在專案和模型庫外準備 CPython 3.12.10 x64 的獨立環境。版本取自 [requirements.txt](../tests/reference/requirements.txt)。另備 `torch==2.14.0+cu126` 和 [Transformers 原始封存檔](https://codeload.github.com/huggingface/transformers/zip/810061e9e7a4f93ba6278e33b05e996a84d1a4e8)，後者在本機取得的 SHA-256 是 `dcfed60eee428905430f65ee5660763c6773f8488ae054d39aade9d2fbf5578a`。原生模型檔摘要會在載入前再次檢查。torch 只用 CPU。
-2. 以下以已備妥合適 torch wheel、Transformers 封存檔及所需套件快取為例。`D:\lf-ref`、`D:\lf-wheels` 請替換為實際的外部目錄。若環境已備妥可直接從下一段開始。此處是版本清單，完整的 [Y12 wheel 雜湊鎖](design/07-runtime.md#y12-參考環境與離線重建)仍待交付。
+2. 以下以已備妥合適 torch wheel、Transformers 封存檔及所需套件快取為例。`D:\lf-ref`、`D:\lf-wheels` 請替換為實際的外部目錄。若環境已備妥可直接從下一段開始。這是舊版手動流程，不能代替 [Y12 雜湊鎖與離線重建](#v0124-y12-離線重建)。
 
 ```powershell
 $work = "D:\lf-ref"
@@ -140,6 +140,135 @@ if ($LASTEXITCODE) { throw "Stable comparison failed" }
 ```
 
 不加延伸選項時有 31 個短檢查點。`--extended` 加入 18 個長度邊界，`--long-decode` 再加入一次 4,096＋128。每個檢查點每條路徑各有 61 個陣列，含末列完整 logits、隱藏向量、PLE 列、八層各七項及兩個 QSA 選列集合。QSA 排除 padding 後按位置比較。整數須相等，浮點須有限，逐元素允差為 `1e-5 + 1e-5 × abs(參考值)`。每步生成另驗 ID、分數與位置，並檢查 forward 次數、模型和布局身分。
+
+## v0.1.30 CPU 基準與續跑
+
+本次合併 v0.1.27–30 的工作，未另發中間版。`test tiny plan` 增加固定九節點預檢；實際排程由開發用 [phase1.py](../tests/phase1.py) 完成。正式推論不呼叫 Python。**不把已知失敗視為容許差異。** 兩種選列分開比較，原生出現數值差異時仍要執行穩定組。以 v0.1.26 已封存的兩份報告為分類基準，依完整差異紀錄（檔名、路徑、欄位、首差位置、數值及錯誤數等）逐筆計重複次數，不只比失敗數；已知、新增、消失分別統計。無論是否已知，當次有數值差異仍回 1。
+
+### 重跑條件
+
+同一 Windows CPU 開發機、固定三檔、下節 K06/Y12 來源與外部環境，以及 `%LOCALAPPDATA%/LayerFerry/v0126-k06-01/verified/{native,stable}.json`。分類基準不是生成參考的輸入。需在專案根目錄以既有 `.local/activate.ps1` 啟用 Rust 1.99.1，建置正式 CPU 版及測速用 Rust example。正式 EXE 選用本次驗收時的同一份，重新建置後須另開批次。
+
+```powershell
+. ./.local/activate.ps1
+$base = Join-Path $env:LOCALAPPDATA 'LayerFerry'
+$py = "$base/ref312/Scripts/python.exe"
+$job = Join-Path $base ('p1-' + [guid]::NewGuid().ToString('N').Substring(0,10))
+New-Item -ItemType Directory -Path $job -ErrorAction Stop | Out-Null
+cargo build --release --frozen --no-default-features --example cpu_baseline
+if ($LASTEXITCODE) { throw 'benchmark build' }
+& $py -I tools/portable.py --out "$job/package"
+if ($LASTEXITCODE) { throw 'CPU release build' }
+& $py -I tests/test_phase1.py
+if ($LASTEXITCODE) { throw 'unit tests' }
+& $py -I tests/phase1.py --prepare --out "$job/refs"
+if ($LASTEXITCODE) { throw 'reference checkpoint' }
+$pin = Read-Host 'CHECKPOINT SHA-256'
+& $py -I tests/phase1.py --resume "$job/refs" --pin $pin --out "$job/candidate"
+$code = $LASTEXITCODE
+if ($code -notin 0,1) { throw 'incomplete run' }
+$resultPin = Read-Host 'candidate batch SHA-256'
+& $py -I tests/phase1.py --audit --out "$job/candidate" --pin $resultPin
+if ($LASTEXITCODE -ne $code) { throw 'unexpected audit result' }
+if ($code) { throw 'numerical failure retained' }
+```
+
+### 邊界
+
+`--prepare` 實際跑 T00 雙驗、P1、短例對照、雙環境兩種長例重建及末列交叉檢查。完成後另存終端機提供的外部摘要。`--resume` 只引用完整通過的參考批次，驗執行檔、腳本、環境識別、模型、證據清冊與 T00 撤銷紀錄，使用全新輸出。原批次移動、損毀、未封存、已失敗或條件改變時不可重用。中斷在參考批次完成前須整批重跑；中斷在候選階段須從已驗證的參考批次重新開始，不是 token 級恢復。`--audit` 唯讀，也檢查父批次；失敗報告驗封成功仍回 1。無完整報告不算通過。這是開發機的批次續跑，不是完整 Z11/K17。尚未實作 OS 級隔離、整棵程序樹回收及即時硬配額。CUDA 入場採保守判定，尚未完成的規格關卡列為阻擋項，不會由測速數字自動解除。
+
+### 批次封存格式 v2
+
+封存時把原始目錄的解析後絕對路徑、裝置與目錄 ID 一起納入外部摘要。`--resume` 和 `--audit` 驗證原件及其父批次；移動、異地複製、換掉原路徑的目錄或使用撤銷前的副本都不可沿用。舊封存沒有位置資訊，僅供歷史查閱，不可補簽；請用 `--prepare` 另開新目錄重建。本節下方效能與數值結果為修正前的 v0.1.30 實測，未用來驗證新版封存。重測：`& $py -I tests/test_phase1.py`，另以副本和原摘要測試續跑及複查，兩者應回 4。
+
+### 本機基準與入場判定
+
+2026-12-22，Windows 10 19045 x64、雙 Xeon E5-2697 v4、Rust 1.99.1 release 無預設功能、固定 Tiny 隨機權重、CPU FP32。未關閉其他服務、未固定核心；數值是本機觀察，不是跨機效能門檻。CLI SHA-256 `c4d992d6961871f950adb78979a5c7de6353cf039b14fd302ebabc3f7150b551`；Rust example `566764d15da0e9b370a883cbf4537f973859061e899cb2ef1e33c91eafee32df`。
+
+- `cpu_baseline` 以三個不同程序各載入一次，對 `[42]` 生成 32 個 ID，再用同一組權重與空序列重跑，六筆 ID 均與 CLI 一致。模型載入中位 153.51 ms；不含載入、輸出及啟動的首請求中位 436.97 tokens/s，同程序第二次 448.78 tokens/s。不是清空 OS 快取、純 decode 或正式模型效能。
+- 另用 CLI 啟動三次，`--chunk-size 512 --max-new-tokens 128`，輸入封存 `long-decode-127.npz` 的 4,096 個 prompt IDs，未輸出 trace 或完整 logits。以父程序 `perf_counter_ns` 包住啟動至取得完整輸出，20.863、20.018、20.254 秒；三次 128 IDs 完全一致。計時包含載入及前綴，與短測口徑不同。
+- 參考批有 337 檔；兩套離線環境分別通過兩組各 50 個末列比對。另啟程序從封存參考續跑：穩定 50/50、原生 48/50。2052 和 2053 共 78 處與 v0.1.26 完全相同，新增 0；首差為 2052 的 A 路 logits[2]。兩份報告與另跑的正式 CLI 比對報告逐 byte 一致。候選批和重查皆回 1，沒有改寫原生結果。
+- 未封批、錯誤摘要、失敗父批及遭修改的報告副本皆回 4。Rust 114、Python 154。CUDA 入場未通過；除數值差異外還有 T00 故障時序、Y03、系統隔離、Y07 與狀態覆蓋複核、完整 Rust 驅動及 T09。
+
+## v0.1.26 K06 短例驅動
+
+`test tiny plan --suite ABS` 是 Rust 唯讀預檢，僅回 `PLAN_ONLY` 和原件摘要，不啟動程序、不驗檔、不授予通過。只接受 K06 CPU short v1 的固定 schema 2 四節點圖；未知欄、重複鍵、跳過依賴、注入、變更重複次數或外部程式均拒絕。T00 `verify` 仍只收 schema 1。
+
+[開發測試驅動](../tests/k06_cpu.py)使用受信任的本機 checkout、CPU release 執行檔和外部 `ref312`、`y12-A-01`、`y12-B-01`、`v0116-head-01/native`。不從清單載入程式。需有下節離線環境、封存參考及固定三檔，從專案根執行。ZIP 只有預檢與原有命令，不含 Python 驅動。
+
+```powershell
+$base = Join-Path $env:LOCALAPPDATA 'LayerFerry'
+$py = "$base/ref312/Scripts/python.exe"
+$exe = 'target/cpu/x86_64-pc-windows-msvc/release/layerferry.exe'
+$job = Join-Path $base ('k06-' + [guid]::NewGuid().ToString('N').Substring(0,12))
+New-Item -ItemType Directory -Path $job -ErrorAction Stop | Out-Null
+& $py -I tests/k06_cpu.py --init --suite "$job/plan.json"
+if ($LASTEXITCODE) { throw 'init' }
+& $exe test tiny plan --suite "$job/plan.json"
+if ($LASTEXITCODE) { throw 'plan' }
+& $py -I tests/k06_cpu.py --suite "$job/plan.json" --out "$job/run"
+if ($LASTEXITCODE) { throw 'inspect run logs' }
+# $pin 使用上一步 receipt 行的摘要，獨立保存；不要從待查報告自行推定。
+$pin = Read-Host 'receipt SHA-256'
+& $py -I tests/k06_cpu.py --out "$job/run" --recheck $pin
+if ($LASTEXITCODE) { throw 'receipt' }
+```
+
+流程：兩個 T00 獨立批次 → P1 合成 → 兩環境各 31 個原生短例 → 正式 CLI 逐例比對。`result.json` 記輸入、逐站退出碼、首差及證據摘要；沒有終態不可算通過。重查需要同一 exe，重讀檔案清冊與 T00 撤銷標記，不重跑推論。退出 1 為已確認比對差異、2 為無效計畫或參數、3 為外層逾時、4 為執行或證據錯誤。限 900000 ms、536870912 bytes；分段檢查，非 OS 硬配額，未實作整個子程序樹回收、完整 Z11 續跑或 Rust 原生排程。
+
+2026-12-22 Windows x64 雙 Xeon E5-2697 v4，固定 Tiny、Rust 1.99.1 release CPU `b2bc2c0f3e0d2e8bc32d95c8fa7e505fe615a975e6bb2c6c8d812be981e501d9`。短例 31/31，最大 logits 絕對差 7.46e-8 以內。107 項證據重查成功，副本改一 byte 或給錯摘要回 4；15 個無效 CLI 測試回 2。另跑 FP32 原生 48/50、穩定 50/50，2052、2053 共 78 處差異與前版相同。Rust 113、Python 144。短例不取代 T01/T02 完整驗收。
+
+## v0.1.25 Y12 長序列重建
+
+沿用下節兩個獨立安裝的環境，另開輸出目錄。`$py` 是已有 NumPy 的參考環境，`$a`、`$b` 為兩個含 `venv` 的安裝根目錄。`$refs` 指向封存 native、stable 的共同父目錄。範例採本次外部目錄名稱。
+
+```powershell
+$base = Join-Path $env:LOCALAPPDATA 'LayerFerry'
+$py = "$base/ref312/Scripts/python.exe"
+$a = "$base/y12-A-01"
+$b = "$base/y12-B-01"
+$refs = "$base/v0116-head-01"
+$job = Join-Path $base ('long-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $job -ErrorAction Stop | Out-Null
+& $py -I tests/reference/test_offline_env.py
+if ($LASTEXITCODE) { throw 'unit tests' }
+foreach ($mode in 'native','stable') {
+    & $py -I tests/reference/offline_replay.py $a $b "$refs/$mode" "$job/$mode" --mode $mode
+    if ($LASTEXITCODE) { throw "replay $mode" }
+    foreach ($side in 'a','b') {
+        & $py -I tests/reference/check_offline_long.py "$job/$mode/$side/$mode" $mode "$job/$side-$mode.json"
+        if ($LASTEXITCODE) { throw "last row $mode $side" }
+    }
+}
+```
+
+2026-12-22 Windows x64 雙 Xeon E5-2697 v4，Tiny 固定三檔、FP32、上游 CPU 單執行緒。兩環境各自重建兩種選列，各 50 份 NPZ 與原封存逐檔相符。每個檢查點核對完整前綴與快取末列各 61 欄；選列去除 -1 後依位置比，專家 ID 不改序。4,096 輸入分塊 512，快取生成 128 個 ID；只在最後一次重算完整 4,223 個已處理 token，預測 77697。不是每一步冷重算或完整快取狀態資格。生成時若捕捉到受監看的 Python 連線事件，即使程式吞例外也拒收；不等於 OS 斷網。
+
+另用 Rust 1.99.1 release CPU `1a314448dd844ef31e73b55ebe6a61fa7f43882438ee6994e0a4cf462dad6157` 對照同摘要的封存參考，長生成兩組皆通過，末列 logits 最大絕對差原生 4.03e-7 以內、穩定 3.73e-8 以內。原生整體仍為 48/50（2052、2053 共 78 處差異），穩定 50/50。Rust 112、Python 140；不取代 Y03、Y11 或 K06。
+
+## v0.1.24 Y12 離線重建
+
+僅供開發驗收，不是 Rust 執行相依。[鎖檔](../tests/reference/requirements.lock)逐項固定 43 個套件（含 pip），[來源清單](../tests/reference/offline_sources.json)列 wheel 檔名、平台標籤、網址、建置工具、Python 安裝檔與原始碼摘要。材料置於專案外 `%LOCALAPPDATA%/LayerFerry/offline-y12-312-01`，只需 `wheels/`、`build-tools/`、`python-3.12.10-amd64.exe` 和 `transformers.zip`。勿把整個建置環境或套件上傳。單是 torch wheel 即超過 2 GiB，屬外部唯讀安裝來源，不是逐次驗收輸出。
+
+來源：官方 Python 安裝檔的 Authenticode 簽章有效；PyPI wheel 對照版本 JSON，torch 對照官方 cu126 索引。Transformers 從既存 codeload ZIP 建置，核對 ZIP 摘要、提交註解及 modeling 原始碼，並非 Git checkout 驗 HEAD。在獨立 CPython 3.12.10 x64 建置環境固定 pip 25.0.1、setuptools 84.2.1、wheel 0.48.0、packaging 26.4，`SOURCE_DATE_EPOCH=1704067200`，以 `pip wheel --no-index --no-deps --no-build-isolation --use-pep517` 建輪。重裝用已封存的 wheel，重建 wheel 若雜湊不同不得直接沿用鎖檔。
+
+[安裝器](../tests/reference/offline_env.py)先後核對安裝材料、新建 venv、`--no-index --require-hashes --only-binary=:all:`、`pip check` 和套件清冊。[雙環境重放](../tests/reference/offline_replay.py)用空 HF 快取、離線旗標、Python socket 稽核阻擋連線及 DNS，非作業系統斷網沙箱。從專案根目錄執行，`$previous` 必須是已核實的完整 native 參考，不是候選輸出。每次另開新目錄，兩份 venv 需另備磁碟空間。
+
+```powershell
+$base = Join-Path $env:LOCALAPPDATA 'LayerFerry'
+$kit = Join-Path $base 'offline-y12-312-01'
+$previous = Join-Path $base 'v0116-head-01/native'
+$job = Join-Path $base ('y12-' + [guid]::NewGuid().ToString('N').Substring(0,12))
+New-Item -ItemType Directory -Path $job -ErrorAction Stop | Out-Null
+foreach ($n in 'a','b') {
+    py -3.12 -I tests/reference/offline_env.py --kit $kit --dest "$job/$n"
+    if ($LASTEXITCODE) { throw 'Install failed' }
+}
+py -3.12 -I tests/reference/offline_replay.py "$job/a" "$job/b" $previous "$job/proof"
+if ($LASTEXITCODE) { throw 'Replay failed' }
+```
+
+2026-12-22 Windows x64 雙 Xeon E5-2697 v4，兩個全新環境清冊同為 `af68d1694eb9e331fc4122e5d104718222c03c9c76da947d6be495724117e678`。Tiny 無快取及快取短例共 31 份 NPZ，每個環境都和先前參考的摘要相同。未以新環境核發長例、原生 Y03 或 K06。另用 Rust 1.99.1 release CPU `ad95f613a0f74c5a75ad26811740ac2299e2aba238dfed488d15a442c079fac8` 重跑 FP32 對照，原生 48/50、穩定 50/50，與 v0.1.23 除 exe 摘要外相同。Rust 112、Python 134；未重做 Y11 雙選擇器比較。
 
 ## v0.1.23 P1 合成參考
 

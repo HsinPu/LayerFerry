@@ -1,5 +1,15 @@
 # LayerFerry 開發紀錄
 
+- v0.1.30 推送前修正：phase1 封存格式 v2 綁定目錄位置與身分。舊 v0130-phase1-01 及其摘要保留為歷史，不能直接續跑或當成修正版證據；下次需重新 --prepare。
+
+- 2026-12-22 v0.1.30 [CPU 基準](docs/tiny-cpu.md#v0130-cpu-基準與續跑)：`%LOCALAPPDATA%/LayerFerry/v0130-phase1-01/verified/summary.json` SHA-256 `b34c370f17138aba48b17c823ac588fcba9299434eb4acf46f875baec7c94798`。`references` 完整，另啟程序續跑 `candidate` 和 audit 都 FAIL 1；兩個原生失敗與 78 處差異全相同，穩定 50/50。Rust 114、Python 154。不可重用失敗批；CUDA 仍受 T00–T02 阻擋。先處理 Y03 原生參考資格，不放寬容差。
+
+- 2026-12-22 v0.1.26 [K06 短例](docs/tiny-cpu.md#v0126-k06-短例驅動)：`%LOCALAPPDATA%/LayerFerry/v0126-k06-01/verified/summary.json` SHA-256 `a7ddbc47623164c7a56d191c193d521a6a73a870ae27096188fb9fcef195955a`。採 `final/result.json`，非試跑 short 或破壞副本 damage。Rust plan 只預檢；外部測試驅動 31/31、複查通過。下一步整合長例雙選列和失敗封存，保留 Y03 缺口。
+
+- 2026-12-22 v0.1.25 [Y12 長序列](docs/tiny-cpu.md#v0125-y12-長序列重建)：`%LOCALAPPDATA%/LayerFerry/v0125-long-01/verified/summary.json` SHA-256 `d89acf8c2251c3828856c8ded57c93da7d8d8f55218f0c0c340bde8df5276fb9`。兩環境雙選列各 50 份重建及末列比對成功，Rust 原生 48/50、穩定 50/50，未改數值路徑。下一步 K06 schema 2，保留 Y03 原生長例及 OS 隔離缺口。
+
+- 2026-12-22 v0.1.24 [Y12](docs/tiny-cpu.md#v0124-y12-離線重建)：`%LOCALAPPDATA%/LayerFerry/v0124-y12-01/verified/summary.json` SHA-256 `cb5961ce8c25c68104b52248175216708d42b09c54d0e1a77924d77c6c98d0e4`。外部 offline-y12-312-01、y12-A-01、y12-B-01 各 43 項，兩環境各 31 份 NPZ 符合封存 native。Rust 112、Python 134。下一步 Y12 長序列重放、K06 schema 2；保留原生 Y03 長例未合格。
+
 - 2026-12-22 v0.1.23 [T01 V1](docs/tiny-cpu.md#v0123-p1-合成參考)：`%LOCALAPPDATA%/LayerFerry/v0123-p1-01/verified/summary.json` SHA-256 `54b520d285a30d686982d5d33f90c3620cfea3915e40969f78df759af6ef1c7f`。合成 52 列、117 抽查與六負例、16 組分段重放通過，兩次五檔相同。Rust 112、Python 129，Tiny FP32 原生 48/50、穩定 50/50。下一步 Y12 離線安裝材料與環境核對，保留原生 Y03 長例缺口。
 
 - 2026-12-22 v0.1.22 [S08-01](docs/tiny-cpu.md#v0122-s08-01-雙來源切換)：`%LOCALAPPDATA%/LayerFerry/v0122-roots-01/verified/summary.json` SHA-256 `df050da463be8cfc55c60ec804082899f10dc1e6e6db3fba179ede33aaae8e21`。修正改名後誤認可攜根。兩組同碟檔案，A/B/A/B 未選根零開檔零讀取、正式 CLI 11 案與兩組雙跑。Rust 112、Python 121。FP32 原生 48/50、穩定 50/50。下一步依 T01 補 52 列合成參考與六種首差負例，不將同碟當成 K17。

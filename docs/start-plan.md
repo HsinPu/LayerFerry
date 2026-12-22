@@ -1,6 +1,6 @@
 # LayerFerry 開工計畫
 
-2026-12-22 · **v0.1.23 已跑通 Windows x64 的 Tiny Qwen4 CPU 推論，正驗證各算子與序列狀態。** Rust 提供三檔驗證與固定 ID 貪婪生成，兩條命令各自回報結果。先看[怎麼執行、驗證結果和現有限制](tiny-cpu.md)。CUDA 和正式 GGUF 仍在後續階段。
+2026-12-22 · **v0.1.30 已跑通 Windows x64 的 Tiny Qwen4 CPU 推論，正驗證各算子與序列狀態。** Rust 提供三檔驗證與固定 ID 貪婪生成，兩條命令各自回報結果。先看[怎麼執行、驗證結果和現有限制](tiny-cpu.md)。CUDA 和正式 GGUF 仍在後續階段。
 
 [架構總覽](architecture.md) · [八章與驗收索引](architecture.md#詳細設計與驗收索引) · [十二項複查](architecture.md#開工前十二項核對) · [固定三檔](design/02-gguf.md#tiny-qwen4-來源與張量驗證) · [398 筆來源清單](tiny-qwen4-tensors.csv)
 
@@ -21,7 +21,7 @@
 | 項目 | 已驗證 | 仍需補齊 |
 | --- | --- | --- |
 | T00 驗檔 | 三檔、398 筆帳、模型識別、[三種選路各雙跑及退出碼核對](tiny-cpu.md#v0117-t00-監看與-cpu-缺口)、損毀及檔案保護測試、[K02 寫入中斷與撤銷](tiny-cpu.md#v0118-k02-中斷與撤銷)、[K04 外部逾時與鎖回收](tiny-cpu.md#v0119-k04-外部逾時)、[K04 內部取消與重試](tiny-cpu.md#v0120-k04-內部取消)、[S08-10 CPU 可攜版](tiny-cpu.md#v0121-windows-cpu-可攜版)、[S08-01 同碟兩份實檔](tiny-cpu.md#v0122-s08-01-雙來源切換) | 其餘 K01–K05 故障時序；異碟另依 K17 |
-| T01 對照 | 兩個隔離環境重建完整前綴 A、分塊快取 B，保留上游原生與穩定選擇兩組結果；Y03 已核短例及長例穩定組，另驗[同分邊界與快取](tiny-cpu.md#v0112-qsa-同分選列)、[合成 52 列與六個負例](tiny-cpu.md#v0123-p1-合成參考) | 未修改原生長例仍未合格、含雜湊的完整離線安裝材料、正式 schema 2 驅動 |
+| T01 對照 | 兩個隔離環境重建完整前綴 A、分塊快取 B，保留上游原生與穩定選擇兩組結果；Y03 已核短例及長例穩定組，另驗[同分邊界與快取](tiny-cpu.md#v0112-qsa-同分選列)、[合成 52 列與六個負例](tiny-cpu.md#v0123-p1-合成參考)、[Y12 離線材料與雙環境短例](tiny-cpu.md#v0124-y12-離線重建)、[雙環境長例](tiny-cpu.md#v0125-y12-長序列重建)、[schema 2 預檢與外部短例驅動](tiny-cpu.md#v0126-k06-短例驅動)、[雙模式自動驗收與批次續跑](tiny-cpu.md#v0130-cpu-基準與續跑) | 未修改原生長例仍未合格、系統層隔離、Rust 完整 schema 2 驅動 |
 | T02 候選 | FP32 4,096＋128、強制重放、短序列停止注入、[Y11 碼字與混合短例](tiny-cpu.md#v014-y11-混合精度測試)、[混合長例](tiny-cpu.md#v015-y11-長序列與路由)、K07/X04 編碼測例、[Z05 雙端 CPU 模擬](tiny-cpu.md#v016-z05-cpu-雙端派送)、[Z06 固定重放全歷史核對與留存預算](tiny-cpu.md#v017-z06-串流核對與留存)、[Y03 固定重放的原票觀察、另切分段與回滾](tiny-cpu.md#v018-y03-分段與冷重算)、[Y07 RoPE 與 QSA 單站、串接及遮罩](tiny-cpu.md#v019-y07-rope-與-qsa)、[Y07 GDN 六層單站、整段及分段](tiny-cpu.md#v0110-y07-gdn)、[Y07 嵌入查表與 34 站 RMSNorm](tiny-cpu.md#v0111-y07-embedding-與-rmsnorm)、[Y07 HC 四路混合與注入](tiny-cpu.md#v0113-y07-hc)、[Y07 MoE 路由與專家](tiny-cpu.md#v0114-y07-moe)、[Y07 RAM PLE 逐站與分段](tiny-cpu.md#v0115-y07-ple)、[Y07 LM Head 全詞彙與雙停止 ID](tiny-cpu.md#v0116-y07-lm-head) | 原生選列差異、Y07 放行矩陣與故障覆蓋複核、其餘序列狀態驗收、正式測試清單與 T09 報告 |
 | T03 以後 | 保留設計及既有離線資料 | 單卡、雙卡、CPU 分流、磁碟查表、KV 外移及正式 GGUF |
 
