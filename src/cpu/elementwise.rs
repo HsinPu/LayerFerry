@@ -64,16 +64,23 @@ pub(crate) fn causal<const D: usize>(
     weights: &[f32],
     dilation: usize,
 ) -> [f32; D] {
+    causal_raw(past, current, weights, dilation).map(silu)
+}
+
+pub(crate) fn causal_raw<const D: usize>(
+    past: &mut [[f32; D]],
+    current: &[f32; D],
+    weights: &[f32],
+    dilation: usize,
+) -> [f32; D] {
     assert_eq!(past.len(), 3 * dilation);
     assert_eq!(weights.len(), 4 * D);
     let out = std::array::from_fn(|i| {
         let w = &weights[4 * i..4 * i + 4];
-        silu(
-            w[0] * past[0][i]
-                + w[1] * past[dilation][i]
-                + w[2] * past[2 * dilation][i]
-                + w[3] * current[i],
-        )
+        w[0] * past[0][i]
+            + w[1] * past[dilation][i]
+            + w[2] * past[2 * dilation][i]
+            + w[3] * current[i]
     });
     past.rotate_left(1);
     past[3 * dilation - 1] = *current;

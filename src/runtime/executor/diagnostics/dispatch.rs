@@ -52,7 +52,7 @@ fn pass(
             }
             let (router, shared_scale): (Vec<_>, Vec<_>) = inputs
                 .iter()
-                .map(|x| engine.graph.moe_gates(layer, x))
+                .map(|x| engine.graph.moe_gates(layer, x).unwrap())
                 .unzip();
             let masks: Vec<_> = (0..routes.len()).map(|r| plan.masks(r)).collect();
             let ids: Vec<_> = routes.iter().map(|r| r.ids).collect();

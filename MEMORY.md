@@ -1,5 +1,27 @@
 # LayerFerry 開發紀錄
 
+- 2026-12-22 v0.1.23 [T01 V1](docs/tiny-cpu.md#v0123-p1-合成參考)：`%LOCALAPPDATA%/LayerFerry/v0123-p1-01/verified/summary.json` SHA-256 `54b520d285a30d686982d5d33f90c3620cfea3915e40969f78df759af6ef1c7f`。合成 52 列、117 抽查與六負例、16 組分段重放通過，兩次五檔相同。Rust 112、Python 129，Tiny FP32 原生 48/50、穩定 50/50。下一步 Y12 離線安裝材料與環境核對，保留原生 Y03 長例缺口。
+
+- 2026-12-22 v0.1.22 [S08-01](docs/tiny-cpu.md#v0122-s08-01-雙來源切換)：`%LOCALAPPDATA%/LayerFerry/v0122-roots-01/verified/summary.json` SHA-256 `df050da463be8cfc55c60ec804082899f10dc1e6e6db3fba179ede33aaae8e21`。修正改名後誤認可攜根。兩組同碟檔案，A/B/A/B 未選根零開檔零讀取、正式 CLI 11 案與兩組雙跑。Rust 112、Python 121。FP32 原生 48/50、穩定 50/50。下一步依 T01 補 52 列合成參考與六種首差負例，不將同碟當成 K17。
+
+- 2026-12-22 v0.1.21 [S08-10](docs/tiny-cpu.md#v0121-windows-cpu-可攜版)：`%LOCALAPPDATA%/LayerFerry/v0121-portable-01/verified/summary.json` SHA-256 `3c09a2745249cbf76a65c547088d3bf076c9786882a127cda95b6f7caf9b2932`。可攜包三檔、路徑映射、靜態 CRT，13 個情境通過。Rust 109、Python 119，FP32 原生 48/50、穩定 50/50。下一步 S08-01 兩個實體來源的新租約與未選根零讀取；同機臨時搬移不當成異碟證據。
+
+- 2026-12-22 v0.1.20 [K04](docs/tiny-cpu.md#v0120-k04-內部取消)：`%LOCALAPPDATA%/LayerFerry/v0120-cancel-01/verified/summary.json` SHA-256 `cb60e001544a13f04b19eb12c0bce6b50a1078ed44babdf459806f8b99234cd8`。修正前置清單／可攜標記、完成後取消的首因與內層碼。正式 CLI 三次 CTRL_BREAK_EVENT 後四項清理為零，重跑全過。Rust 109、Python 113，FP32 原生 48/50、穩定 50/50。下一步 S08-10 可攜封裝與 CPU 依賴稽核，T00 尚未全放行。
+
+- 2026-12-22 v0.1.19 [K04](docs/tiny-cpu.md#v0119-k04-外部逾時)：`%LOCALAPPDATA%/LayerFerry/v0119-k04-01/verified/summary.json` SHA-256 `83c75e94f7a45897d64c7f505d8c7d16edae7ca191c19f3a2da960919ef923a7`。獨立測試程序逾時後實際終止，130,056 ms，鎖釋放且無第二批。正式 CLI 六次驗檔正常，Rust 106、Python 112，FP32 原生 48/50、穩定 50/50。下一步 K04 內部取消與來源釋放，外部終止不等於內部排空。
+
+- 2026-12-22 v0.1.18 [K02](docs/tiny-cpu.md#v0118-k02-中斷與撤銷)：`%LOCALAPPDATA%/LayerFerry/v0118-k02-01/verified/summary.json` SHA-256 `7593c658d76616994b617508f7a6599414bfdc73d346bcb35f042945d8779646`。寫入中斷與發布前損毀、並行讀者、監督端七種副本情境，Rust 106、Python 112。FP32 原生 48/50、穩定 50/50。下一步 K04 外部監督逾時與程序退出證據，尚未測真實強制中斷。
+
+- 2026-12-22 v0.1.17 [T00 監看](docs/tiny-cpu.md#v0117-t00-監看與-cpu-缺口)：`%LOCALAPPDATA%/LayerFerry/v0117-audit-01/verified/summary.json` SHA-256 `d2457d7a1da117a5d7f5e7cbf6f35ad92b4cb5df448bdaf34b7e65fb417c8549`。PS 5.1 轉存時先保留 Handle；三種路徑同一實體各兩次，拒八種錯誤回條及錯清單。Rust 105、Python 110；FP32 原生 48/50、穩定 50/50。下一步補 K02 發布中斷與撤銷，不把離線讀者當並行驗封。
+
+- 2026-12-22 v0.1.16 [Y07 LM Head](docs/tiny-cpu.md#v0116-y07-lm-head)：`%LOCALAPPDATA%/LayerFerry/v0116-head-01/verified/summary.json`（SHA-256 `d833269573eff92ce2b8c47b926ffe95b9054c3e47604f6849452dd37249a116`）。單站、串接各 9 列，全詞彙逐項及 argmax 通過；正式 CLI 四前綴八次通過。矩陣截短、末列溢位、錯用嵌入、錯列與雙停止 ID 已驗。Rust 105、Python 106，原生七例未變。下一步依 T00–T02 清查 CPU 驗收缺口，尚未放行 CUDA。
+
+- 2026-12-22 v0.1.15 [Y07 PLE](docs/tiny-cpu.md#v0115-y07-ple)：`%LOCALAPPDATA%/LayerFerry/v0115-ple-01/verified/summary.json`（SHA-256 `1fe8e1e8e2b2ddfe3588477f9777b6af4c91c662cc92fdabe7a60cfd6c0ec176`）。上游與 F08 共 20 列、16 欄，8 組正常與 4 組故障對照符合預期。截短表和卷積污染均可回滾重試。Rust、Python 各 100，原生七例差異未變。Y11 新增四個 PLE 欄位，`trace-compat.json` 核對 261 筆舊欄位。下一步 LM Head 全詞彙輸出驗證。
+
+- 2026-12-22 v0.1.14 [Y07 MoE](docs/tiny-cpu.md#v0114-y07-moe)：`%LOCALAPPDATA%/LayerFerry/v0114-moe-01/verified/summary.json`（SHA-256 `8982f616d3377a4e7077939d3f1b05d872b0351e1f09c9c5e488a8da32ef19f7`）。主組 64 例命中 229 種層與專家配對，額外合成組 64 例涵蓋 256/256；24 個比對器負例、八層共享倍率隔離及第 7 層回滾重試通過。Rust 96、Python 92，原生七例差異未變。下一步 PLE 逐站核對。
+
+- 2026-12-22 v0.1.13 [Y07 HC](docs/tiny-cpu.md#v0113-y07-hc)：`%LOCALAPPDATA%/LayerFerry/v0113-hc-01/verified/summary.json`（SHA-256 `8c02266da4cdd35ac3707ea1da8cd2965a8d39bb4648127790ac9ca60a630d8d`）。單站及串接各 153/153，17 個隔離對照，投影溢位和整票回滾、重試通過。Rust 92、Python 85，原生既有七例未變。下一步 Router、Expert、Shared 逐站驗證。
+
 - 2026-12-22 v0.1.12 [QSA 同分選列](docs/tiny-cpu.md#v0112-qsa-同分選列)：`%LOCALAPPDATA%/LayerFerry/v0112-native-01/verified/summary.json`（SHA-256 `4fe8f0064c95f067b060f24cd04935a17d89d1e2ef5f747935833df92e36c0c8`）。正負零反例已修正。上游只更換同分組後 136 筆與穩定組一致，快取 12 次通過；七例未修改原生差異保留，非原生全過。Rust 89、Python 79。下一步 HC 逐站驗證。
 
 - 2026-12-22 v0.1.11 [Y07 Embedding 與 RMSNorm](docs/tiny-cpu.md#v0111-y07-embedding-與-rmsnorm)：`%LOCALAPPDATA%/LayerFerry/v0111-norm-01/verified/summary.json`（SHA-256 `cb69ba4408dd0ae16cf3245216e101fd6601cc50b937a0ca5dc1a53b2a362b59`），核對 23 份報告與清單、126 個來源。`norm-reference/` 的獨立輸入與 `verified/norm/` 的測試圖候選分開留存，另起目錄重跑四檔逐位元相同。原始及合成嵌入核對 0、42、248319，圖與正式 CLI 都拒絕 248320。34 站單站與串接各 450/450，另有 170 組合成輸入、35 個故障對照。壞嵌入布局、正規化溢位不提交；重送狀態與冷重算一致。Rust 88、Python 74。原生 FP32 48/50、Y11 256/261，兩組穩定選擇各 50/50、261/261；和 v0.1.10 相比沒有新增差異。Y03 長原生仍不具參考資格。下一步把 HC 四路混合、注入與末端輸出從既有觀察重算擴充為獨立凍結輸入的逐站驗證，T02 未結案。

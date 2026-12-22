@@ -72,6 +72,8 @@ fn validate(file: &File, path: &Path, is_dir: bool) -> io::Result<()> {
 }
 
 pub(crate) fn open_file(path: &Path) -> io::Result<File> {
+    #[cfg(test)]
+    super::source_probe::opened(path);
     let f = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)

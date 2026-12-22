@@ -7,5 +7,5 @@ pub(crate) mod qsa;
 pub(crate) mod quant;
 #[cfg(test)]
 pub(crate) use elementwise::norm_with_epsilon;
-pub(crate) use elementwise::{causal, norm, sigmoid, silu, softmax};
+pub(crate) use elementwise::{causal, causal_raw, norm, sigmoid, silu, softmax};
 pub(crate) use matrix::{dot, project};

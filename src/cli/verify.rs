@@ -17,6 +17,7 @@ pub(super) fn verify(
     out: PathBuf,
     root: Option<PathBuf>,
     project: Option<PathBuf>,
+    completed: &mut Option<u8>,
 ) -> Result<(serde_json::Value, u8)> {
     let started = Instant::now();
     let clock = Clock::verify();
@@ -68,6 +69,9 @@ pub(super) fn verify(
         })
     })();
     let drain = Clock::drain();
+    // Publishing can still fail or be cancelled. Preserve the inner outcome
+    // before dropping the last input lease and entering the writer.
+    *completed = report.as_ref().err().map_or(Some(0), Error::inner);
     drop(frozen);
     publish(
         output,

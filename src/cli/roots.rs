@@ -80,10 +80,10 @@ pub(super) fn resolve(
     let marker = bin.join("layerferry.portable");
     let detected = if let Some(p) = development(exe) {
         Some(p.to_owned())
-    } else if marker.try_exists().map_err(|_| bad())? {
+    } else if is(exe, "layerferry.exe") && marker.try_exists().map_err(|_| bad())? {
         let bytes = Lease::open(&marker, &Tracker::default(), false)
             .and_then(|l| l.small(64, clock))
-            .map_err(|_| bad())?;
+            .map_err(|e| super::preflight_read(e, bad))?;
         if bytes != b"layerferry-portable-v1\n" {
             return Err(bad());
         }

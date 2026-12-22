@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod tests;
 use super::Manifest;
 use crate::{
     contract::{
@@ -67,6 +69,8 @@ pub(crate) fn publish(
     let case = out.subdir(&suite, m.case_id)?;
     let variant = out.subdir(&case, m.variant_id)?;
     let run = out.subdir(&variant, &m.run_id)?;
+    #[cfg(test)]
+    tests::checkpoint("start", &run)?;
     let mut entries = Vec::new();
     let mut checks = Vec::new();
     for (name, data) in assets {
@@ -74,6 +78,8 @@ pub(crate) fn publish(
         checks.push((run.join(name), data.len(), digest));
         entries.push(json!({"name":name,"bytes":data.len(),"sha256":hex(&digest)}));
     }
+    #[cfg(test)]
+    tests::checkpoint("result", &run)?;
     if counters != [0; 4] {
         return Err(Error::new(
             "drain",
@@ -90,6 +96,8 @@ pub(crate) fn publish(
     drain.check_drain(fault.is_some())?;
     let run_hash = out.publish(&run, "run.complete.json", &seal)?;
     checks.push((run.join("run.complete.json"), seal.len(), run_hash));
+    #[cfg(test)]
+    tests::checkpoint("run", &run)?;
     let batches = out.subdir(&variant, "batches")?;
     let batch = out.subdir(&batches, &m.batch_id)?;
     for (path, len, digest) in &checks {

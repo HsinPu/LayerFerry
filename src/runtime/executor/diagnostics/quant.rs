@@ -101,6 +101,6 @@ fn hex(data: &[u8]) -> String {
     }
     text
 }
-fn floats(x: &[f32]) -> String {
+pub(super) fn floats(x: &[f32]) -> String {
     hex(&x.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>())
 }

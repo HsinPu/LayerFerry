@@ -17,7 +17,7 @@ fn router_sum(values: &[f32; 32]) -> f32 {
     lanes[0]
 }
 
-pub(crate) fn selected(mut logits: [f32; 32]) -> crate::Result<([usize; 8], [f32; 8])> {
+pub(crate) fn probabilities(mut logits: [f32; 32]) -> crate::Result<[f32; 32]> {
     if let Some(slot) = logits.iter().position(|x| !x.is_finite()) {
         return Err(crate::Error::nonfinite(format!("router slot {slot}")));
     }
@@ -28,8 +28,16 @@ pub(crate) fn selected(mut logits: [f32; 32]) -> crate::Result<([usize; 8], [f32
     for p in &mut logits {
         *p *= inv;
     }
+    Ok(logits)
+}
+pub(crate) fn rank(logits: &[f32; 32]) -> [usize; 32] {
     let mut order: [usize; 32] = std::array::from_fn(|i| i);
     order.sort_unstable_by(|&a, &b| logits[b].total_cmp(&logits[a]).then(a.cmp(&b)));
+    order
+}
+pub(crate) fn selected(logits: [f32; 32]) -> crate::Result<([usize; 8], [f32; 8])> {
+    let logits = probabilities(logits)?;
+    let order = rank(&logits);
     let ids = std::array::from_fn(|i| order[i]);
     Ok((ids, ids.map(|id| logits[id])))
 }
@@ -48,12 +56,27 @@ pub(crate) fn route(logits: [f32; 32]) -> crate::Result<([usize; 8], [f32; 8])> 
     Ok((ids, normalize(mass)?))
 }
 
-pub(crate) fn expert(gate: &[f32], up: &[f32], down: &[f32], x: &[f32; 8]) -> [f32; 8] {
-    let mut activation = project::<128>(gate, x);
-    for (a, u) in activation.iter_mut().zip(project::<128>(up, x)) {
-        *a = silu(*a) * u
+pub(crate) fn finite<const N: usize>(v: [f32; N], stage: &str) -> crate::Result<[f32; N]> {
+    if let Some(i) = v.iter().position(|s| !s.is_finite()) {
+        return Err(crate::Error::nonfinite(format!("{stage} channel {i}")));
     }
-    project(down, &activation)
+    Ok(v)
+}
+pub(crate) fn product(gate: [f32; 128], up: [f32; 128]) -> crate::Result<[f32; 128]> {
+    finite(
+        std::array::from_fn(|i| silu(gate[i]) * up[i]),
+        "SiLU product",
+    )
+}
+pub(crate) fn expert(
+    gate: &[f32],
+    up: &[f32],
+    down: &[f32],
+    x: &[f32; 8],
+) -> crate::Result<[f32; 8]> {
+    let g = finite(project(gate, x), "gate")?;
+    let u = finite(project(up, x), "up")?;
+    finite(project(down, &product(g, u)?), "down")
 }
 #[cfg(test)]
 mod tests {

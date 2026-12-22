@@ -85,7 +85,7 @@ impl Plan<'_> {
         &self,
         inputs: &[[f32; 8]],
         compute: impl Fn(Job, &[f32; 8]) -> Result<[f32; 8]> + Sync,
-        shared: impl Fn(&[f32; 8]) -> [f32; 8],
+        shared: impl Fn(&[f32; 8]) -> Result<[f32; 8]>,
     ) -> Result<Batch> {
         if inputs.len() != self.routes.len() || !inputs.as_flattened().iter().all(|x| x.is_finite())
         {
@@ -128,12 +128,14 @@ impl Plan<'_> {
             let shared = inputs
                 .iter()
                 .enumerate()
-                .map(|(row, x)| Shared {
-                    stamp: self.stamp,
-                    row,
-                    value: shared(x),
+                .map(|(row, x)| {
+                    Ok(Shared {
+                        stamp: self.stamp,
+                        row,
+                        value: shared(x)?,
+                    })
                 })
-                .collect();
+                .collect::<Result<Vec<_>>>();
             let remote = match worker {
                 Some(handle) => handle
                     .join()
@@ -145,7 +147,7 @@ impl Plan<'_> {
             replies.extend(remote);
             Ok(Batch {
                 replies,
-                shared,
+                shared: shared?,
                 remote_inputs: payload.len(),
                 remote_slots,
             })

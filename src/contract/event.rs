@@ -4,6 +4,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
+thread_local! { pub(crate) static CANCEL_ON_CHECK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+thread_local! { pub(crate) static CANCEL_ON_DRAIN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 pub(crate) static CANCELLED: AtomicBool = AtomicBool::new(false);
 pub(crate) const VERIFY_MS: u64 = 120_000;
 pub(crate) const DRAIN_MS: u64 = 5_000;
@@ -12,6 +16,10 @@ pub(crate) struct Clock {
     limit: Duration,
 }
 impl Clock {
+    #[cfg(test)]
+    pub(crate) fn expired() -> Self {
+        Self::new(0)
+    }
     pub fn verify() -> Self {
         Self::new(VERIFY_MS)
     }
@@ -25,10 +33,26 @@ impl Clock {
         }
     }
     pub fn check(&self) -> Result<()> {
+        #[cfg(test)]
+        if CANCEL_ON_CHECK.get() != 0 {
+            let n = CANCEL_ON_CHECK.get() - 1;
+            CANCEL_ON_CHECK.set(n);
+            if n == 0 {
+                return self.decide(self.start.elapsed(), true);
+            }
+        }
         self.decide(self.start.elapsed(), CANCELLED.load(Ordering::Acquire))
     }
     /// Keep the deadline active when draining an already failed operation.
     pub fn check_drain(&self, failed: bool) -> Result<()> {
+        #[cfg(test)]
+        if CANCEL_ON_DRAIN.get() != 0 {
+            let n = CANCEL_ON_DRAIN.get() - 1;
+            CANCEL_ON_DRAIN.set(n);
+            if n == 0 {
+                return self.decide(self.start.elapsed(), !failed);
+            }
+        }
         self.decide(
             self.start.elapsed(),
             !failed && CANCELLED.load(Ordering::Acquire),

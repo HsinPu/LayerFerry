@@ -218,7 +218,7 @@ fn z05_empty_sides_and_worker_batches() {
                     assert_eq!(*x, inputs[j.row]);
                     Ok(vector((j.slot + 1) as f32 * x[0]))
                 },
-                |_| vector(1.),
+                |_| Ok(vector(1.)),
             )
             .unwrap();
         assert_eq!(
@@ -245,7 +245,7 @@ fn z05_empty_sides_and_worker_batches() {
         .run(
             &inputs,
             |_, _| Err(crate::Error::compute("worker failed")),
-            |_| vector(1.),
+            |_| Ok(vector(1.)),
         )
         .unwrap_err();
     assert_eq!(failure.reason, "worker failed");

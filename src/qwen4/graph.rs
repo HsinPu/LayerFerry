@@ -125,9 +125,9 @@ impl Qwen4Graph {
         let (ids, weights) = crate::cpu::moe::route(self.layers[layer].experts.router_logits(x))?;
         Ok(crate::experts::Route { ids, weights })
     }
-    pub(crate) fn moe_gates(&self, layer: usize, x: &[f32; 8]) -> ([f32; 32], f32) {
+    pub(crate) fn moe_gates(&self, layer: usize, x: &[f32; 8]) -> Result<([f32; 32], f32)> {
         let e = &self.layers[layer].experts;
-        (e.router_logits(x), e.shared_scale(x))
+        Ok((e.router_logits(x), e.shared_scale(x)?))
     }
     pub(crate) fn probe_moe(
         &self,

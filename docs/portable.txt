@@ -1,0 +1,31 @@
+LayerFerry @VERSION@ | Windows x64 | Tiny Qwen4 CPU
+
+這是命令列測試版，不是聊天軟體。模型採隨機權重，輸出是 token ID。
+不含模型、不會自動下載，也不需要 Python、CUDA 或正在運作的模型服務。
+
+1. 解壓縮整個壓縮檔，保留 layerferry.exe 旁的 layerferry.portable。
+2. 在解壓縮目錄開啟 PowerShell，先確認版本：
+   .\layerferry.exe --version
+3. 如果已有 Tiny-Qwen4 三個固定檔案，照下面目錄放好，或直接使用第 5 步。
+
+   layerferry.exe
+   layerferry.portable
+   README.txt
+   models\Tiny-Qwen4\config.json
+   models\Tiny-Qwen4\generation_config.json
+   models\Tiny-Qwen4\model.safetensors
+
+   模型來源及固定修訂版（請自行確認授權，勿混用其他版本）：
+   https://huggingface.co/tiny-random/qwen4-moe/tree/63b032856688b3841b0d968ef6ff6a2fab6c48dc
+
+4. 測試八步貪婪生成：
+   .\layerferry.exe tiny infer --ids 42 --max-new-tokens 8
+
+   JSON 內的 generated_ids 應為：
+   [14510,147909,106987,195814,183478,130744,195814,216620]
+
+5. 若模型放在別處，在 PowerShell 將下列引號內文字換成三個檔案所在的完整資料夾路徑：
+   .\layerferry.exe tiny infer --model-dir "模型資料夾的絕對路徑" --ids 42 --max-new-tokens 8
+
+找不到模型時，先確認目錄名稱和三個檔案。只雙擊 exe 看不到完整結果。
+目前不支援正式 35B GGUF、GPU 或文字輸入。

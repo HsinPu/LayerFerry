@@ -1,5 +1,9 @@
 mod args;
+#[cfg(test)]
+mod cancel_tests;
 mod roots;
+#[cfg(test)]
+mod source_tests;
 mod suite;
 mod verify;
 use crate::{Error, Request, Result, TinyEngine, contract::Clock, storage::win32};
@@ -18,7 +22,20 @@ fn print_json(value: &impl serde::Serialize) -> Result<()> {
         .and_then(|_| out.flush())
         .map_err(Error::write)
 }
-fn dispatch(exe: &Path, argv: Vec<OsString>) -> Result<u8> {
+// A deadline or cancellation during preflight is not an input error. The
+// inner verifier has not started, so no inner exit code can be attributed.
+fn preflight_read(mut error: Error, fallback: impl FnOnce() -> Error) -> Error {
+    if matches!(error.code, "TIMEOUT" | "USER_CANCELLED") {
+        error.phase = "preflight";
+        error
+    } else {
+        Error {
+            native_code: error.native_code,
+            ..fallback()
+        }
+    }
+}
+fn dispatch(exe: &Path, argv: Vec<OsString>, completed: &mut Option<u8>) -> Result<u8> {
     let command = args::parse(argv)?;
     win32::interrupts().map_err(|e| {
         Error::new(
@@ -64,7 +81,7 @@ fn dispatch(exe: &Path, argv: Vec<OsString>) -> Result<u8> {
             root,
             project,
         } => {
-            let (value, exit) = verify::verify(exe, suite, out, root, project)?;
+            let (value, exit) = verify::verify(exe, suite, out, root, project, completed)?;
             print_json(&value)?;
             return Ok(exit);
         }
@@ -74,16 +91,17 @@ fn dispatch(exe: &Path, argv: Vec<OsString>) -> Result<u8> {
 
 /// Process boundary. Keep failures machine-readable even before an output is safe.
 pub fn entry(exe: std::io::Result<std::path::PathBuf>, args: Vec<OsString>) -> u8 {
+    let mut completed = None;
     let run = exe
         .map_err(|e| Error::input("INVALID_MODEL_PATH", "exe", "cannot resolve executable").io(e))
-        .and_then(|p| dispatch(&p, args));
+        .and_then(|p| dispatch(&p, args, &mut completed));
     match run {
         Ok(code) => code,
         Err(e) => {
             let mut message = json!(e);
             message["component_index"] = json!(null);
             message["suite_id"] = json!(null);
-            message["inner_exit"] = json!(e.inner());
+            message["inner_exit"] = json!(completed.or_else(|| e.inner()));
             let _ = writeln!(io::stderr().lock(), "{message}");
             e.outer_exit
         }

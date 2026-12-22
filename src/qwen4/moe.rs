@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod probe;
 use super::Params;
 use crate::{
     Result,
@@ -43,18 +45,32 @@ impl Experts {
         } else {
             &self.down[expert * 1024..(expert + 1) * 1024]
         };
-        Ok(moe::expert(gate, up, down, x))
+        moe::expert(gate, up, down, x).map_err(|mut e| {
+            e.reason = format!("expert {expert} {}", e.reason);
+            e
+        })
     }
     pub(super) fn router_logits(&self, x: &[f32; 8]) -> [f32; 32] {
         project(&self.router, x)
     }
-    pub(super) fn shared_scale(&self, x: &[f32; 8]) -> f32 {
-        sigmoid(dot(&self.shared_weight, x))
+    pub(super) fn shared_scale(&self, x: &[f32; 8]) -> Result<f32> {
+        Ok(sigmoid(self.shared_logit(x)?))
     }
-    pub(super) fn shared(&self, x: &[f32; 8]) -> [f32; 8] {
-        let shared = moe::expert(&self.shared_gate, &self.shared_up, &self.shared_down, x);
-        let scale = self.shared_scale(x);
-        shared.map(|v| v * scale)
+    fn shared_logit(&self, x: &[f32; 8]) -> Result<f32> {
+        let v = dot(&self.shared_weight, x);
+        if !v.is_finite() {
+            return Err(crate::Error::nonfinite("shared gate logit"));
+        }
+        Ok(v)
+    }
+    pub(super) fn shared(&self, x: &[f32; 8]) -> Result<[f32; 8]> {
+        let shared = moe::expert(&self.shared_gate, &self.shared_up, &self.shared_down, x)
+            .map_err(|mut e| {
+                e.reason = format!("shared expert {}", e.reason);
+                e
+            })?;
+        let scale = self.shared_scale(x)?;
+        Ok(shared.map(|v| v * scale))
     }
     pub fn forward(&self, x: &[f32; 8]) -> Result<([f32; 8], [usize; 8], [f32; 8])> {
         let (ids, p) = moe::route(self.router_logits(x))?;
@@ -65,10 +81,10 @@ impl Experts {
                 y[i] += part[i] * scale
             }
         }
-        for (v, extra) in y.iter_mut().zip(self.shared(x)) {
+        for (v, extra) in y.iter_mut().zip(self.shared(x)?) {
             *v += extra;
         }
-        Ok((y, ids, p))
+        Ok((moe::finite(y, "MoE merge")?, ids, p))
     }
 }
 #[cfg(test)]

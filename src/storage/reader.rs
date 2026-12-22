@@ -17,6 +17,8 @@ impl Lease {
             Error::new("read", "IO", "READ_FAILED", "source read failed", 1).io(e)
         })?;
         clock.check()?;
+        #[cfg(test)]
+        super::source_probe::read(self.id, offset, n);
         if n != buf.len() {
             return Err(Error::new(
                 "read",

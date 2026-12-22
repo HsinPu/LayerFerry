@@ -33,20 +33,10 @@ impl Frozen {
                 "expected the five-field schema 1 Tiny verification suite",
             )
         };
-        let lease = Lease::open(path, t, false).map_err(|e| Error {
-            native_code: e.native_code,
-            ..bad()
-        })?;
-        let bytes = lease.small(65536, c).map_err(|e| {
-            if e.category == "BACKEND" {
-                e
-            } else {
-                Error {
-                    native_code: e.native_code,
-                    ..bad()
-                }
-            }
-        })?;
+        let lease = Lease::open(path, t, false).map_err(|e| super::preflight_read(e, bad))?;
+        let bytes = lease
+            .small(65536, c)
+            .map_err(|e| super::preflight_read(e, bad))?;
         let suite: Suite =
             serde_json::from_value(source::parse(&bytes).map_err(|_| bad())?).map_err(|_| bad())?;
         if suite.schema != 1 || suite.scope != "verify" || suite.profile != PROFILE {

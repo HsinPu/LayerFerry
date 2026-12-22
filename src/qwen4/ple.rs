@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod probe;
 use super::{
     Params,
     norm::{Rms, Role},
@@ -5,7 +7,7 @@ use super::{
 use crate::{
     Error, Result,
     context::History,
-    cpu::{causal, dot, project, sigmoid},
+    cpu::{causal_raw, dot, project, sigmoid, silu},
     model::bf16,
 };
 
@@ -64,58 +66,82 @@ impl Ple {
         x: &mut [f32; 32],
         id: u32,
         state: &mut History,
-        #[cfg(test)] probe: Option<&mut serde_json::Value>,
+        #[cfg(test)] mut probe: Option<&mut serde_json::Value>,
+        #[cfg(test)] frozen: Option<&probe::Frozen>,
     ) -> Result<[usize; 16]> {
-        let rows = self.rows(state.advance(id));
-        let embedding = rows.map(|r| bf16(self.table[r]));
-        let mut key = project::<32>(&self.key, &embedding);
-        let value = project::<8>(&self.value, &embedding);
+        // No trace or substitution in the production build.
+        macro_rules! station {
+            ($field:ident,$expr:expr) => {{
+                let value = $expr;
+                #[cfg(test)]
+                let value = {
+                    if let Some(dest) = probe.as_deref_mut() {
+                        dest[stringify!($field)] = serde_json::json!(value);
+                    }
+                    frozen.map_or(value, |f| f.$field)
+                };
+                value
+            }};
+        }
+        if self.table.len() != 128 * 72 {
+            return Err(Error::compute("invalid PLE table length"));
+        }
+        let window = station!(window, state.advance(id));
+        let rows = station!(rows, self.rows(window));
+        let bits = station!(bits, rows.map(|r| self.table[r]));
+        let embedding = station!(embedding, bits.map(bf16));
+        let mut key = station!(raw_key, project::<32>(&self.key, &embedding));
+        let value = station!(value, project::<8>(&self.value, &embedding));
         let mut query = *x;
         self.key_norm.apply(&mut key)?;
         self.query_norm.apply(&mut query)?;
-        let mut gated = [0.; 32];
+        let key = station!(key, key);
+        let query = station!(query, query);
+        let scores: [f32; 4] = station!(
+            scores,
+            std::array::from_fn::<_, 4, _>(|lane| {
+                dot(
+                    &query.as_chunks::<8>().0[lane],
+                    &key.as_chunks::<8>().0[lane],
+                ) / 8f32.sqrt()
+            })
+        );
+        let gates = station!(gates, Self::gates(scores)?);
+        let gated = station!(
+            gated,
+            std::array::from_fn::<_, 32, _>(|i| gates[i / 8] * value[i % 8])
+        );
+        let mut input = gated;
+        self.conv_norm.apply(&mut input)?;
+        let input = station!(input, input);
+        let pre = station!(pre, causal_raw(&mut state.conv, &input, &self.kernel, 3));
+        if !pre.iter().all(|v| v.is_finite()) {
+            return Err(Error::nonfinite("PLE convolution"));
+        }
+        let conv = station!(conv, pre.map(silu));
+        let out: [f32; 32] = std::array::from_fn(|i| x[i] + (gated[i] + conv[i]));
+        if !out.iter().all(|v| v.is_finite()) {
+            return Err(Error::nonfinite("PLE output"));
+        }
+        *x = out;
         #[cfg(test)]
-        let mut scores = Vec::new();
-        #[cfg(test)]
-        let mut gates = Vec::new();
-        for ((q, k), out) in query
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .zip(key.as_chunks::<8>().0)
-            .zip(gated.as_chunks_mut::<8>().0)
-        {
-            let s = dot(q, k) / 8f32.sqrt();
-            let gate = sigmoid(if s == 0. {
+        if let Some(dest) = probe {
+            dest["history"] = serde_json::json!(state.conv);
+            dest["output"] = serde_json::json!(out);
+        }
+        Ok(rows)
+    }
+    fn gates(scores: [f32; 4]) -> Result<[f32; 4]> {
+        if !scores.iter().all(|v| v.is_finite()) {
+            return Err(Error::nonfinite("PLE lane score"));
+        }
+        Ok(scores.map(|s| {
+            sigmoid(if s == 0. {
                 0.
             } else {
                 s.abs().max(1e-6).sqrt().copysign(s)
-            });
-            #[cfg(test)]
-            if probe.is_some() {
-                scores.push(s);
-                gates.push(gate);
-            }
-            for (v, y) in out.iter_mut().zip(value) {
-                *v = gate * y
-            }
-        }
-        let mut input = gated;
-        self.conv_norm.apply(&mut input)?;
-        let conv = causal(&mut state.conv, &input, &self.kernel, 3);
-        for i in 0..32 {
-            x[i] += gated[i] + conv[i]
-        }
-        #[cfg(test)]
-        if let Some(dest) = probe {
-            *dest = serde_json::json!({
-                "bits":rows.map(|r|self.table[r]), "embedding":embedding,
-                "key":key, "query":query, "value":value, "scores":scores,
-                "gates":gates, "gated":gated, "input":input, "conv":conv,
-                "history":state.conv, "output":x
-            });
-        }
-        Ok(rows)
+            })
+        }))
     }
 }
 

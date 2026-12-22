@@ -77,6 +77,8 @@ impl Qwen4Graph {
                         &mut s.ple,
                         #[cfg(test)]
                         trace.as_deref_mut().map(|t| &mut t.ple),
+                        #[cfg(test)]
+                        None,
                     )
                     .map_err(at_layer)?;
                 if let Some(t) = trace.as_deref_mut() {
@@ -126,9 +128,6 @@ impl Qwen4Graph {
         let (hidden, logits) = self.output.logits(x)?;
         if let Some(t) = trace {
             t.hidden = hidden;
-        }
-        if !logits.iter().all(|x| x.is_finite()) {
-            return Err(Error::nonfinite("non-finite LM head"));
         }
         Ok(logits)
     }

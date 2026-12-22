@@ -94,6 +94,10 @@ impl Lease {
         .map_err(err)?;
         let file = win32::open_file(path).map_err(err)?;
         let id = win32::id(&file).map_err(err)?;
+        #[cfg(test)]
+        if model {
+            super::source_probe::leased(path, id);
+        }
         let len = file.metadata().map_err(err)?.len();
         Ok(Self {
             file,

@@ -63,3 +63,58 @@ fn ple_impulse() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires pinned Tiny files"]
+fn y07_hc_failed_second_row_rolls_back() {
+    let mut engine = load();
+    let mut state = Sequence::default();
+    state
+        .commit_span(0, 1, |s| engine.graph.row(42, s, None))
+        .unwrap();
+    let before = state.clone();
+    let error = state
+        .commit_span(1, 2, |s| {
+            engine.graph.row(59, s, None)?;
+            engine.graph.corrupt_hc();
+            engine.graph.row(93, s, None)
+        })
+        .unwrap_err();
+    assert_eq!(error.code, "NONFINITE");
+    assert_eq!(error.reason, "row 2 layer 0: HC inject channel 0");
+    super::state::compare(&before, &state);
+    let clean = load();
+    state
+        .commit_span(1, 2, |s| {
+            clean.graph.row(59, s, None)?;
+            clean.graph.row(93, s, None)
+        })
+        .unwrap();
+    let mut cold = Sequence::default();
+    for id in [42, 59, 93] {
+        clean.graph.row(id, &mut cold, None).unwrap();
+    }
+    super::state::compare(&cold, &state);
+}
+
+#[test]
+#[ignore = "requires pinned Tiny files; input supplied by check_hc.py"]
+fn y07_hc_stream() {
+    use crate::contract::identity::{hash, hex};
+    use std::io::Read;
+    let engine = load();
+    if std::env::var("LF_HC_STREAM").as_deref() != Ok("1") {
+        assert_eq!(engine.graph.probe_lanes().len(), 4);
+        return;
+    }
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take((2 << 20) + 1)
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert!(bytes.len() <= 2 << 20);
+    let cases = engine.graph.hc_cases(&bytes).unwrap();
+    let result = json!({"receipt":{"model":engine.model_id(),"layout":engine.layout,"input":hex(&hash(&bytes))},"cases":cases});
+    println!("LFHC1:{result}");
+}

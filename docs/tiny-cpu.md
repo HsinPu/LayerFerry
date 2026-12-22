@@ -19,7 +19,7 @@ $result = & $exe tiny infer --ids "42" --max-new-tokens 8 | ConvertFrom-Json
 $result.generated_ids -join ", "
 ```
 
-目前預期版本為 `layerferry 0.1.12`，輸出為 `14510, 147909, 106987, 195814, 183478, 130744, 195814, 216620`。第一個 ID 的原始分數約為 `0.13725555`。每個原生指令結束碼應為 0。出錯時直接看標準錯誤的 JSON，先查 `category`、`code`、`reason`。
+目前預期版本為 `layerferry 0.1.23`，輸出為 `14510, 147909, 106987, 195814, 183478, 130744, 195814, 216620`。第一個 ID 的原始分數約為 `0.13725555`。每個原生指令結束碼應為 0。出錯時直接看標準錯誤的 JSON，先查 `category`、`code`、`reason`。
 
 - [下載工具](../tools/fetch-tiny.ps1)只取得 `config.json`、`generation_config.json`、`model.safetensors`。先在暫存檔核對 SHA-256，既有檔案不符會保留原檔並中止。也可自行放入同版的[三檔](design/02-gguf.md#tiny-qwen4-來源與張量驗證)，省略下載。
 - 預設目錄為專案根下的 `models/Tiny-Qwen4/`。開發版從 `target/cpu/x86_64-pc-windows-msvc/{debug,release}/layerferry.exe` 的完整後綴定位。移出專案時可在執行檔旁放 `layerferry.portable`，內容為 ASCII 的 `layerferry-portable-v1` 加一個 LF，並將 `models/` 放在旁邊。
@@ -140,6 +140,315 @@ if ($LASTEXITCODE) { throw "Stable comparison failed" }
 ```
 
 不加延伸選項時有 31 個短檢查點。`--extended` 加入 18 個長度邊界，`--long-decode` 再加入一次 4,096＋128。每個檢查點每條路徑各有 61 個陣列，含末列完整 logits、隱藏向量、PLE 列、八層各七項及兩個 QSA 選列集合。QSA 排除 padding 後按位置比較。整數須相等，浮點須有限，逐元素允差為 `1e-5 + 1e-5 × abs(參考值)`。每步生成另驗 ID、分數與位置，並檢查 forward 次數、模型和布局身分。
+
+## v0.1.23 P1 合成參考
+
+[lf-p1-v1 公式](design/08-verification.md#2-可重建的-p1-小模型)使用 13 個固定 ID、4 層合成運算，不是 52 個模型。[生成器](../tests/reference/p1_ref.py)只從名稱與元素序號產生權重，不讀取 CSV 或 Rust 候選。[檢查器](../tests/reference/check_p1.py)驗證原有 CSV 的摘要、離散欄位與 117 個連續值，另封存含形狀、型別、位元的完整追蹤。FP64 及另一種 FP32 投影累加順序共用合成公式，屬算術交叉檢查，並非另一份獨立引擎。
+
+```powershell
+$py = Join-Path $env:LOCALAPPDATA 'LayerFerry/ref312/Scripts/python.exe'
+$job = Join-Path $env:LOCALAPPDATA ('lf-p1-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $job -ErrorAction Stop | Out-Null
+& $py -I tests/reference/test_p1.py
+if ($LASTEXITCODE) { throw 'P1 unit tests failed' }
+foreach ($name in 'reference','replay') {
+    & $py -I tests/reference/check_p1.py --out (Join-Path $job $name)
+    if ($LASTEXITCODE) { throw 'P1 mismatch' }
+}
+foreach ($file in 'reference.json','manifest.json','fp64.json','reduce.json','report.json') {
+    if ((Get-FileHash "$job/reference/$file").Hash -ne (Get-FileHash "$job/replay/$file").Hash) { throw "Different $file" }
+}
+```
+
+2026-12-22 Windows x64 雙 Xeon E5-2697 v4，CPython 3.12.10、NumPy 2.5.3，兩個獨立程序的五份輸出逐位元相同。`PASS 52 117 6`，報告 SHA-256 `d8191f6ffeadea32e0b06a10c8c22030385ad80a1db03faec233703087b22d0c`。CSV 最大絕對差 3.76e−6；完整追蹤各 15,168 個元素，FP64 最大差 2.44e−6、另一 FP32 累加順序 6.44e−6，未放寬容差。四種切法各自從空狀態起跑，分別測正常執行及在 3、8、12 丟棄未提交步再重送，16 組結果一致。這是合成狀態重放，不是程序崩潰恢復。
+
+六個反例對照的是 CSV 第一個不符的零起算位置與層：合併四路 RMS、反轉卷積、整除配頭、交換專家權重各為 (0,0)，忽略分隔為 (3,1)，點積先相加再取正部為 (11,3)。不替代 Tiny Y07 或 CUDA。另以 Rust 1.99.1 release CPU `79c013f517f43b57b745c7169fe41872639d18e68b86e99caa4bcfa05a9ace3a` 跑 Tiny 回歸：Rust 112、Python 129（含 8 個 P1 單元測試），原生 48/50、穩定 50/50；除執行檔摘要外與 v0.1.22 相同。
+
+## v0.1.22 S08-01 雙來源切換
+
+**相同內容不等於相同檔案。** 只有 `layerferry.exe` 搭配有效 `layerferry.portable` 才能自動定位可攜根。改名後屬自訂位置，須明示根或模型目錄；`test tiny verify` 另須明示專案排除位置。指定來源失敗時不能回頭讀取其他副本。
+
+- [測試專用探針](../src/storage/source_probe.rs)記錄目前同步執行緒進入 `win32::open_file` 的嘗試、模型租約與 `Lease::read_at` 讀取區間。不是作業系統全域 I/O 追蹤；正式 CLI 不含探針。
+- [Rust 測試](../src/cli/source_tests.rs)先用固定 84 bytes 合成檔覆蓋開發版、可攜版、兩根、絕對位置及參數衝突。實檔另建立兩組暫存三檔，先核對檔案實體不同，再依 A、B、A、B 驗證；每次檢查取得三筆新租約、三檔連續讀至結尾、未選位置開檔與讀取均為零、結案計數與重新命名。原始模型庫不改動。
+- [外部實測](../tests/check_sources.py)使用本次建置的 CPU exe，在不同工作目錄啟動。獨占鎖住未選根的三檔後驗另一根，反向選被鎖來源必須回分享衝突，不能拿另一份代替。每個明示目錄各用監看器驗兩遍。只更改臨時 B 的單一 byte，驗證拒絕、A 不受影響與復原後重讀。這是同機不同檔案，不是不同實體磁碟或 direct I/O 驗證。
+
+在已啟用工具鏈、準備固定三檔的專案根目錄執行。請用新的短外部路徑；先封存測試執行檔，再建可攜版，避免 Cargo 重新連結。測試結束保留報告，移除臨時模型副本。
+
+```powershell
+$py = Join-Path $env:LOCALAPPDATA 'LayerFerry/ref312/Scripts/python.exe'
+$job = Join-Path $env:LOCALAPPDATA ('lf-s08-' + [guid]::NewGuid().ToString('N').Substring(0,12))
+New-Item -ItemType Directory -Path $job -ErrorAction Stop | Out-Null
+cargo test --release --frozen --no-default-features --lib s08_ -- --include-ignored
+if ($LASTEXITCODE) { throw 'S08 cases failed' }
+$build = cargo test --release --frozen --no-default-features --lib --no-run --message-format=json
+if ($LASTEXITCODE) { throw 'Test build failed' }
+$bin = @($build | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.executable -and $_.profile.test })
+if ($bin.Count -ne 1) { throw 'Ambiguous test executable' }
+Copy-Item -LiteralPath $bin[0].executable -Destination "$job/lib-test.exe" -ErrorAction Stop
+& $py -I tools/portable.py --out "$job/package"
+if ($LASTEXITCODE) { throw 'Build failed' }
+Copy-Item ./target/cpu/x86_64-pc-windows-msvc/release/layerferry.exe "$job/layerferry.exe" -ErrorAction Stop
+& $py -I tests/test_sources.py
+if ($LASTEXITCODE) { throw 'Validator tests failed' }
+& $py -I tests/check_sources.py "$job/layerferry.exe" "$job/lib-test.exe" "$job/pairs"
+if ($LASTEXITCODE) { throw 'Source checks failed' }
+```
+
+2026-12-22 Windows x64 雙 Xeon E5-2697 v4、Rust 1.99.1 release 無預設功能，固定 Tiny Qwen4。正式 CPU CLI `6a03464d1bb170871ea59f104a4149b0a4ea9421665e5c20eeaf10c982419628`、測試執行檔 `aa6a33b53b19c9e29eb1a550f0b68b56313f0c2a285c13ca5cc7a9903edce98d`。實檔 `PASS 4 11 2`：四次測試圖驗檔每次 10,947,967 bytes（含兩份 JSON 與權重檔頭）、未選來源均零開檔零讀取；正式 CLI 十一種選路控制、兩組各兩次監看。v0.1.21 改名後仍能自選，v0.1.22 會拒絕。Rust 112、Python 121，ZIP 13 個情境通過。FP32 原生 48/50、穩定 50/50，與 v0.1.21 除 exe 摘要外相同。未重做 Y11 雙選擇器比較。
+
+## v0.1.21 Windows CPU 可攜版
+
+[封裝工具](../tools/portable.py)在已啟用 MSVC x64、rustup 及離線依賴的環境執行。先完成其他 Cargo 測試；本次建置單獨設定路徑映射、靜態 CRT 及符號清理，不改全域設定。普通 `cargo build` 可能重連結不同的 exe，不可用來代替 ZIP 內版本。Python 只負責封裝與驗收，正式推論為 Rust。
+
+```powershell
+$py = Join-Path $env:LOCALAPPDATA 'LayerFerry/ref312/Scripts/python.exe'
+$out = Join-Path $env:TEMP ('lf-zip-' + [guid]::NewGuid().ToString('N'))
+& $py -I tests/test_portable.py
+if ($LASTEXITCODE) { throw 'Packaging controls failed' }
+& $py -I tools/portable.py --out $out
+if ($LASTEXITCODE) { throw 'Portable build failed' }
+$report = Get-Content -Raw (Join-Path $out 'report.json') | ConvertFrom-Json
+$exe = Join-Path $out 'layerferry.exe'
+Copy-Item ./target/cpu/x86_64-pc-windows-msvc/release/layerferry.exe $exe -ErrorAction Stop
+& $py -I tests/check_portable.py (Join-Path $out $report.zip) $exe
+if ($LASTEXITCODE) { throw 'ZIP smoke failed' }
+```
+
+只交付 ZIP，不要轉發整個 `$out`。Git 索引路徑與 ZIP 內容分開核對。此批索引 161 項，不代表尚未提交的檔案已納入版本庫。ZIP 限 exe、單一 LF 結尾的標記和[公開說明](portable.txt)。前版 exe 有七處相依來源絕對路徑，本版未檢出；PE 直接匯入只有 kernel32.dll、ntdll.dll、api-ms-win-core-synch-l1-2-0.dll。GPU 尚未啟用。ZIP 不含模型，既有使用者可用 `--model-dir` 指向原目錄，不需複製或重新下載。
+
+2026-12-22 Windows x64 雙 Xeon E5-2697 v4、Rust 1.99.1 release 無預設功能。ZIP `45a52ee23d8c519bc31fe064b1f19e513ce203be197e8c2a84a5adee30783169`，CLI `e47dc27c3c8496fdb12c81f9409a0e4eaa1973d2a65847d61054993cc570c246`。[解壓實測](../tests/check_portable.py)在不同工作目錄、含中文與空格的搬移路徑、子程序 PATH 僅 System32 下跑 13 個情境；使用臨時三檔副本後清除，沒有修改原始模型。含沒有模型、錯誤標記、拒絕 GPU、八步生成、四列與 3+1 末列完整分數比較。這是本機測試，不是乾淨 Windows 或跨磁碟驗收。Rust 109、Python 119；封裝 exe 對 v0.1.16 上游參考的 FP32 結果除 exe 摘要外與 v0.1.20 相同：原生 48/50、穩定 50/50。未重做 Y11 雙選擇器比較。
+
+## v0.1.20 K04 內部取消
+
+**只驗 `test tiny verify`，不是推論續跑。** 讀 schema 1 清單或 portable 標記時，保留取消與逾時，不再誤報成參數或來源路徑錯誤。三種時機分開判讀：
+
+- 內層尚未啟動：取消外層 3、逾時外層 1，`inner_exit` 均為 null。錯清單和錯標記仍屬輸入錯誤。
+- 驗檔中取消：`USER_CANCELLED`，內層 130、外層 3，清理後只封存 BLOCKED；`model_id` 和 inventory 為 null。這不是模型故障。
+- 內層已成功、整批尚未發布：保留內層 0，外層取消回 3，不能把單次完成檔當作整批成功。已進入最終原子發布後不做逆轉。
+
+[Rust 測試](../src/cli/cancel_tests.rs)用測試執行緒專屬檢查點，在清單、可攜標記、驗檔及兩個結案位置注入異常。`--lib diagnostics` 不會選到這個模組，請另跑下列命令。再到 Windows 主控台，以獨立 Python 測試程序執行[真實取消](../tests/check_cancel.py)。必須使用外部凍結的 CLI，且沒有其他讀者占用這組模型。`CTRL_BREAK_EVENT` 只送給新建的子程序群組，不廣播 Ctrl-C。若未觀察到 `.writer` 及權重租約，視為測試未完成，不能拿正常退出充數。
+
+```powershell
+cargo test --release --frozen --no-default-features --lib k04_ -- --include-ignored
+if ($LASTEXITCODE) { throw 'K04 failed' }
+cargo build --release --frozen --no-default-features --bin layerferry
+if ($LASTEXITCODE) { throw 'Build failed' }
+$job = Join-Path $env:TEMP ('lf-cancel-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path "$job/bin" -Force -ErrorAction Stop | Out-Null
+$exe = Join-Path $job 'bin/layerferry.exe'
+Copy-Item ./target/cpu/x86_64-pc-windows-msvc/release/layerferry.exe $exe -ErrorAction Stop
+$suite = Join-Path $job 'directory.json'
+$data = [ordered]@{schema=1;scope='verify';profile='tiny-qwen4-v1';model_dir=(Resolve-Path ./models/Tiny-Qwen4).Path;inventory=(Resolve-Path ./docs/tiny-qwen4-tensors.csv).Path}
+[IO.File]::WriteAllText($suite, ($data | ConvertTo-Json))
+$py = Join-Path $env:LOCALAPPDATA 'LayerFerry/ref312/Scripts/python.exe'
+& $py -I tests/test_cancel.py
+if ($LASTEXITCODE) { throw 'Receipt controls failed' }
+& $py -I tests/check_cancel.py $exe $suite "$job/attempt"
+if ($LASTEXITCODE) { throw 'Cancellation or retry failed' }
+```
+
+2026-12-22 Windows x64 雙 Xeon E5-2697 v4、Rust 1.99.1 release 無預設功能，Tiny Qwen4 固定三檔。CLI `2936e03a17df44d2c53ce373884da4a29b222fb07b7b0b4fd59f654f47cbd424`，三次訊號送出至程序退出並收完輸出分別約 62、79、78 ms（不是效能保證），四項清理均為零；清單、CSV、三個模型檔及寫入標記均可重新獨占開啟。三份 BLOCKED 與三份新 PASS 已核封。同步讀取在檢查點響應，不保證中斷卡住的系統呼叫。先前 v0.1.19 的執行中取消也能通過，這版修正的是前置與結案的錯誤分類。Rust 109、Python 113，FP32 沿用 v0.1.16 上游參考，原生 48/50、穩定 50/50，除執行檔摘要外均與 v0.1.19 報告相同。未重做 Y11 雙選擇器比對。驗封故障副本原本因 PowerShell 5.1 暫存路徑長達 261 字元而失敗，縮短測試目錄後八例通過，未改正式輸出鍵。
+
+## v0.1.19 K04 外部逾時
+
+[Windows 驗檔監督](../tests/verify-watch.ps1)從啟動前計時，並行讀取 stdout 與 stderr，不再無限等待輸出。到 130,000 ms 即不接受成功；只對本次建立的 Process 物件要求終止。退出確認和輸出收尾各另設 5,000 ms 等待上限，不延長驗檔額度。回條先獨占寫暫存檔再更名；未確認退出、超時、要求過終止、未收完輸出或啟動失敗都不能啟動第二批。舊回條缺少生命週期欄位，須用新版重跑，不能補寫。
+
+從專案根目錄啟用 Rust 環境，依「本機驗檔」建立 `$suite`，以下用獨立的 [Rust 替身](../tests/support/timeout_child.rs)實際等待約 130 秒。替身只持有新目錄的 `.writer`，不讀權重，不連入正式 CLI。測試後另開目錄，用真實 CLI 驗證正常重跑。
+
+```powershell
+$probe = Join-Path $env:TEMP ('lf-k04-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $probe -ErrorAction Stop | Out-Null
+$child = Join-Path $probe 'timeout_child.exe'
+rustc --edition 2024 -D warnings tests/support/timeout_child.rs -o $child
+if ($LASTEXITCODE) { throw 'Fixture build failed' }
+./tests/test-timeout.ps1 -Fixture $child -Suite $suite
+./tests/verify-regression.ps1 -Suite $suite
+```
+
+2026-12-22 Windows x64 雙 Xeon E5-2697 v4、PowerShell 5.1、Rust 1.99.1，Tiny Qwen4 CPU release 無預設功能。替身 PID 41420，執行中另開鎖檔收到分享衝突 32；總耗時 130,056 ms，退出碼 −1，確認退出且可重新獨占開檔，沒有完成檔或第二批。這不是 Rust 內部逾時碼，也未證明真實來源 I/O 排空或 Ctrl-C 路徑。正式 CLI `5b613971cbbf0a427bc62cf8e8ebfc49fa6962a2537381607bc4d9b6b6632996` 在新目錄三種選路各雙跑通過。Rust 106、Python 112，八個重新驗封副本情境。重用 v0.1.16 上游參考，FP32 原生 48/50、穩定 50/50，與 v0.1.18 報告除 exe 外相同。本版未重做 Y11 雙選擇器比對。
+
+## v0.1.18 K02 中斷與撤銷
+
+**範圍：T00 雙跑，不是推論狀態續跑。** [監看器](../tests/verify.ps1)記錄執行檔、清單及程序 stdout 的 SHA-256。[重新驗封](../tests/verify-recheck.ps1)同時持有兩次 `.writer` 的共享讀取權，再由[共用檢查](../tests/verify-seal.ps1)驗封。沿用前版的舊結果不足以補出當時的監督證據；請重建並以 **本版腳本** 取得新的一對。舊版回條沒有三個綁定欄，不能用新版讀者補認。
+
+- `0`：兩批皆通過；`3`：寫入仍進行、程序回條缺失或指定了不符的清單／執行檔，不能認定成功，也不因此撤銷有效批次。
+- `4`：已確認發布後的封存檢查失敗或已有撤銷決策。監督端以獨占新檔、Flush、同目錄不覆寫更名，在 `watch/t00-00N.revoked.json` 留下 suite、case、variant、batch、run 及 batch SHA-256。即使只留下 `.tmp` 也不放行。保留整個原目錄，另開新目錄重跑。PowerShell 監督端負責記錄；獨立 Python 讀者只讀，不代寫撤銷，失敗時為非零。
+
+先依下方 v0.1.17 節建立 `$suite`、`$exe`、`$pair` 和 `$py`。在專案根目錄執行，先用同一份執行檔，不要在驗封途中重建：
+
+```powershell
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./tests/verify-recheck.ps1 -Evidence $pair -Suite $suite -Exe $exe
+if ($LASTEXITCODE) { throw 'Cannot accept pair' }
+./tests/test-recheck.ps1 -Evidence $pair -Suite $suite -Exe $exe
+& $py -I tests/test_audit_verify.py $pair $suite $exe
+if ($LASTEXITCODE) { throw 'Reader tests failed' }
+cargo test --release --frozen --no-default-features --lib k02_partial
+```
+
+[測試圖](../src/telemetry/writer/tests.rs)只在 `cfg(test)` 下打斷真實寫入流程：第一件落盤前、結果落盤後、單次封存後；另在整批發布前改壞結果，四種情形都沒有整批完成檔。寫入期間另一執行緒開啟標記回 Windows 分享衝突 32。這是確定性的錯誤注入，沒有殺掉外部程序。[七個副本情境](../tests/test-recheck.ps1)包括忙碌後重試、未確認批次、撤銷中斷、指定錯清單，以及結果、事件、整批清單分別變動並復原。最後三者復原後仍拒絕。僅涵蓋受信任本機監看目錄，沒有實作跨批相依撤銷、外部時限強制中斷或 K02 全部來源釋放時序。
+
+2026-12-22，固定 Tiny Qwen4 三檔，Windows x64 雙 Xeon E5-2697 v4、Rust 1.99.1 release 無預設功能，正式 CLI SHA-256 `49aa866ff55874b87a34122d3193bbdbf15b9e757bea5f12e1de83c80db5d7c5`。Rust 106、Python 112 項通過。三種選路共六次仍為同一實體。重用 v0.1.16 上游參考，正式 FP32 原生 48/50、穩定 50/50，與 v0.1.17 報告除執行檔摘要外一致。未重做 Y11 雙選擇器比較。
+
+## v0.1.17 T00 監看與 CPU 缺口
+
+Windows PowerShell 5.1 將 `Start-Process` 的兩個輸出轉存時，等待後的 `ExitCode` 曾是 null，成功及錯誤命令都可重現。[監看器](../tests/verify.ps1)在等待前取得程序控制代碼；仍無法證明退出時拒絕，不能把 null 當 0。另核對標準輸出的整份 result 與封存結果、來源摘要、分類數及首差。第一次錯誤即停止，不補發下一批。
+
+接續「本機驗檔」的 `$suite` 和 release 建置。先完成全部 Cargo 命令，以免重新連結改變執行檔。每次以新的 `Evidence` 資料夾為準。[回歸測試](../tests/verify-regression.ps1)只改記憶體中的回條與外部空清單；[離線核對](../tests/audit_verify.py)須在子程序退出後使用，需 CPython 3.12，無第三方套件。另有[暫存副本損毀測試](../tests/test_audit_verify.py)。
+
+```powershell
+$exe = (Resolve-Path ./target/cpu/x86_64-pc-windows-msvc/release/layerferry.exe).Path
+$py = Join-Path $env:LOCALAPPDATA 'LayerFerry/ref312/Scripts/python.exe'
+$lines = @(./tests/verify-regression.ps1 -Suite $suite)
+$lines
+if ($lines[0] -notmatch '^Evidence (.+)$') { throw 'No evidence directory' }
+$pair = $Matches[1]
+& $py -I tests/audit_verify.py $pair $suite $exe
+if ($LASTEXITCODE) { throw 'Invalid T00 pair' }
+& $py -I tests/test_audit_verify.py $pair $suite $exe
+if ($LASTEXITCODE) { throw 'Reader regression' }
+```
+
+2026-12-22 實測 Windows x64 雙 Xeon E5-2697 v4，Rust 1.99.1，Tiny Qwen4 固定三檔，release 無預設功能，CLI SHA-256 `a23b7182a012607754e87073edf87606abb004cd35da2006ce826f8ab8b09927`。預設根、明示 `-ModelsRoot`、絕對 `model_dir` 各驗兩次，六個 run 與 batch 均不同、suite_id 相同。每次 398 筆連續覆蓋 10,891,912 bytes，四項清理計數均為 0。八種矛盾回條均拒絕；無效清單退出 2，無第二批。`cargo tree` 與 `dumpbin /dependents` 未見 CUDA、Python 或外部推論引擎。Rust 105、Python 106 加離線讀者 4 項。使用 v0.1.16 已封存的上游參考重跑正式 FP32，兩份比較報告除 exe 外不變：原生 48/50（2052、2053），穩定 50/50。沒有重新跑 Y11 雙選擇器比較。
+
+### CPU 放行缺口（對照 K05、K06、Y14）
+
+- T00：以上三種選路使用同一實體，並非跨位置。另缺 K02 發布中斷、同時讀者和撤銷、K04 外部逾時隔離、S08-10 封裝實物等驗證。離線讀者不取代並行租約或撤銷機制。
+- T01：schema 1 只處理驗檔。K06 schema 2 驅動、Y12 離線重建、合成 52 列和六負例、未修改原生 Y03 長例仍未放行。穩定組不能代替原生參考資格。
+- T02：`tiny_stops` 已驗兩個停止 ID 各在 1、4、8 步注入和無停止；QSA 已有尾鍵順序及錯誤回滾。仍需核對 Y06 每個執行視圖的來源、步幅和存活區間，Y07 故障矩陣、Z07 原生有效尾鍵匯入、四短一長全列及 T09 必要格與重跑。未核發 CPU 完成或 CUDA 放行。
+
+## v0.1.16 Y07 LM Head
+
+[輸出投影](../src/qwen4/output.rs)要求 `lm_head.weight` 恰為 248,320 × 8。少一個元素、少一整列或多出資料都會被拒絕，不讓切片捨棄尾數。逐項檢查輸出後才寫入追蹤的 hidden；非有限值回報第一個出錯的詞彙 ID。
+
+- [獨立參考](../tests/reference/head_ref.py)用上游無快取 CPU 跑 `[42,59,76,93]` 的四列末端 HC 輸入，另加四列 F08 和全零一列。從固定權重以 NumPy FP32 重算，另核對上游及 FP64。[Rust 測試](../src/runtime/executor/diagnostics/head.rs)先注入 8 維 hidden，再從 32 維 HC 輸入串接。兩種模式共用 9 列，各比 2,234,880 個分數；argmax 精確一致，最大絕對差分別 `2.24e−8`、`2.98e−8`。全零同分選 ID 0。
+- [比對器](../tests/reference/check_head.py)另查 248044 和 248046 的分數。錯換嵌入權重首差為第 0 列 logits 的 ID 0，誤用前列首差為第 3 列 hidden 的通道 0，並核對兩種錯法的完整結果。只在記憶體內換測試權重，讓兩個停止 ID 分別勝出或並列；真實取最大值時並列選 248044。觀察模式不生成，生成上限 1、3 時都以 eos 停止。這不是自然生成案例。另以最後一個詞彙分數溢位驗整票回滾、重試與冷重算。
+- [正式 CLI](../tests/reference/check_head_cli.py)另外執行四個前綴、共八次。每次比該前綴末列的完整詞彙，最大絕對差 `6.71e−8`，下一個 ID 依序是 14510、121196、35036、247657。相同前綴不同切法的 hidden 與分數轉回 FP32 後逐位元相同。
+- 2026-12-22，Tiny Qwen4，Windows x64 雙 Xeon E5-2697 v4、Rust 1.99.1 release 無預設功能、上游單執行緒 CPU。CLI SHA-256 `ee5646461c6639dcdd60520754bf0e857a70ca1c5aa996bb3b7679ae29b5015a`，測試執行檔 `b74e08c332eb936500e84f48861342512e7e28f727d1c2ccfe2c68205a8ed649`。Rust 105、Python 106 項通過。原生 FP32 48/50、Y11 256/261，與 v0.1.15 相同；穩定組 50/50、261/261。Y07 主要算子有 CPU 證據，不等於 T02 整體放行。
+
+從專案根目錄重跑以下命令。測試圖預期 `PASS 9 2234880`，完成所有 Cargo 測試後再建正式執行檔核對，預期 `PASS 4 8`。
+
+```powershell
+. ./.local/activate.ps1
+$env:HF_HUB_OFFLINE = '1'
+$base = Join-Path $env:LOCALAPPDATA 'LayerFerry'
+$py = Join-Path $base 'ref312/Scripts/python.exe'
+$job = Join-Path $base ('head-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $job -ErrorAction Stop | Out-Null
+& $py -I tests/reference/test_head.py
+if ($LASTEXITCODE) { throw 'LM head unit tests failed' }
+$proof = & $py -I tests/reference/head_ref.py --out "$job/reference"
+if ($LASTEXITCODE) { throw 'LM head reference failed' }
+$digest = @($proof)[-1].Trim()
+if ($digest -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing LM head reference digest' }
+cargo test --release --frozen --no-default-features --lib y07_head -- --include-ignored
+if ($LASTEXITCODE) { throw 'Rust LM head tests failed' }
+& $py -I tests/reference/check_head.py --reference "$job/reference" --sha256 $digest --out "$job/candidate"
+if ($LASTEXITCODE) { throw 'LM head candidate failed' }
+cargo build --release --frozen --no-default-features --bin layerferry
+if ($LASTEXITCODE) { throw 'CLI build failed' }
+$exe = Join-Path $job 'layerferry.exe'
+Copy-Item -LiteralPath 'target/cpu/x86_64-pc-windows-msvc/release/layerferry.exe' -Destination $exe -ErrorAction Stop
+& $py -I tests/reference/check_head_cli.py --exe $exe --reference "$job/reference" --sha256 $digest --out "$job/cli"
+if ($LASTEXITCODE) { throw 'CLI head check failed' }
+```
+
+## v0.1.15 Y07 PLE
+
+[RAM 查表與門控](../src/qwen4/ple.rs)消耗前驗 128 片各 72 個 BF16 的表長；有效查詢範圍是前 9,186 列。合法 0 保留，248046 不切前文，248044 只切下一筆查表歷史，不清除卷積。每路得分非有限時在 sigmoid 前拒絕，另檢查 SiLU 前的卷積值及加回主幹的輸出。
+
+[獨立參考](../tests/reference/ple_ref.py)從固定三檔重建頭序及 FP32 計算，另做 FP64 核對。用上游無快取輸入和 F08 合成輸入各跑 `[7,0,42,248046,11,248044,0,248319,9,42]`。上游組同時核對查詢列、嵌入、投影、正規化、門控後向量與第 1 層注意力 HC 入口。`[7,0,42]` 的 16 頭按序串接成 32 bytes，SHA-256 `d491a55fd6cf8d704fb47e8a6f986722e372c6b0b38817a9bef691b30c6469af`。
+
+- [測試探針](../src/qwen4/ple/probe.rs)單站使用前一列凍結的九列卷積輸入；串接使用 Rust 自己產生的歷史。兩組各 10 列，共 20 列，16 個欄位。整段、9+1、3+3+4 的每列紀錄一致，並核對保存的是正規化後的 U。全部欄位最大絕對差 `3.58e−7`，主幹輸出最大絕對差 `5.96e−8`。列號與 BF16 精確比對，浮點容差未放寬。
+- [比對器](../tests/reference/check_ple_stages.py)在兩組分別驗換片和誤用 0。對調記憶體內第 0、1 片，首差為零起算第 0 列 `bits`；把 0 誤當分隔，首差在第 1 列 `window`。另於[完整圖測試](../src/runtime/executor/diagnostics/ple.rs)截短表長、污染卷積，拒絕後狀態不變，重送與冷重算一致。固定模型檔未改動。
+- 2026-12-22，Tiny Qwen4，Windows x64 雙 Xeon E5-2697 v4，Rust 1.99.1 release 無預設功能，上游單執行緒 CPU。CLI SHA-256 `f51da516385366168e8b8d11cb8ef0b3738dc1493efcd139c0188bb1dd8949b6`，測試執行檔 `bacdf307f8da32bf753f11ad0117734a62cf13af3208f1c521fe6d4ad6ce9b5c`。Rust、Python 各 100 項通過；原生 FP32 48/50、Y11 256/261，穩定組 50/50、261/261。Y11 追蹤增加 `window`、`rows`、`raw_key`、`pre`，重跑並僅從比對副本移除這四欄後，261 筆完整序列化資料的摘要全數吻合 v0.1.14，舊報告未覆寫。
+
+以下命令從專案根目錄重跑。`PASS 8 4` 表示兩種來源各四種正常跑法、兩種故障。僅驗 RAM 表，不代表已完成磁碟查表。
+
+```powershell
+. ./.local/activate.ps1
+$env:HF_HUB_OFFLINE = '1'
+$base = Join-Path $env:LOCALAPPDATA 'LayerFerry'
+$py = Join-Path $base 'ref312/Scripts/python.exe'
+$job = Join-Path $base ('ple-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $job -ErrorAction Stop | Out-Null
+& $py -I tests/reference/test_ple_stages.py
+if ($LASTEXITCODE) { throw 'PLE unit tests failed' }
+$proof = & $py -I tests/reference/ple_ref.py --out "$job/reference"
+if ($LASTEXITCODE) { throw 'PLE reference failed' }
+$digest = @($proof)[-1].Trim()
+if ($digest -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing PLE reference digest' }
+cargo test --release --frozen --no-default-features --lib y07_ple -- --include-ignored
+if ($LASTEXITCODE) { throw 'Rust PLE tests failed' }
+& $py -I tests/reference/check_ple_stages.py --reference "$job/reference" --sha256 $digest --out "$job/candidate"
+if ($LASTEXITCODE) { throw 'PLE candidate failed' }
+```
+
+## v0.1.14 Y07 MoE
+
+[獨立參考](../tests/reference/moe_ref.py)在上游 CPU 無快取執行 `[42,59,76,93]`，取八層 MLP 輸入，另加每層四列 F08。從固定 BF16 權重以 NumPy FP32 重算，不讀 Rust 輸出；實際輸入另比上游前八名、權重與輸出。輔助 FP64 固定 FP32 選出的專家，只核對算術。
+
+- [Rust 探針](../src/qwen4/moe/probe.rs)與[比對器](../tests/reference/check_moe_stages.py)分開跑凍結輸入和 MoE 內部串接。逐列驗 32 個 logits、全體機率、前九名順序、入選八項機率及共同分母、重算權重。兩組機率和各驗 1，分母必須有限且正。前九名比 ID，不能用容差換名次。
+- gate、up、SiLU 乘積、down 各有九列，前八列按路由槽序，末列是共享專家，不是第九名。另比共享閘門原值、sigmoid、加權共享結果、路由合計與最終輸出。串接與實際 `forward` 的結果、八個槽位及共享分支直接核對。
+- 這 64 組輸入命中 229 種「層、專家」配對。[額外合成組](../tests/reference/moe_coverage.py)只用獨立路由器，在 256 個八維正負一向量中，每層逐次取能涵蓋最多未選專家的向量，同數取大遮罩。每層取八列，Rust 自行選路的串接結果八層各命中 32 位。這表示各專家都被測過，不代表測過所有路由組合或真實對話分布。
+- 每組 64 例、每模式 233,216 個元素。主組和額外組串接最終輸出最大絕對差分別為 `6.55e−11`、`2.04e−10`，逐元素允差仍為 `1e−5 + 1e−5 × abs(ref)`。獨立重跑兩組參考與候選檔逐位元相同。
+- 對串接紀錄故意漏除分母、交換 gate/up、共享加兩次，八層共 24 個比對器負例分別先差在 weights、gate、output。另在 Rust 單站注入把每層一列共享倍率歸零，只有該列 shared 改變。這和實際故障回滾分開計算。
+- [CPU 專家](../src/cpu/moe.rs)檢查投影與乘積；[圖層](../src/qwen4/moe.rs)在 sigmoid 前攔截共享閘門溢位，合併也查有限值。人工測試先提交 42，再處理 `[59,76]`，第二列第 7 層故意換成極端共享權重和全一輸入，確認整票回滾，乾淨重試與從頭計算狀態一致。
+
+2026-12-22，Tiny Qwen4、Windows x64 雙 Xeon E5-2697 v4、上游單執行緒 CPU、Rust 1.99.1 release 無預設功能。正式 CLI SHA-256 `47a7598f94cd5ed8a4fdb7a79db366daf85cdeb8ea4224deacb5b685472ab78c`，測試執行檔 `821652f1698536faad51cce154c84864c2ec1a98c0abd95b505a927b80e3ecf2`。Rust 96、Python 92 項通過。原生 FP32 48/50、Y11 測試圖 256/261，與 v0.1.13 相同；穩定組各 50/50、261/261。不是 CUDA 或正式 GGUF 驗收。
+
+在已準備三檔與隔離環境的專案根目錄執行。主組預期 `PASS 64 24`，額外組兩種模式均要八層各 32。單跑 Cargo 不會載入獨立參考。
+
+```powershell
+. ./.local/activate.ps1
+$env:HF_HUB_OFFLINE = '1'
+$base = Join-Path $env:LOCALAPPDATA 'LayerFerry'
+$py = Join-Path $base 'ref312/Scripts/python.exe'
+$job = Join-Path $base ('moe-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $job -ErrorAction Stop | Out-Null
+& $py -I tests/reference/test_moe_stages.py
+if ($LASTEXITCODE) { throw 'MoE unit tests failed' }
+$proof = & $py -I tests/reference/moe_ref.py --out "$job/reference"
+if ($LASTEXITCODE) { throw 'MoE reference failed' }
+$digest = @($proof)[-1].Trim()
+if ($digest -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing MoE reference digest' }
+cargo test --release --frozen --no-default-features --lib y07_moe -- --include-ignored
+if ($LASTEXITCODE) { throw 'Rust MoE tests failed' }
+& $py -I tests/reference/check_moe_stages.py --reference "$job/reference" --sha256 $digest --out "$job/candidate"
+if ($LASTEXITCODE) { throw 'MoE candidate failed' }
+& $py -I tests/reference/moe_coverage.py --out "$job/sign"
+if ($LASTEXITCODE) { throw 'MoE coverage failed' }
+```
+
+## v0.1.13 Y07 HC
+
+[四路混合](../src/qwen4/hc.rs)先逐路正規化，再將 32 維投影到 4 維，除以 4 後做 SiLU，升回 32 維後做 sigmoid。四路加權平均產生 8 維分支輸入。殘差注入使用另一組投影，門為 `2 × sigmoid(raw / 4)`；加回的是原始四路輸入，不是正規化向量。末端混合沒有注入門。
+
+[獨立參考](../tests/reference/hc_ref.py)從上游無快取執行 `[42,59,76,93]` 取得各站原始輸入、注意力與 MLP 分支輸出；從權重重算 FP32 各站，另核 FP64、上游混合值、注入門與殘差。每站另加 F08 單路非零四例和四路全開一例。八層各兩站加末端共 17 站，每站 9 例。[比對器](../tests/reference/check_hc.py)驗證凍結摘要與測試執行檔，使用[測試探針](../src/qwen4/hc/probe.rs)分開跑單站注入和 HC 內部串接。兩者共用 153 組輸入；串接不是從頭獨立重算注意力與專家。預設逐元素容差 `1e−5 + 1e−5 × abs(ref)`。
+
+- 單站與串接各驗 22,896 個元素，最大絕對差均為 `2.3842e−7`。16 處分支門歸零後只有該筆殘差變為原始輸入；末端混合係數歸零後只有該筆混合輸出變為零。重建參考、兩模式、干預結果與報告均逐位元相同。
+- 有限投影值累加溢位時，sigmoid 原本可能把無限值變回有限的門。現在 down、up、inject 在非線性前檢查，混合結果也檢查。人工故障測試先提交 42，再於 `[59,93]` 第二列觸發 `row 2 layer 0: HC inject channel 0`，確認整票回滾，換回完好圖重送後與冷重算狀態一致。未改模型檔。
+- 2026-12-22，固定 Tiny Qwen4，Windows x64 雙 Xeon E5-2697 v4、Rust 1.99.1 release 無預設功能、上游 CPU 單執行緒。CLI SHA-256 `40979ef92a4c80dfc4bbc4d46a1b4290de3adb091dc34b34a025b6b203416bca`，探針執行檔 `70c3296aabdb5220ebd5919ffb17a7a910fabc27fbbae982781cf2e6e6d10456`。Rust 92 項、Python 85 項通過。與 v0.1.12 相比原生 FP32 48/50、Y11 256/261 的差異不變，穩定組分別 50/50、261/261。
+
+從專案根目錄執行，最後一步應回 `PASS 153 17`。單跑 Cargo 不含外部數值對照。
+
+```powershell
+. ./.local/activate.ps1
+$env:HF_HUB_OFFLINE = '1'
+$base = Join-Path $env:LOCALAPPDATA 'LayerFerry'
+$py = Join-Path $base 'ref312/Scripts/python.exe'
+$job = Join-Path $base ('hc-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $job -ErrorAction Stop | Out-Null
+& $py -I tests/reference/test_hc.py
+if ($LASTEXITCODE) { throw 'HC unit tests failed' }
+$proof = & $py -I tests/reference/hc_ref.py --out "$job/reference"
+if ($LASTEXITCODE) { throw 'HC reference failed' }
+$digest = @($proof)[-1].Trim()
+if ($digest -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing HC digest' }
+cargo test --release --frozen --no-default-features --lib y07_hc -- --include-ignored
+if ($LASTEXITCODE) { throw 'Rust HC tests failed' }
+& $py -I tests/reference/check_hc.py --reference "$job/reference" --sha256 $digest --out "$job/candidate"
+if ($LASTEXITCODE) { throw 'HC candidate failed' }
+```
 
 ## v0.1.12 QSA 同分選列
 

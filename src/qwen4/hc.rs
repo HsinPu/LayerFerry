@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod probe;
 use super::{
     Params,
     norm::{Rms, Role},
@@ -17,6 +19,16 @@ pub(super) struct Residual {
     inject: Vec<f32>,
 }
 
+// A saturated sigmoid can hide an infinite projection behind a finite gate.
+fn checked<const N: usize>(values: [f32; N], stage: &str) -> Result<[f32; N]> {
+    if let Some(channel) = values.iter().position(|v| !v.is_finite()) {
+        return Err(crate::Error::nonfinite(format!(
+            "HC {stage} channel {channel}"
+        )));
+    }
+    Ok(values)
+}
+
 impl Mix {
     pub fn load(p: &mut Params) -> Result<Self> {
         Ok(Self {
@@ -28,8 +40,23 @@ impl Mix {
     pub fn apply(&self, x: &[f32; 32]) -> Result<([f32; 8], [f32; 32])> {
         let mut n = *x;
         self.gamma.apply(&mut n)?;
-        let latent = project::<4>(&self.down, &n).map(|v| silu(v / 4.));
-        let gate = project::<32>(&self.up, &latent).map(sigmoid);
+        let latent = Self::activate(self.down_project(&n)?);
+        let gate = Self::coefficients(self.up_project(&latent)?);
+        Ok((Self::reduce(&n, &gate)?, n))
+    }
+    fn down_project(&self, n: &[f32; 32]) -> Result<[f32; 4]> {
+        checked(project(&self.down, n), "down")
+    }
+    fn activate(down: [f32; 4]) -> [f32; 4] {
+        down.map(|v| silu(v / 4.))
+    }
+    fn up_project(&self, latent: &[f32; 4]) -> Result<[f32; 32]> {
+        checked(project(&self.up, latent), "up")
+    }
+    fn coefficients(up: [f32; 32]) -> [f32; 32] {
+        up.map(sigmoid)
+    }
+    fn reduce(n: &[f32; 32], gate: &[f32; 32]) -> Result<[f32; 8]> {
         let mixed = std::array::from_fn(|d| {
             (0..4)
                 .map(|lane| {
@@ -39,7 +66,7 @@ impl Mix {
                 .sum::<f32>()
                 / 4.
         });
-        Ok((mixed, n))
+        checked(mixed, "mix")
     }
 }
 impl Residual {
@@ -51,10 +78,13 @@ impl Residual {
     }
     pub fn input(&self, x: &[f32; 32]) -> Result<([f32; 8], [f32; 4])> {
         let (mixed, n) = self.mix.apply(x)?;
-        Ok((
-            mixed,
-            project::<4>(&self.inject, &n).map(|v| 2. * sigmoid(v / 4.)),
-        ))
+        Ok((mixed, Self::gates(self.injection(&n)?)))
+    }
+    fn injection(&self, n: &[f32; 32]) -> Result<[f32; 4]> {
+        checked(project(&self.inject, n), "inject")
+    }
+    fn gates(raw: [f32; 4]) -> [f32; 4] {
+        raw.map(|v| 2. * sigmoid(v / 4.))
     }
     pub fn add(x: &mut [f32; 32], gate: [f32; 4], y: [f32; 8]) {
         for (lane, scale) in x.as_chunks_mut::<8>().0.iter_mut().zip(gate) {
