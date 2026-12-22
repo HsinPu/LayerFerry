@@ -1,8 +1,11 @@
-use super::Params;
+use super::{
+    Params,
+    norm::{Rms, Role},
+};
 use crate::{
     Error, Result,
     context::History,
-    cpu::{causal, dot, norm, project, sigmoid},
+    cpu::{causal, dot, project, sigmoid},
     model::bf16,
 };
 
@@ -13,9 +16,9 @@ pub(super) struct Ple {
     table: Vec<u16>,
     key: Vec<f32>,
     value: Vec<f32>,
-    key_norm: Vec<f32>,
-    query_norm: Vec<f32>,
-    conv_norm: Vec<f32>,
+    key_norm: Rms,
+    query_norm: Rms,
+    conv_norm: Rms,
     kernel: Vec<f32>,
 }
 impl Ple {
@@ -41,9 +44,9 @@ impl Ple {
             table: p.w.table()?,
             key: p.weight("key_proj", &[32, 16])?,
             value: p.weight("value_proj", &[8, 16])?,
-            key_norm: p.gamma("norm_key", 32)?,
-            query_norm: p.gamma("norm_query", 32)?,
-            conv_norm: p.gamma("norm_conv", 32)?,
+            key_norm: Rms::load(&mut p, Role::PleKey)?,
+            query_norm: Rms::load(&mut p, Role::PleQuery)?,
+            conv_norm: Rms::load(&mut p, Role::PleConv)?,
             kernel: p.weight("conv1d", &[32, 1, 4])?,
         })
     }
@@ -62,14 +65,14 @@ impl Ple {
         id: u32,
         state: &mut History,
         #[cfg(test)] probe: Option<&mut serde_json::Value>,
-    ) -> [usize; 16] {
+    ) -> Result<[usize; 16]> {
         let rows = self.rows(state.advance(id));
         let embedding = rows.map(|r| bf16(self.table[r]));
         let mut key = project::<32>(&self.key, &embedding);
         let value = project::<8>(&self.value, &embedding);
         let mut query = *x;
-        norm(&mut key, &self.key_norm, 8);
-        norm(&mut query, &self.query_norm, 8);
+        self.key_norm.apply(&mut key)?;
+        self.query_norm.apply(&mut query)?;
         let mut gated = [0.; 32];
         #[cfg(test)]
         let mut scores = Vec::new();
@@ -98,7 +101,7 @@ impl Ple {
             }
         }
         let mut input = gated;
-        norm(&mut input, &self.conv_norm, 8);
+        self.conv_norm.apply(&mut input)?;
         let conv = causal(&mut state.conv, &input, &self.kernel, 3);
         for i in 0..32 {
             x[i] += gated[i] + conv[i]
@@ -112,6 +115,17 @@ impl Ple {
                 "history":state.conv, "output":x
             });
         }
-        rows
+        Ok(rows)
+    }
+}
+
+#[cfg(test)]
+impl Ple {
+    pub(super) fn norms(&mut self) -> [&mut Rms; 3] {
+        [
+            &mut self.key_norm,
+            &mut self.query_norm,
+            &mut self.conv_norm,
+        ]
     }
 }

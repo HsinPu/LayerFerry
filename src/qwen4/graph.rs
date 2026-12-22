@@ -70,6 +70,9 @@ impl Qwen4Graph {
 
 #[cfg(test)]
 impl Qwen4Graph {
+    pub(crate) fn test_embedding(&mut self) -> &mut Vec<f32> {
+        &mut self.embedding
+    }
     pub(crate) fn probe_lanes(&self) -> Vec<serde_json::Value> {
         use super::hc::Residual;
         use serde_json::json;
@@ -83,13 +86,13 @@ impl Qwen4Graph {
                     .iter()
                     .flat_map(|layer| [&layer.attn_mix, &layer.mlp_mix])
                     .map(|mix| {
-                        let (mixed, gate) = mix.input(&x);
+                        let (mixed, gate) = mix.input(&x).unwrap();
                         let mut injected = x;
                         Residual::add(&mut injected, gate, y);
                         json!({"mixed":mixed,"gate":gate,"injected":injected})
                     })
                     .collect();
-                json!({"blocks":blocks,"hidden":self.output.logits(&x).0})
+                json!({"blocks":blocks,"hidden":self.output.logits(&x).unwrap().0})
             })
             .collect()
     }

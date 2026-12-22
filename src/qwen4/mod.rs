@@ -3,6 +3,7 @@ mod gdn;
 mod graph;
 mod hc;
 mod moe;
+mod norm;
 mod output;
 mod ple;
 mod qsa;
@@ -26,12 +27,5 @@ impl<'a, 'b> Params<'a, 'b> {
     }
     fn weight(&mut self, name: &str, shape: &[u64]) -> crate::Result<Vec<f32>> {
         self.tensor(&format!("{name}.weight"), shape)
-    }
-    fn gamma(&mut self, name: &str, len: u64) -> crate::Result<Vec<f32>> {
-        let mut gamma = self.weight(name, &[len])?;
-        for x in &mut gamma {
-            *x += 1.
-        }
-        Ok(gamma)
     }
 }

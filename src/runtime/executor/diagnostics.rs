@@ -1,5 +1,7 @@
 use super::*;
 mod dispatch;
+mod gdn;
+mod norm;
 mod ple_hc;
 mod qsa;
 mod quant;

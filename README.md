@@ -1,6 +1,12 @@
 # LayerFerry
 
-LayerFerry 是為 Windows x64 本機 **Qwen4 MoE** 設計的推論引擎。**v0.1.0 已能用 Rust 在 CPU 載入 [Tiny Qwen4](https://huggingface.co/tiny-random/qwen4-moe)，接收 token ID 並逐步生成。** 這個模型使用隨機權重，適合驗證整個計算流程，輸出沒有可用的對話語意。
+LayerFerry 是為 Windows x64 本機 **Qwen4 MoE** 設計的推論引擎。**從 v0.1.0 起，已能用 Rust 在 CPU 載入 [Tiny Qwen4](https://huggingface.co/tiny-random/qwen4-moe)，接收 token ID 並逐步生成。** 這個模型使用隨機權重，適合驗證整個計算流程，輸出沒有可用的對話語意。
+
+**v0.1.12** 修正 [QSA 正負零的同分排序](docs/tiny-cpu.md#v0112-qsa-同分選列)。另以原生 top-k 只調整分界同分的對照，定位七例長序列差異；未修改的原生結果仍分開列報。
+
+**v0.1.11** 補上 [Embedding 與 RMSNorm 的獨立對照](docs/tiny-cpu.md#v0111-y07-embedding-與-rmsnorm)。固定四個 ID 經過 34 個正規化站點，單站和串接的 450 次呼叫都在允差內。修正兩個人工故障揭露的問題：嵌入表殘缺時不再越界，平方和溢位時不再把錯誤當成零向量繼續推論。
+
+**v0.1.10** 加入 [GDN 逐站與分段驗證](docs/tiny-cpu.md#v0110-y07-gdn)。六層各用上游與合成輸入驗 39 列，單站、整段和分段各 468/468；整段與分段的 22 個欄位逐位元相同。Rust 會拒絕破損歷史、無效衰減與正規化溢位。這是 Tiny CPU 的一項驗收，不代表原生長序列選列差異已消失。
 
 **v0.1.9** 完成 [RoPE 與 QSA 的 CPU 分站驗證](docs/tiny-cpu.md#v019-y07-rope-與-qsa)。修正選擇器可能讀到可見前綴以外的組，並在合併前檢查尾鍵位置，拒絕非有限的索引與壓縮鍵。第 3、7 層的單站與串接各 92/92；原生整圖仍在 2,052、2,053 列出現差異。
 

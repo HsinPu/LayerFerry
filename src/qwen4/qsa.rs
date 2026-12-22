@@ -1,9 +1,12 @@
-use super::Params;
+use super::{
+    Params,
+    norm::{Rms, Role},
+};
 use crate::{
     Result,
     context::Kv,
     cpu::{
-        norm, project,
+        project,
         qsa::{Rope, attention, select},
         sigmoid,
     },
@@ -14,11 +17,11 @@ pub(super) struct Indexed {
     k: Vec<f32>,
     v: Vec<f32>,
     o: Vec<f32>,
-    q_norm: Vec<f32>,
-    k_norm: Vec<f32>,
+    q_norm: Rms,
+    k_norm: Rms,
     index: Vec<f32>,
-    index_q: Vec<f32>,
-    index_k: Vec<f32>,
+    index_q: Rms,
+    index_k: Rms,
 }
 #[cfg(test)]
 mod probe;
@@ -56,11 +59,11 @@ impl Indexed {
             k: p.weight("k_proj", &[128, 8])?,
             v: p.weight("v_proj", &[128, 8])?,
             o: p.weight("o_proj", &[8, 1024])?,
-            q_norm: p.gamma("q_norm", 64)?,
-            k_norm: p.gamma("k_norm", 64)?,
+            q_norm: Rms::load(&mut p, Role::Query)?,
+            k_norm: Rms::load(&mut p, Role::Key)?,
             index: p.weight("indexer.index_qk_proj", &[640, 8])?,
-            index_q: p.gamma("indexer.q_layernorm", 128)?,
-            index_k: p.gamma("indexer.k_layernorm", 128)?,
+            index_q: Rms::load(&mut p, Role::IndexQuery)?,
+            index_k: Rms::load(&mut p, Role::IndexKey)?,
         })
     }
     fn rows(
@@ -78,7 +81,7 @@ impl Indexed {
         }
         let (q, k) = qk.split_at_mut(512);
         for head in q.as_chunks_mut::<128>().0 {
-            norm(head, &self.index_q, 128);
+            self.index_q.apply(head)?;
             #[cfg(test)]
             if let Some(r) = record.as_deref_mut() {
                 r.index_norm.extend_from_slice(head);
@@ -95,7 +98,7 @@ impl Indexed {
             if let Some(r) = record.as_deref_mut() {
                 r.mean.extend(mean);
             }
-            norm(&mut mean, &self.index_k, 128);
+            self.index_k.apply(&mut mean)?;
             #[cfg(test)]
             if let Some(r) = record.as_deref_mut() {
                 r.block_norm.extend(mean);
@@ -143,7 +146,7 @@ impl Indexed {
             r.raw_k.extend(k);
         }
         for head in k.as_chunks_mut::<64>().0 {
-            norm(head, &self.k_norm, 64);
+            self.k_norm.apply(head)?;
             #[cfg(test)]
             if let Some(r) = record.as_deref_mut() {
                 r.norm_k.extend_from_slice(head);
@@ -169,7 +172,7 @@ impl Indexed {
         let mut result = [0.; 1024];
         for (h, pair) in qg.as_chunks_mut::<128>().0.iter_mut().enumerate() {
             let (q, gate) = pair.split_at_mut(64);
-            norm(q, &self.q_norm, 64);
+            self.q_norm.apply(q)?;
             #[cfg(test)]
             if let Some(r) = record.as_deref_mut() {
                 r.q_norm.extend_from_slice(q);
@@ -201,6 +204,18 @@ impl Indexed {
 }
 
 #[cfg(test)]
+impl Indexed {
+    pub(super) fn norms(&mut self) -> [&mut Rms; 4] {
+        [
+            &mut self.q_norm,
+            &mut self.k_norm,
+            &mut self.index_q,
+            &mut self.index_k,
+        ]
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -214,11 +229,11 @@ mod tests {
             k: vec![],
             v: vec![],
             o: vec![],
-            q_norm: vec![],
-            k_norm: vec![],
+            q_norm: Rms::unit(Role::Query),
+            k_norm: Rms::unit(Role::Key),
             index,
-            index_q: vec![1.; 128],
-            index_k: vec![1.; 128],
+            index_q: Rms::unit(Role::IndexQuery),
+            index_k: Rms::unit(Role::IndexKey),
         };
         let prefix = |a: f32, b: f32| {
             let mut kv = Kv::default();

@@ -1,11 +1,14 @@
-use super::Params;
+use super::{
+    Params,
+    norm::{Rms, Role},
+};
 use crate::{
     Result,
-    cpu::{norm, project, sigmoid, silu},
+    cpu::{project, sigmoid, silu},
 };
 
 pub(super) struct Mix {
-    gamma: Vec<f32>,
+    gamma: Rms,
     down: Vec<f32>,
     up: Vec<f32>,
 }
@@ -17,14 +20,14 @@ pub(super) struct Residual {
 impl Mix {
     pub fn load(p: &mut Params) -> Result<Self> {
         Ok(Self {
-            gamma: p.gamma("hc_norm", 32)?,
+            gamma: Rms::load(p, Role::Hc)?,
             down: p.weight("input_mix_weight_down", &[4, 32])?,
             up: p.weight("input_mix_weight_up", &[32, 4])?,
         })
     }
-    pub fn apply(&self, x: &[f32; 32]) -> ([f32; 8], [f32; 32]) {
+    pub fn apply(&self, x: &[f32; 32]) -> Result<([f32; 8], [f32; 32])> {
         let mut n = *x;
-        norm(&mut n, &self.gamma, 8);
+        self.gamma.apply(&mut n)?;
         let latent = project::<4>(&self.down, &n).map(|v| silu(v / 4.));
         let gate = project::<32>(&self.up, &latent).map(sigmoid);
         let mixed = std::array::from_fn(|d| {
@@ -36,7 +39,7 @@ impl Mix {
                 .sum::<f32>()
                 / 4.
         });
-        (mixed, n)
+        Ok((mixed, n))
     }
 }
 impl Residual {
@@ -46,12 +49,12 @@ impl Residual {
             inject: p.weight("block_inject_weight", &[4, 32])?,
         })
     }
-    pub fn input(&self, x: &[f32; 32]) -> ([f32; 8], [f32; 4]) {
-        let (mixed, n) = self.mix.apply(x);
-        (
+    pub fn input(&self, x: &[f32; 32]) -> Result<([f32; 8], [f32; 4])> {
+        let (mixed, n) = self.mix.apply(x)?;
+        Ok((
             mixed,
             project::<4>(&self.inject, &n).map(|v| 2. * sigmoid(v / 4.)),
-        )
+        ))
     }
     pub fn add(x: &mut [f32; 32], gate: [f32; 4], y: [f32; 8]) {
         for (lane, scale) in x.as_chunks_mut::<8>().0.iter_mut().zip(gate) {
@@ -59,5 +62,18 @@ impl Residual {
                 *v += scale * d
             }
         }
+    }
+}
+
+#[cfg(test)]
+impl Mix {
+    pub(super) fn norm(&mut self) -> &mut Rms {
+        &mut self.gamma
+    }
+}
+#[cfg(test)]
+impl Residual {
+    pub(super) fn norm(&mut self) -> &mut Rms {
+        self.mix.norm()
     }
 }

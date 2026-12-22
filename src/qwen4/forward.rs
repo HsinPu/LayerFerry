@@ -30,6 +30,20 @@ pub struct RowTrace {
 type MlpOutput = ([f32; 8], [usize; 8], [f32; 8]);
 
 impl Qwen4Graph {
+    /// Broadcast the complete token vector, not each scalar, to the four HC lanes.
+    pub(super) fn embed(&self, id: u32) -> Result<[f32; 32]> {
+        let token = id as usize;
+        if token >= VOCAB {
+            return Err(Error::option("--ids", "token outside Tiny vocabulary"));
+        }
+        let (table, tail) = self.embedding.as_chunks::<8>();
+        if !tail.is_empty() || table.len() != VOCAB {
+            return Err(Error::compute("invalid Tiny embedding layout"));
+        }
+        let row = &table[token];
+        Ok(std::array::from_fn(|d| row[d % 8]))
+    }
+
     /// Consume one token in private sequence state. Project only requested output rows.
     pub fn row(
         &self,
@@ -48,44 +62,43 @@ impl Qwen4Graph {
         mut trace: Option<&mut RowTrace>,
         mut mlp: impl FnMut(usize, &[f32; 8]) -> Result<MlpOutput>,
     ) -> Result<[f32; 32]> {
-        if id as usize >= VOCAB {
-            return Err(Error::option("--ids", "token outside Tiny vocabulary"));
-        }
-        let mut x = std::array::from_fn(|d| self.embedding[id as usize * 8 + d % 8]);
+        let mut x = self.embed(id)?;
         for (i, layer) in self.layers.iter().enumerate() {
+            let at_layer = |mut err: Error| {
+                err.reason = format!("row {} layer {i}: {}", s.position, err.reason);
+                err
+            };
             if i == 1 {
-                let rows = self.ple.apply(
-                    &mut x,
-                    id,
-                    &mut s.ple,
-                    #[cfg(test)]
-                    trace.as_deref_mut().map(|t| &mut t.ple),
-                );
+                let rows = self
+                    .ple
+                    .apply(
+                        &mut x,
+                        id,
+                        &mut s.ple,
+                        #[cfg(test)]
+                        trace.as_deref_mut().map(|t| &mut t.ple),
+                    )
+                    .map_err(at_layer)?;
                 if let Some(t) = trace.as_deref_mut() {
                     t.ple_rows = rows;
                     t.position = s.position;
                 }
             }
-            let (a, ga) = layer.attn_mix.input(&x);
+            let (a, ga) = layer.attn_mix.input(&x).map_err(at_layer)?;
             let (y, rows) = match &layer.attention {
-                Attention::Linear(j, op) => (op.forward(&a, &mut s.linear[*j]), None),
+                Attention::Linear(j, op) => {
+                    (op.forward(&a, &mut s.linear[*j]).map_err(at_layer)?, None)
+                }
                 Attention::Indexed(j, op) => {
-                    let (out, rows) =
-                        op.forward(&a, s.position, &mut s.indexed[*j])
-                            .map_err(|mut err| {
-                                err.reason =
-                                    format!("row {} layer {i}: {}", s.position, err.reason);
-                                err
-                            })?;
+                    let (out, rows) = op
+                        .forward(&a, s.position, &mut s.indexed[*j])
+                        .map_err(at_layer)?;
                     (out, Some(rows))
                 }
             };
             Residual::add(&mut x, ga, y);
-            let (m, gm) = layer.mlp_mix.input(&x);
-            let (z, ids, weights) = mlp(i, &m).map_err(|mut err| {
-                err.reason = format!("row {} layer {i}: {}", s.position, err.reason);
-                err
-            })?;
+            let (m, gm) = layer.mlp_mix.input(&x).map_err(at_layer)?;
+            let (z, ids, weights) = mlp(i, &m).map_err(at_layer)?;
             Residual::add(&mut x, gm, z);
             if !x.iter().all(|v| v.is_finite()) {
                 return Err(Error::nonfinite(format!(
@@ -110,7 +123,7 @@ impl Qwen4Graph {
         Ok(x)
     }
     pub fn project(&self, x: &[f32; 32], trace: Option<&mut RowTrace>) -> Result<Vec<f32>> {
-        let (hidden, logits) = self.output.logits(x);
+        let (hidden, logits) = self.output.logits(x)?;
         if let Some(t) = trace {
             t.hidden = hidden;
         }

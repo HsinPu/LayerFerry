@@ -21,15 +21,40 @@ pub(crate) fn softmax(x: &mut [f32]) {
 }
 
 /// Gamma is already in its effective representation. Normalize each lane independently.
-pub(crate) fn norm(x: &mut [f32], gamma: &[f32], group: usize) {
-    assert_eq!(x.len(), gamma.len());
-    assert!(x.len().is_multiple_of(group));
-    for (row, g) in x.chunks_exact_mut(group).zip(gamma.chunks_exact(group)) {
-        let inv = (dot(row, row) / group as f32 + 1e-6).sqrt().recip();
+pub(crate) fn norm(x: &mut [f32], gamma: &[f32], group: usize) -> crate::Result<()> {
+    norm_with_epsilon(x, gamma, group, 1e-6)
+}
+
+pub(crate) fn norm_with_epsilon(
+    x: &mut [f32],
+    gamma: &[f32],
+    group: usize,
+    epsilon: f32,
+) -> crate::Result<()> {
+    if x.is_empty() || group == 0 || x.len() != gamma.len() || !x.len().is_multiple_of(group) {
+        return Err(crate::Error::compute("invalid RMSNorm layout"));
+    }
+    for (i, (row, g)) in x
+        .chunks_exact_mut(group)
+        .zip(gamma.chunks_exact(group))
+        .enumerate()
+    {
+        // Do not let reciprocal(infinity) turn a finite but overflowing row into zeros.
+        let energy = dot(row, row);
+        if !energy.is_finite() {
+            return Err(crate::Error::nonfinite(format!(
+                "RMSNorm group {i} sum of squares"
+            )));
+        }
+        let inv = (energy / group as f32 + epsilon).sqrt().recip();
         for (v, &k) in row.iter_mut().zip(g) {
-            *v = *v * inv * k
+            *v = *v * inv * k;
+            if !v.is_finite() {
+                return Err(crate::Error::nonfinite(format!("RMSNorm group {i} output")));
+            }
         }
     }
+    Ok(())
 }
 
 /// Channels are independent. Keep the raw convolution input, oldest first.
@@ -58,10 +83,25 @@ pub(crate) fn causal<const D: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn y07_norm_rejects_nonfinite_output_and_bad_grouping() {
+        let mut x = [0., 0., 1., 0.];
+        let err = norm(&mut x, &[1., 1., f32::MAX, 1.], 2).unwrap_err();
+        assert_eq!(err.code, "NONFINITE");
+        assert!(err.reason.contains("group 1"));
+        for (len, group) in [(0, 8), (4, 0), (4, 3), (3, 2)] {
+            let mut values = vec![1.; len];
+            let result = norm(&mut values, &[1.; 4], group).unwrap_err();
+            assert_eq!(result.code, "KERNEL_FAILED");
+            assert!(values.iter().all(|&v| v == 1.));
+        }
+    }
+
     #[test]
     fn independent_groups_and_dilated_history() {
         let mut rows = [0., 0., 3., 4.];
-        norm(&mut rows, &[1.; 4], 2);
+        norm(&mut rows, &[1.; 4], 2).unwrap();
         assert_eq!(&rows[..2], &[0., 0.]);
         assert!((rows[2] - 3. / 12.500001f32.sqrt()).abs() < 1e-6);
         let mut past = [[0.]; 9];

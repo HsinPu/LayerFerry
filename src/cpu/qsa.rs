@@ -41,7 +41,13 @@ pub(crate) fn choose(
         }
         order.push((i, x));
     }
-    order.select_nth_unstable_by(512, |(a, x), (b, y)| y.total_cmp(x).then(a.cmp(b)));
+    // All scores are finite. Numeric ties include -0 and +0; never bucket adjacent floats.
+    order.select_nth_unstable_by(
+        512,
+        |(a, x), (b, y)| {
+            if x == y { a.cmp(b) } else { y.total_cmp(x) }
+        },
+    );
     order[..512].sort_unstable_by_key(|e| e.0);
     let mut rows = Vec::with_capacity(2048 + len % 4);
     for &(i, _) in &order[..512] {
@@ -99,6 +105,18 @@ pub(crate) fn attention(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_numeric_ties_ignore_zero_sign_but_preserve_one_ulp() {
+        for n in [2052, 2053, 2560] {
+            let rows = choose(n, |i| Ok(if i < 512 { -0.0 } else { 0.0 })).unwrap();
+            assert_eq!(rows[2047], 2047);
+            assert_eq!(&rows[2048..], &(n / 4 * 4..n).collect::<Vec<_>>());
+            let better =
+                choose(n, |i| Ok(if i == 512 { f32::from_bits(1) } else { -0.0 })).unwrap();
+            assert_eq!(better[2047], 2051);
+        }
+    }
+
     #[test]
     fn y07_interleaved_axes_and_text_positions() {
         fn check<const W: usize>(axes: [usize; 3], rot: Rope) {

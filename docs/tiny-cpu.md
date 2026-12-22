@@ -19,7 +19,7 @@ $result = & $exe tiny infer --ids "42" --max-new-tokens 8 | ConvertFrom-Json
 $result.generated_ids -join ", "
 ```
 
-預期版本為 `layerferry 0.1.0`，輸出為 `14510, 147909, 106987, 195814, 183478, 130744, 195814, 216620`。第一個 ID 的原始分數約為 `0.13725555`。每個原生指令結束碼應為 0。出錯時直接看標準錯誤的 JSON，先查 `category`、`code`、`reason`。
+目前預期版本為 `layerferry 0.1.12`，輸出為 `14510, 147909, 106987, 195814, 183478, 130744, 195814, 216620`。第一個 ID 的原始分數約為 `0.13725555`。每個原生指令結束碼應為 0。出錯時直接看標準錯誤的 JSON，先查 `category`、`code`、`reason`。
 
 - [下載工具](../tools/fetch-tiny.ps1)只取得 `config.json`、`generation_config.json`、`model.safetensors`。先在暫存檔核對 SHA-256，既有檔案不符會保留原檔並中止。也可自行放入同版的[三檔](design/02-gguf.md#tiny-qwen4-來源與張量驗證)，省略下載。
 - 預設目錄為專案根下的 `models/Tiny-Qwen4/`。開發版從 `target/cpu/x86_64-pc-windows-msvc/{debug,release}/layerferry.exe` 的完整後綴定位。移出專案時可在執行檔旁放 `layerferry.portable`，內容為 ASCII 的 `layerferry-portable-v1` 加一個 LF，並將 `models/` 放在旁邊。
@@ -140,6 +140,138 @@ if ($LASTEXITCODE) { throw "Stable comparison failed" }
 ```
 
 不加延伸選項時有 31 個短檢查點。`--extended` 加入 18 個長度邊界，`--long-decode` 再加入一次 4,096＋128。每個檢查點每條路徑各有 61 個陣列，含末列完整 logits、隱藏向量、PLE 列、八層各七項及兩個 QSA 選列集合。QSA 排除 padding 後按位置比較。整數須相等，浮點須有限，逐元素允差為 `1e-5 + 1e-5 × abs(參考值)`。每步生成另驗 ID、分數與位置，並檢查 forward 次數、模型和布局身分。
+
+## v0.1.12 QSA 同分選列
+
+[CPU 選列](../src/cpu/qsa.rs)拒絕非有限分數，有限分數由高到低，數值相同取較小的組號。舊版 `total_cmp` 區分正負零，人工反例會讓第 512 組擠掉第 511 組；現在先比數值是否相等。相差一個 FP32 刻度仍按分數決定。這項修正並非七例失敗的原因，固定模型改前改後的整圖比較結果相同。
+
+[上游對照](../tests/reference/native_ties.py)先跑原生 top-k，只交換分界上完全同分的組，保留其他槽位。這是第三種測試，不是更換 PyTorch、修改模型或新增正式 CLI 模式。參考檔只用來比較，不提供任何選列答案。
+
+- FP32 與 Y11 在 2,052、2,053 各檢查無快取及分段兩條路徑，與原生的首差都在第 3 層選列。另驗 Y11 固定續段 128 步；最後一次同分交換在提示前綴 2,503，續段本身沒交換。4,132、4,191、4,220 的首差都在第 7 層，來自先前選區對歷史的影響，不能把當步也說成同分。
+- 136 筆觀察的 61 欄均符合穩定組，完整詞彙分數最大絕對差 0。重跑 `control.json` 逐位元一致。這些是上游對照，非 136 個新 Rust 案例。
+- [快取對照](../tests/reference/check_tie_cache.py)從空狀態重算 256、257、2,051、2,052、4,096、4,223，和原票、另外切票各比較一次。12 次均通過，其中 8 次在票尾也核對狀態，票內只比當列。未修改的原生 Y03 長例仍未取得參考資格。
+- 2026-12-22，固定 Tiny、Windows x64 雙 Xeon E5-2697 v4、單執行緒上游 CPU，Rust 1.99.1 release 無預設功能。正式 CLI FP32 原生 48/50，Y11 測試圖原生 256/261，兩個比較仍回 1；穩定組 50/50、261/261。Rust 89、Python 79 項通過。CLI、測試執行檔和資料摘要見[開發紀錄](../MEMORY.md)所列清單。
+
+以下從專案根目錄重跑。`$fp` 應含按獨立對照流程產生的 `native`、`stable`，`$q8` 含 `q8-native`、`q8-stable`；範例使用本機留存路徑。
+
+```powershell
+. ./.local/activate.ps1
+$env:HF_HUB_OFFLINE = '1'
+$base = Join-Path $env:LOCALAPPDATA 'LayerFerry'
+$py = Join-Path $base 'ref312/Scripts/python.exe'
+$fp = Join-Path $base 'v0112-native-01'
+$q8 = Join-Path $base 'v015-y11-long-01'
+$job = Join-Path $base ('ties-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $job -ErrorAction Stop | Out-Null
+cargo test --release --frozen --no-default-features --lib native_numeric_ties
+if ($LASTEXITCODE) { throw 'Rust tie test failed' }
+& $py -I tests/reference/test_native_ties.py
+if ($LASTEXITCODE) { throw 'Tie unit tests failed' }
+& $py -I tests/reference/native_ties.py --fp $fp --q8 $q8 --out "$job/control"
+if ($LASTEXITCODE) { throw 'Unexpected tie differences' }
+& $py -I tests/reference/check_tie_cache.py --out "$job/cache"
+if ($LASTEXITCODE) { throw 'Cache mismatch' }
+```
+
+預期分別看到 `PASS 136` 和 `PASS 12 8`。第一項也要求原生差異清單吻合，若上游行為改變須先調查，不得覆寫舊參考。
+
+## v0.1.11 Y07 Embedding 與 RMSNorm
+
+### 查表、分組與回滾
+
+- [嵌入查表](../src/qwen4/forward.rs)先驗 ID 和 `248320 × 8` 的完整布局，再將整個 8 維向量複製到四路 HC。正式 CLI 以單一 ID、`--max-new-tokens 0 --trace` 分別試 0、42、248319，均完成一次 forward；248320 在輸入檢查即回 `INPUT/OPTION_CONFLICT`、`--ids`、結束碼 2。CLI 不會印出原始嵌入；四路向量本身由測試圖驗證。
+- [RMSNorm 依張量角色載入](../src/qwen4/norm.rs)，不能從維度或權重值推測規則。HC 和 PLE 的 32 維分四組、每組 8 維；QSA 的 Q/K 每頭 64 維，索引 Q/K 每頭 128 維，這些都用 `γ = 1 + w`。GDN 每頭 32 維，直接用 `γ = w`，之後才乘 `sigmoid(z)`。分組輸出為 `x × reciprocal(sqrt(mean(x²) + 1e−6)) × γ`。
+- [CPU 核心](../src/cpu/elementwise.rs)在取倒數前檢查平方和，之後檢查輸出。舊版遇到有限大值時，平方和可能變成 Inf，倒數為 0，最後看似得到正常的零向量。[故障測例](../src/runtime/executor/diagnostics/norm.rs)在末端 HC 的 `x[17]` 放 `1e25`，必須在零起算第 2 組回 `NONFINITE`，不發布隱向量。
+- 先提交 `[0,42,248319]`，第 4 列分別測越界 ID、嵌入大值和表尾缺一個元素。每次拒絕後都對照已提交狀態，再用完好的圖重送 42，與從頭跑 `[0,42,248319,42]` 的狀態相同。這些故障只改測試圖記憶體，沒有改模型檔，亦不表示正常的 Tiny 輸入會觸發溢位。
+
+### 參考和覆蓋範圍
+
+[獨立參考](../tests/reference/norm_ref.py)用上游無快取 FP32 執行 `[42,59,76,93]`，凍結全部 34 站的輸入與原始權重。用 NumPy 重算 γ 和輸出，逐組另以 FP64 核對；GDN 與上游對照時補乘實際閘門。索引 K 在累積四列時才觸發，第一次呼叫對應位置 3，不能標為位置 0。
+
+[比對器](../tests/reference/check_norm.py)先驗來源、模型、環境及參考摘要，然後只送凍結的輸入和合成用的原始權重，不送期望輸出或有效 γ。[Rust 測試探針](../src/qwen4/norm/probe.rs)先逐站注入，再從空狀態按相同四個 ID 執行真正的圖，每列都做末端投影。`isolated` 對照各站正規化結果，`chain_x`、`chain_y` 對照串接時每站的輸入和輸出。GDN 這裡觀察乘閘門前的結果，實際閘門與遞迴另見 [GDN 驗證](#v0110-y07-gdn)。形狀、分組、嵌入查表和有效 γ 要精確相同，其餘值須有限且逐元素滿足 `abs(x−ref) ≤ 1e−5 + 1e−5 × abs(ref)`。
+
+每站另測全零、全一、F08 非均勻向量、縮小至 1/1024 的偏移 F08、Rust 合成表的 ID 42 嵌入；後三列使用交替原始權重 `−0.5, 0.25`。這不是第二個完整模型。錯列對照以 43 取代查詢序列中的 42，首差在零起算第 1 列；34 站各於合成第 3 列漏加 epsilon，首差均在該列。先驗錯列確實是 ID 43、數值確實符合無 epsilon 算式，任意改壞一個值不算通過。
+
+### 本機結果與重跑
+
+2026-12-22，固定 Tiny Qwen4，Windows 10 x64 19045、雙 Xeon E5-2697 v4、Rust 1.99.1、MSVC linker 14.44.35229.0、SDK 10.0.26100.0。上游用 `ref312` 單執行緒 CPU。`release --no-default-features` 正式 CLI 的 SHA-256 是 `9bb2de014362dcf89988b6e0d6f2d8ead51a6244e1be7b3a4c17507f67204f31`，含探針的測試執行檔是 `336835666eb6038d72a823aa5cabafe8a40af47a24d0df4c399c884707393562`。證據在 `%LOCALAPPDATA%/LayerFerry/v0111-norm-01/`，摘要見[開發紀錄](../MEMORY.md)。
+
+- 原始表與合成表各查三筆，四路輸出均與各自的參考完全相同。34 站共 450 次呼叫、690 組、22,272 個輸出元素；單站和串接驗同一批資料，各 450/450，不重複加總。單站最大絕對差 `9.54e−7`，串接輸入 `2.61e−8`、輸出 `1.79e−6`。另驗 170 個合成向量，輸出和有效 γ 最大絕對差均為 0；35 個故障對照均定位成功。
+- Rust 88 項、Python 74 項通過。FP32 原生仍為 48/50（長度 2,052、2,053），Y11 測試圖原生仍為 256/261（兩個前綴及強制步 4,132、4,191、4,220）。穩定組分別為 50/50、261/261。兩份 FP32、Y11、GDN 和 QSA 報告與 v0.1.10 相比，只有執行檔識別不同。原生失敗仍保留，不以穩定組替代。
+
+用已準備固定三檔、專案本機 Cargo 啟用腳本和隔離 Python 的 PowerShell，從專案根目錄執行：
+
+```powershell
+. ./.local/activate.ps1
+$py = Join-Path $env:LOCALAPPDATA 'LayerFerry/ref312/Scripts/python.exe'
+$job = Join-Path $env:LOCALAPPDATA ('LayerFerry/norm-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $job -ErrorAction Stop | Out-Null
+$env:HF_HUB_OFFLINE = '1'
+& $py -I tests/reference/test_norm.py
+if ($LASTEXITCODE) { throw 'Python norm tests failed' }
+$log = & $py -I tests/reference/norm_ref.py --out "$job/reference"
+if ($LASTEXITCODE) { throw 'Norm reference failed' }
+$proof = @($log)[-1].Trim()
+if ($proof -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing norm digest' }
+Write-Output "Norm reference SHA-256: $proof"
+cargo test --release --frozen --no-default-features --lib y07_norm -- --include-ignored
+if ($LASTEXITCODE) { throw 'Rust norm tests failed' }
+& $py -I tests/reference/check_norm.py --reference "$job/reference" --sha256 $proof --out "$job/candidate"
+if ($LASTEXITCODE) { throw 'Check norm candidate and first difference' }
+```
+
+單獨執行上面的 Cargo 測試不會載入外部參考。最後一步才會核對單站和串接，應回 `PASS 34 35` 和報告摘要。另起新目錄重跑，`reference/reference.json`、`reference/stations.json`、`candidate/candidate.json`、`candidate/report.json` 均與首輪逐位元相同。這是 Y07 的 CPU 子集，不代表 T02 全數通過。
+
+## v0.1.10 Y07 GDN
+
+### 防止壞狀態進入下一列
+
+- [GDN 入口](../src/qwen4/gdn.rs)在每列使用快取前檢查 3×512 卷積歷史、8×32×32 循環矩陣及有限值。這與 `commit_span` 首尾檢查不同：若在私有分段內少一個元素，不能讓切片略過殘段，也不能等到卷積內部斷言才發現。錯誤帶零起算位置、層和站名。
+- 每個 V 頭按 `floor(h/2)` 取 Q/K，載入時計算一次 `a = −exp(A_log)`。[CPU 核心](../src/cpu/gdn.rs)檢查 a 有限且嚴格小於零、`u = α + dt_bias` 有限、`d = exp(a × softplus(u))` 在 [0,1]。FP32 的 `softplus` 在 `u>20` 時直接回傳 u，否則用 `log1p(exp(u))`。d 下溢成 0 允許，測試另記次數。零鍵、首格為 1、零偏置和零 A_log 的四步結果是 1/16。Python 另用 Tiny 第 0 層的真實參數驗 α=0 時 d 約 0.26894142。
+- 有限的大數仍可能使平方和溢位；若只看最後輸出，取倒數後會誤得全零。現在正規化前檢查 Q/K 平方和與讀出向量能量，也檢查投影、卷積、閘門和更新後的矩陣。測例使用人工極端值，沒有證據顯示固定模型在一般輸入會自然發生此錯誤。
+- [完整圖回滾](../src/runtime/executor/diagnostics/gdn.rs)先提交前三列，再分別在每個 GDN 層的私有副本注入記憶體截短、少一列卷積、尾列 NaN、矩陣 Inf。四種錯誤都在第 4 列對應層拒絕。另在完成運算後、正式提交前取消，確認舊狀態未變；重送後比對從空狀態處理四列的結果，包括游標、GDN、QSA、PLE 卷積和下一次查表。此處不驗磁碟快照、硬體故障，也不保證能在一般推論偵測任意有限值竄改。
+
+### 獨立參考和候選範圍
+
+[參考產生器](../tests/reference/gdn_ref.py)在啟動 Rust 候選前使用固定 Tiny 三檔、單執行緒 FP32 eager、無快取，取得第 0、1、2、4、5、6 層注意力的輸入和輸出。輸入 ID 為第 01 章 `id[t]=(17×t+42) mod 8192` 的前 39 列；另一組按 F08 用 `f(j) = (((37j + 11) mod 127) − 63) / 64` 依序填入 `[39,8]`。NumPy 分別從空歷史重建卷積、每頭遞迴、門控和輸出，原始組再核對上游的每一列輸出。前 10 列以另一種 FP64 逐頭算式核卷積、原始尾列、矩陣、門控結果及輸出。合成組不冒充上游整圖。
+
+[比對器](../tests/reference/check_gdn.py)先驗外部摘要、檔名、環境、模型與參考來源，重建 FP32 資料後才啟動[測試探針](../src/qwen4/gdn/probe.rs)。連續值逐元素要求 `abs(x−ref) ≤ 1e−5 + 1e−5×abs(ref)`；輸入和離散的頭配對編號精確核對。`reference.json` 的 `names` 順序和 `shapes` 定義每列連續小端 FP32 欄位；`report.json` 按輸入、層和模式保留最大絕對差、非零參考最大相對差、超限數、首差座標、切法與實際輸入摘要。參考和候選均保留逐列 `.f32`，禁止用候選反填。
+
+- `isolated` 每列重設為參考的上一步原始尾列與矩陣。記下當站的 Rust 答案，再注入凍結的運算元給下一站。一次遞迴讀取、差分和外積更新是同一站。刻意改變第 4 列的投影、正規化及門控三個輸入，只准該列直接用到它們的 `features`、`tail`、`gated`、`output` 變動。
+- `chain` 與 `split` 都只接收 39×8 輸入。前者整段，後者依 `3+1+4+1+30` 交接單層的私有狀態。各自對照參考，再要求兩者所有列及欄位位元一致。這是逐層驗證，完整 `Sequence` 交易另測。
+- 六層各自反轉卷積時間順序、或在第 3 列交接後清掉最新原始尾列，首差必須落在 `features` 的零起算位置 0、3。這兩項都在獨立測試程序中改動 Rust 計算或歷史，不是只改比較結果。
+
+### GDN 實測與回歸
+
+2026-12-22，固定 Tiny Qwen4，Windows 10 x64 19045，雙 Xeon E5-2697 v4，Rust 1.99.1，MSVC linker 14.44.35229.0，SDK 10.0.26100.0。上游使用 `ref312` 單執行緒 CPU。以下兩個執行檔都是 `release --no-default-features`，SHA-256 分別為正式 CLI `5a6b45a02d20da3dff3d14c3e6b5f9c042c69a3ad1b5ffc6ca6b235ca6bb20f7`、含探針的測試執行檔 `4bde1848d146260718e3a6c587bc9e2e8e669a976bf287ab2e505db77fba0561`。原始證據位於 `%LOCALAPPDATA%/LayerFerry/v0110-gdn-01/`，以 `verified/summary.json` 及[開發紀錄](../MEMORY.md)的摘要為準。
+
+- 兩種輸入 × 六層 × 39 列，共 **468 個觀察點**。三種模式各 468/468，沒有把相同觀察點加總成三倍。單站所有欄位最大絕對差 `1.19209e-7`，整段和分段 `1.78814e-7`；後兩者的輸出最大差 `4.65661e-9`，循環矩陣最大差 `4.65661e-10`。兩種切法的 22 個欄位逐位元相同。沒有觀察到衰減下溢。
+- 參考內部核對：FP64 小算式最大差 `1.58553e-8`，原始組對上游輸出最大差 `2.79397e-9`。六層各有兩個故障首差和一個隔離檢查，共 18 項，均符合預期。另開目錄依下方指令重跑，參考清單及候選報告的 SHA-256 均相同。
+- Rust **84** 項通過（函式庫 53、離線 4、文件 1、固定模型 4、診斷 22），Python **62** 項通過。診斷用兩種建置執行，只計一次。QSA 仍通過 8,212 列遮罩檢查；Y03 兩組短例各 156 次、長穩定組 278 次觀察通過，Z06 長穩定組 139 次通過。Y03 沿用先前核過來源的上游資格；長原生組資格失敗，未作 Rust 對照。
+- 整圖比較另計。正式 FP32 穩定組 **50/50**，原生 **48/50**，差 `length-2052-0.npz` 和 `length-2053-0.npz`。Y11 測試圖僅將 routed down 存為 Q8_0 再解碼運算，穩定組 **261/261**，原生 **256/261**，差 `prefix-2052`、`prefix-2053`、`force-4132`、`force-4191`、`force-4220`。兩個含原生差異的比較均回傳 1，失敗清單與 v0.1.9 相同。這是 [Y07](design/08-verification.md#y07-逐算子放行) 短例的 GDN CPU 子集，不代表其餘算子、長序列狀態、CUDA 或正式 GGUF 已通過。
+
+### 重跑 GDN
+
+在專案根目錄開啟 PowerShell，沿用[獨立數值對照](#獨立數值對照)的外部環境。每次建立新目錄，不覆寫舊證據。
+
+```powershell
+. ./.local/activate.ps1
+$py = Join-Path $env:LOCALAPPDATA 'LayerFerry/ref312/Scripts/python.exe'
+$job = Join-Path $env:LOCALAPPDATA ('LayerFerry/gdn-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $job -ErrorAction Stop | Out-Null
+$env:HF_HUB_OFFLINE = '1'
+& $py -I tests/reference/test_gdn.py
+if ($LASTEXITCODE) { throw 'Python GDN tests failed' }
+$log = & $py -I tests/reference/gdn_ref.py --out "$job/reference"
+if ($LASTEXITCODE) { throw 'GDN reference failed' }
+$proof = @($log)[-1].Trim()
+if ($proof -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing GDN digest' }
+Write-Output "GDN reference SHA-256: $proof"
+cargo test --release --frozen --no-default-features --lib y07_gdn -- --include-ignored
+if ($LASTEXITCODE) { throw 'Rust GDN tests failed' }
+& $py -I tests/reference/check_gdn.py --reference "$job/reference" --sha256 $proof --out "$job/candidate"
+if ($LASTEXITCODE) { throw 'Check GDN candidate and first difference' }
+```
 
 ## v0.1.9 Y07 RoPE 與 QSA
 

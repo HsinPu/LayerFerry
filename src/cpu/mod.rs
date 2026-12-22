@@ -5,5 +5,7 @@ pub(crate) mod moe;
 pub(crate) mod qsa;
 #[cfg(test)]
 pub(crate) mod quant;
+#[cfg(test)]
+pub(crate) use elementwise::norm_with_epsilon;
 pub(crate) use elementwise::{causal, norm, sigmoid, silu, softmax};
 pub(crate) use matrix::{dot, project};

@@ -32,11 +32,11 @@ fn blank() -> Indexed {
         k: vec![0.; 128 * 8],
         v: vec![0.; 128 * 8],
         o: vec![0.; 8 * 1024],
-        q_norm: vec![1.; 64],
-        k_norm: vec![1.; 64],
+        q_norm: Rms::unit(Role::Query),
+        k_norm: Rms::unit(Role::Key),
         index: vec![0.; 640 * 8],
-        index_q: vec![1.; 128],
-        index_k: vec![1.; 128],
+        index_q: Rms::unit(Role::IndexQuery),
+        index_k: Rms::unit(Role::IndexKey),
     }
 }
 

@@ -46,14 +46,14 @@ fn take<'a>(data: &mut &'a [f32], n: usize) -> &'a [f32] {
     *data = rest;
     head
 }
-fn normalized(x: &[f32], gamma: &[f32]) -> Vec<f32> {
+fn normalized(x: &[f32], gamma: &Rms) -> Result<Vec<f32>> {
     let mut y = x.to_vec();
     let (heads, rem) = y.as_chunks_mut::<128>();
     assert!(rem.is_empty());
     for head in heads {
-        norm(head, gamma, 128);
+        gamma.apply(head)?;
     }
-    y
+    Ok(y)
 }
 fn rotated<const W: usize>(x: &[f32], pos: usize) -> Vec<f32> {
     let mut y = x.to_vec();
@@ -77,11 +77,11 @@ impl Indexed {
             ..Probe::default()
         };
         for head in z.norm_k.as_chunks_mut::<64>().0 {
-            norm(head, &self.k_norm, 64);
+            self.k_norm.apply(head)?;
         }
         z.k = rotated::<64>(take(words, 128), pos);
         let iqk = take(words, 640);
-        z.index_norm = normalized(&iqk[..512], &self.index_q);
+        z.index_norm = normalized(&iqk[..512], &self.index_q)?;
         z.index_q = rotated::<128>(take(words, 512), pos);
         let iq = take(words, 512);
         let mut kv = Kv::default();
@@ -90,7 +90,7 @@ impl Indexed {
         }
         if let Some(mean) = append_raw(&mut kv, pos, iqk[512..].try_into().unwrap()) {
             z.mean = mean.to_vec();
-            z.block_norm = normalized(take(words, 128), &self.index_k);
+            z.block_norm = normalized(take(words, 128), &self.index_k)?;
             z.block = rotated::<128>(take(words, 128), pos - 3);
         }
         for (i, k) in kv.partial {
@@ -105,7 +105,7 @@ impl Indexed {
         for pair in take(words, 2048).as_chunks::<128>().0 {
             let (query, gate) = pair.split_at(64);
             let mut head = query.to_vec();
-            norm(&mut head, &self.q_norm, 64);
+            self.q_norm.apply(&mut head)?;
             z.q_norm.extend(head);
             z.gate.extend_from_slice(gate);
         }

@@ -20,9 +20,9 @@ impl Output {
             head: w.floats("lm_head.weight", &[VOCAB as u64, 8])?,
         })
     }
-    pub fn logits(&self, x: &[f32; 32]) -> ([f32; 8], Vec<f32>) {
-        let hidden = self.mix.apply(x).0;
-        (
+    pub fn logits(&self, x: &[f32; 32]) -> Result<([f32; 8], Vec<f32>)> {
+        let hidden = self.mix.apply(x)?.0;
+        Ok((
             hidden,
             self.head
                 .as_chunks::<8>()
@@ -30,6 +30,13 @@ impl Output {
                 .iter()
                 .map(|row| dot(row, &hidden))
                 .collect(),
-        )
+        ))
+    }
+}
+
+#[cfg(test)]
+impl Output {
+    pub(super) fn norm(&mut self) -> &mut super::norm::Rms {
+        self.mix.norm()
     }
 }
