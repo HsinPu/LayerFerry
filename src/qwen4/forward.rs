@@ -21,17 +21,32 @@ pub struct LayerTrace {
 #[derive(Serialize, Debug, Default)]
 pub struct RowTrace {
     pub position: usize,
+    #[cfg(test)]
+    pub(crate) ple: serde_json::Value,
     pub ple_rows: [usize; 16],
     pub layers: Vec<LayerTrace>,
     pub hidden: [f32; 8],
 }
+type MlpOutput = ([f32; 8], [usize; 8], [f32; 8]);
+
 impl Qwen4Graph {
     /// Consume one token in private sequence state. Project only requested output rows.
     pub fn row(
         &self,
         id: u32,
         s: &mut Sequence,
+        trace: Option<&mut RowTrace>,
+    ) -> Result<[f32; 32]> {
+        self.row_with_moe(id, s, trace, |i, x| self.layers[i].experts.forward(x))
+    }
+
+    // Both schedules consume the same attention state and publish through Sequence::commit.
+    pub(crate) fn row_with_moe(
+        &self,
+        id: u32,
+        s: &mut Sequence,
         mut trace: Option<&mut RowTrace>,
+        mut mlp: impl FnMut(usize, &[f32; 8]) -> Result<MlpOutput>,
     ) -> Result<[f32; 32]> {
         if id as usize >= VOCAB {
             return Err(Error::option("--ids", "token outside Tiny vocabulary"));
@@ -39,7 +54,13 @@ impl Qwen4Graph {
         let mut x = std::array::from_fn(|d| self.embedding[id as usize * 8 + d % 8]);
         for (i, layer) in self.layers.iter().enumerate() {
             if i == 1 {
-                let rows = self.ple.apply(&mut x, id, &mut s.ple);
+                let rows = self.ple.apply(
+                    &mut x,
+                    id,
+                    &mut s.ple,
+                    #[cfg(test)]
+                    trace.as_deref_mut().map(|t| &mut t.ple),
+                );
                 if let Some(t) = trace.as_deref_mut() {
                     t.ple_rows = rows;
                     t.position = s.position;
@@ -49,13 +70,19 @@ impl Qwen4Graph {
             let (y, rows) = match &layer.attention {
                 Attention::Linear(j, op) => (op.forward(&a, &mut s.linear[*j]), None),
                 Attention::Indexed(j, op) => {
-                    let (out, rows) = op.forward(&a, s.position, &mut s.indexed[*j]);
+                    let (out, rows) =
+                        op.forward(&a, s.position, &mut s.indexed[*j])
+                            .map_err(|mut err| {
+                                err.reason =
+                                    format!("row {} layer {i}: {}", s.position, err.reason);
+                                err
+                            })?;
                     (out, Some(rows))
                 }
             };
             Residual::add(&mut x, ga, y);
             let (m, gm) = layer.mlp_mix.input(&x);
-            let (z, ids, weights) = layer.experts.forward(&m).map_err(|mut err| {
+            let (z, ids, weights) = mlp(i, &m).map_err(|mut err| {
                 err.reason = format!("row {} layer {i}: {}", s.position, err.reason);
                 err
             })?;

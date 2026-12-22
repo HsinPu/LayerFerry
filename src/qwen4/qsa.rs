@@ -20,6 +20,35 @@ pub(super) struct Indexed {
     index_q: Vec<f32>,
     index_k: Vec<f32>,
 }
+#[cfg(test)]
+mod probe;
+/// Consume exactly one raw index key. Incomplete groups remain unrotated.
+fn append_raw(state: &mut Kv, pos: usize, key: [f32; 128]) -> Option<[f32; 128]> {
+    debug_assert_eq!(state.partial.len(), pos % 4);
+    if pos % 4 != 3 {
+        state.partial.push((pos, key));
+        return None;
+    }
+    // Keep the original chronological FP32 accumulation order.
+    let mut mean = [0.; 128];
+    for (offset, (position, raw)) in state.partial.drain(..).enumerate() {
+        debug_assert_eq!(position, pos - 3 + offset);
+        for (sum, value) in mean.iter_mut().zip(raw) {
+            *sum += value;
+        }
+    }
+    for (sum, value) in mean.iter_mut().zip(key) {
+        *sum = (*sum + value) * 0.25;
+    }
+    Some(mean)
+}
+
+fn gate_head(result: &mut [f32], y: &[f32], gate: &[f32]) {
+    for i in 0..64 {
+        result[i] = y[i] * sigmoid(gate[i]);
+    }
+}
+
 impl Indexed {
     pub fn load(mut p: Params) -> Result<Self> {
         Ok(Self {
@@ -34,48 +63,180 @@ impl Indexed {
             index_k: p.gamma("indexer.k_layernorm", 128)?,
         })
     }
-    fn rows(&self, x: &[f32; 8], pos: usize, rope: &Rope, state: &mut Kv) -> Vec<usize> {
+    fn rows(
+        &self,
+        x: &[f32; 8],
+        pos: usize,
+        rope: &Rope,
+        state: &mut Kv,
+        #[cfg(test)] mut record: Option<&mut probe::Probe>,
+    ) -> Result<Vec<usize>> {
         let mut qk = project::<640>(&self.index, x);
+        #[cfg(test)]
+        if let Some(r) = record.as_deref_mut() {
+            r.raw_index.extend(qk);
+        }
         let (q, k) = qk.split_at_mut(512);
         for head in q.as_chunks_mut::<128>().0 {
             norm(head, &self.index_q, 128);
+            #[cfg(test)]
+            if let Some(r) = record.as_deref_mut() {
+                r.index_norm.extend_from_slice(head);
+            }
             rope.apply(head);
         }
-        for (sum, &v) in state.partial.iter_mut().zip(k.iter()) {
-            *sum += v
+        // Even a short prefix keeps index keys, although it won't evaluate scores.
+        if !q.iter().chain(k.iter()).all(|v| v.is_finite()) {
+            return Err(crate::Error::nonfinite("non-finite QSA index projection"));
         }
-        if pos % 4 == 3 {
-            let mut mean = state.partial.map(|x| x * 0.25);
-            state.partial = [0.; 128];
+        let key: [f32; 128] = k.try_into().expect("128 index channels");
+        if let Some(mut mean) = append_raw(state, pos, key) {
+            #[cfg(test)]
+            if let Some(r) = record.as_deref_mut() {
+                r.mean.extend(mean);
+            }
             norm(&mut mean, &self.index_k, 128);
+            #[cfg(test)]
+            if let Some(r) = record.as_deref_mut() {
+                r.block_norm.extend(mean);
+            }
             Rope::at(pos - 3).apply(&mut mean);
+            if !mean.iter().all(|v| v.is_finite()) {
+                return Err(crate::Error::nonfinite("non-finite QSA compressed key"));
+            }
             state.groups.push(mean);
+        }
+        #[cfg(test)]
+        if let Some(r) = record {
+            r.index(q, state, pos)?;
         }
         select(q, &state.groups, pos + 1)
     }
-    pub fn forward(&self, x: &[f32; 8], pos: usize, state: &mut Kv) -> ([f32; 8], Vec<usize>) {
-        debug_assert_eq!(state.keys.len(), pos);
+    pub fn forward(
+        &self,
+        x: &[f32; 8],
+        pos: usize,
+        state: &mut Kv,
+    ) -> Result<([f32; 8], Vec<usize>)> {
+        self.run(
+            x,
+            pos,
+            state,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    fn run(
+        &self,
+        x: &[f32; 8],
+        pos: usize,
+        state: &mut Kv,
+        #[cfg(test)] mut record: Option<&mut probe::Probe>,
+    ) -> Result<([f32; 8], Vec<usize>)> {
+        // The last token can drain a malformed tail before the outer commit sees it.
+        state.validate_at(pos)?;
         let rope = Rope::at(pos);
         let mut k = project::<128>(&self.k, x);
+        #[cfg(test)]
+        if let Some(r) = record.as_deref_mut() {
+            r.raw_k.extend(k);
+        }
         for head in k.as_chunks_mut::<64>().0 {
             norm(head, &self.k_norm, 64);
+            #[cfg(test)]
+            if let Some(r) = record.as_deref_mut() {
+                r.norm_k.extend_from_slice(head);
+            }
             rope.apply(head);
         }
         state.keys.push(k);
         state.values.push(project(&self.v, x));
-        let rows = self.rows(x, pos, &rope, state);
+        let rows = self.rows(
+            x,
+            pos,
+            &rope,
+            state,
+            #[cfg(test)]
+            record.as_deref_mut(),
+        )?;
         // Each projected head has its own adjacent Q and gate, not two global halves.
         let mut qg = project::<2048>(&self.q, x);
+        #[cfg(test)]
+        if let Some(r) = record.as_deref_mut() {
+            r.raw_qg.extend_from_slice(&qg);
+        }
         let mut result = [0.; 1024];
         for (h, pair) in qg.as_chunks_mut::<128>().0.iter_mut().enumerate() {
             let (q, gate) = pair.split_at_mut(64);
             norm(q, &self.q_norm, 64);
-            rope.apply(q);
-            let y = attention(q, h, &rows, &state.keys, &state.values);
-            for i in 0..64 {
-                result[h * 64 + i] = y[i] * sigmoid(gate[i])
+            #[cfg(test)]
+            if let Some(r) = record.as_deref_mut() {
+                r.q_norm.extend_from_slice(q);
             }
+            rope.apply(q);
+            let y = attention(
+                q,
+                h,
+                &rows,
+                &state.keys,
+                &state.values,
+                #[cfg(test)]
+                record.as_deref_mut().map(|r| &mut r.prob),
+            );
+            #[cfg(test)]
+            if let Some(r) = record.as_deref_mut() {
+                r.q.extend_from_slice(q);
+                r.gate.extend_from_slice(gate);
+                r.attended.extend(y);
+            }
+            gate_head(&mut result[h * 64..h * 64 + 64], &y, gate);
         }
-        (project(&self.o, &result), rows)
+        #[cfg(test)]
+        if let Some(r) = record {
+            r.gated.extend_from_slice(&result);
+        }
+        Ok((project(&self.o, &result), rows))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tail_preserves_order() {
+        // Only the raw index key reads x[0]. Both prefixes have equal sums.
+        let mut index = vec![0.; 640 * 8];
+        index[512 * 8] = 1.;
+        let op = Indexed {
+            q: vec![],
+            k: vec![],
+            v: vec![],
+            o: vec![],
+            q_norm: vec![],
+            k_norm: vec![],
+            index,
+            index_q: vec![1.; 128],
+            index_k: vec![1.; 128],
+        };
+        let prefix = |a: f32, b: f32| {
+            let mut kv = Kv::default();
+            for (pos, x) in [a, b].into_iter().enumerate() {
+                op.rows(&[x; 8], pos, &Rope::at(pos), &mut kv, None)
+                    .unwrap();
+            }
+            kv
+        };
+        let ab = prefix(1., 2.);
+        let ba = prefix(2., 1.);
+        assert_ne!(ab.partial, ba.partial);
+        assert_eq!(
+            ab.partial
+                .iter()
+                .map(|(p, k)| (*p, k[0]))
+                .collect::<Vec<_>>(),
+            [(0, 1.), (1, 2.)]
+        );
     }
 }

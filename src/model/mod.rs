@@ -9,3 +9,5 @@ mod view;
 pub(crate) use reader::ModelReader;
 pub(crate) use verify::VerifiedModel;
 pub(crate) use view::{StorageClass, Weights, bf16};
+#[cfg(test)]
+pub(crate) mod quant;

@@ -1,5 +1,28 @@
 # LayerFerry 開發紀錄
 
+- 2026-12-22 v0.1.9 [Y07 RoPE 與 QSA](docs/tiny-cpu.md#v019-y07-rope-與-qsa)：`%LOCALAPPDATA%/LayerFerry/v019-y07-01/verified/summary.json`（SHA-256 `f576350bc9718df7ced45a22bb8d769f5413238c1db46f855f6a2075a7cfb62f`）列出最終證據，使用 `reference-v2/`、`verified/qsa/`、`verified/layerferry.exe`；`release/`、`reference/`、`verified/trial/` 是中間版本。選擇器按 M 限制可見組，QSA 消耗尾鍵前先驗位置，拒絕非有限索引和新壓縮鍵；6+3 注錯、取消與重試通過。兩種輸入與兩層單站、串接各 92/92；8,212 列遮罩一致。Rust 79、Python 51。正式 FP32 穩定 50/50、原生 48/50，測試混合穩定 261/261、原生 256/261。未放寬容差；長原生 Y03 資格未通過。下一步補 Y07 GDN 逐站、3+1 與故障首差，仍在 T02 CPU。
+- 2026-12-21 v0.1.8 [Y03 分段與冷重算](docs/tiny-cpu.md#v018-y03-分段與冷重算)：以 `%LOCALAPPDATA%/LayerFerry/v018-y03-01/verified/summary.json`、`verified/layerferry.exe`、`qual-*` 為準，`release/` 是修正 Z06 長探針前的中間版。先核 v0.1.7 `b2-*` 封存與獨立 A/B，再驗 Rust。正式 `commit_span` 檢查 1–512 列、絕對游標與快取結構。短例原生／穩定各 156/156；長例穩定 139 個共同前綴 × 兩種切法，278 次通過。原生 A/B 自驗於 M=2,052 第 7 層失敗，固定有效分數只改遮罩寬度即可使同分淘汰組改變；該包拒用於 Y03。未改 QSA 同分規則或容差。Rust 69、Python 35 項通過；正式 FP32 與 Y11 兩組逐列結果維持 v0.1.7。下一步按第 08 章補 Y07 的 RoPE 異軸、QSA 因果遮罩與故障首差，仍在 CPU 驗收。
+
+- 2026-12-21 v0.1.7 [Z06 串流核對與留存](docs/tiny-cpu.md#v017-z06-串流核對與留存)：`%LOCALAPPDATA%/LayerFerry/v017-z06-01/` **以 `release/summary.json`、`release/layerferry.exe`、`b2-*` 與 `after-*` 為準**。`final/` 是只驗末列 KV 的中間版，`verified/` 是完整狀態抓出路由錯選、修正前的版本。B 的第五個分塊內，零起算 position 2187、layer 2，第八／九位機率差一個 FP32 間距；改八路 FP32 累加後由 12 號修為 14 號。Rust 63 項、Python 24 項（含 Z06 15 項）通過；兩個短組各 39 個前綴再冷算一遍。長例穩定 139/139，原生於獨立 M=2,052 探針停止。正式 FP32 穩定 50/50、原生 48/50；Y11 穩定 261/261、原生 256/261。原生失敗不得視為通過。T02 下一項優先核對 Y03 原票內抽列／切票／A 冷重算與重送舊 ID 等故障；仍非 CUDA 或正式 GGUF。
+
+- 2026-12-21 v0.1.6 [Z05 CPU 雙端派送](docs/tiny-cpu.md#v016-z05-cpu-雙端派送)：測試限定，兩執行緒模擬，39 列整圖與六組漏槽回滾通過。NumPy 60 批、15,840 槽次，三次報告一致。Rust 57 項通過。`%LOCALAPPDATA%/LayerFerry/v016-z05-01/` 以 **`final/summary.json`**、`final/dispatch.json` 和 `y11-final/report.json` 為準，根層 CLI 和 `y11/` 是加上整圖驗證前的版本。正式 CLI `2fc1c98749a1022e2510247165973dd746aba745486dbdab92c4528cd39cfea3`，無預設功能的派送測試程式 `03cea5cd7b3335203ca13715229c0819dc6bf081fee0bc7f50348fed0c289936`。FP32 本輪重建兩組參考；混合長例核對後沿用 v0.1.5 的獨立參考。原生未通過位置維持 FP32 兩案和混合五點，穩定組皆通過。T02 待辦首先是第 03 章 Z06 證據留存、配額與中斷負例；沒有主張 CUDA 派送或正式放行。
+
+- 2026-12-21 v0.1.5 [Y11 長例與 MoE 修正](docs/tiny-cpu.md#v015-y11-長序列與路由)：`%LOCALAPPDATA%/LayerFerry/v015-y11-long-01/`。只讀 `q8-native`、`q8-stable` 對照兩次候選；`candidate-01` 為修正前（自由生成 M=4,151 專家 5、11 反序），`candidate-02/report.json` 為修正後（穩定 261/261、原生 256/261，測試程式 `e8d758ea50ce9dd4a9f11c5d05e1ecbcbaccbb3ae64d11c0598621fc381ab378`）。`history-prefill` 驗證第 3 層提示選列影響後續第 7 層。FP32 正式 CLI 以 **`final/`** 為準，SHA-256 `7c7f0314b2c466225a2395e4cc1915dfc8a6682560c62f60ab20a8b3918b1946`，穩定 50/50、原生 48/50；根層 CLI 為修正前。Rust 48 項通過，另含混合長例檢查器四個 Python 測試。T02 未結案，下一項可按第 04 章 Z05 驗混合派送分母與缺槽。
+
+- 2026-12-21 v0.1.4 [Y11](docs/tiny-cpu.md#v014-y11-混合精度測試)：Rust CPU 混合 Tiny 限測試端，八層 routed down 以 Q8_0 儲存，按選中專家還原 FP32。`tests/reference/quant.py` 比對 8,192 塊、256 個矩陣向量積、四個末列與八步生成通過。K07/X04 僅合成派送編碼。正式 CLI 仍為 FP32；`%LOCALAPPDATA%/LayerFerry/v014-y11-01` 內 y11.json、native.json（48/50）、stable.json（50/50），CLI SHA-256 `0b8e050135251e2351a5b9b38c7d340b19d546465dda684f880febc96fe67301`。後續補混合長序列和故障矩陣，T02、T09 未結案。
+
+- 2026-12-21 v0.1.3 測試補強：[PLE/HC](docs/tiny-cpu.md#ple-與四路-hc-檢查) 使用專案外 ref312，三組分塊、單路探針、卷積脈衝、八個負例通過。Rust 39 項，`%LOCALAPPDATA%/LayerFerry/v013-ple-hc-01` 保存 ple-hc.json、stable.json、native.json，穩定 50/50、原生 48/50（2,052、2,053），CLI `b79b79a3a3d3b169b356427a2904d9171c7a65b2520e9ce388e451958bfe928b`。新增觀察點限 cfg(test)，不變更正式計算。T02 仍需 Y11 量化與派送驗證及正式報告。
+
+- 2026-12-21 v0.1.3：QSA 依 Z07 保留帶位置的原始尾鍵。Rust 逐列至 2,053，八個取消回滾及續算邊界通過。NumPy 由實際層輸入逐步驗 39 列 GDN 與 QSA、七種負例，見 [狀態測試](docs/tiny-cpu.md#v013-gdn-與-qsa-狀態核對)。本機 `%LOCALAPPDATA%/LayerFerry/v013-full-01` 中 `stable-final.json` 50/50、`native-final.json` 48/50（2,052 與 2,053 選列差異），最終 CLI SHA-256 `7d918f525ccf78818138de4e4308e8996ee6680091cc78270a8a5793b6d1e2a5`。狀態證據來自測試版；不涵蓋快照匯入、主機外移或 GPU。後續補 PLE、HC 獨立核對，T02 尚未完整放行。
+
+- 2026-12-21 v0.1.2 重新建置 CPU release，執行檔 SHA-256 `841426b3cb9d516a7c6d19d8d9cd513066b764a7aadc46b7cb9bded2f866b1ca`。以 `%LOCALAPPDATA%\LayerFerry\ref312\Scripts\python.exe -I` 重建兩組上游參考；本機 torch 2.14.0+cu126 複製到隔離環境，非 Y12 wheel 鎖。報告 `%LOCALAPPDATA%\LayerFerry\v012-full-01`。stable 50/50，native 48/50（2,052、2,053 QSA 選列差異重現），兩組長生成通過。新增 [NumPy MoE 檢查](docs/tiny-cpu.md#moe-單算子重放) 39 前綴 × 8 層通過。下一步處理 GDN、QSA 內部狀態與其他算子。
+
+- 2026-12-21 v0.1.2 加入 `all_rows` 短序列逐前綴和分塊核對，涵蓋現有 RowTrace 與末端全詞表。這是同一 Rust 計算圖的自洽性檢查；下一步以獨立算式核對 Y07 算子，另驗內部快取狀態，不能視為 T02 全部放行。
+
+- 2026-12-21 開發決策：現階段沿用固定隨機權重 Tiny Qwen4 MoE，保留 Qwen4 核心計算路徑，不另訓練對話模型。以逐站數值、路由與序列狀態驗收推論引擎，不以回答語意評分。先驗 CPU，再驗單卡與雙卡；正式 35B 另做實機驗收。
+
+- 2026-12-21 v0.1.1 補 T02 的 [重放與停止測試](docs/tiny-cpu.md#v011-重放與停止測試)。`cfg(test)` 限定，不能當成 K06 正式套件、T09 報告或 GPU 證據。下一步補逐站與全列診斷。
+
 - 2026-12-21 以 Windows x64、Rust + CUDA、Qwen4 MoE 為單一引擎方向。[v0.1.0](docs/tiny-cpu.md) 已跑通固定 Tiny 的 Rust CPU FP32 載入、位置狀態及貪婪 ID 推論。Python 僅做獨立參考。CUDA、GGUF、分詞和磁碟查表仍按[開工計畫](docs/start-plan.md)推進。
 - 2026-12-21 [模型庫設計](docs/architecture.md#專案目錄與模型管理)選定根 `models/`，可明選外部磁碟。entry 定位副本，profile 限定規格，完整內容決定模型身分。每個實例只載入一組來源。搬家或換版須重查租約、路徑能力與預算。開發版依執行檔的完整建置後綴找根。可攜版用標記，明確位置優先。庫根不存在和缺少所選模型要分開報錯。
 - [T00 的三種證據](docs/design/08-verification.md#k05-驗檔和搬移的分別放行)分開判定。空庫只能驗控制流程，一份真實三檔可驗兩次，實體搬移另取證據。先排空來源才發布整批。模型識別與磁碟條件不同，換磁碟依 [K17](docs/design/07-runtime.md#k17-換位置後的續跑判定) 重驗相依結果。

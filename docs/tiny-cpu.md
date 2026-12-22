@@ -141,6 +141,319 @@ if ($LASTEXITCODE) { throw "Stable comparison failed" }
 
 不加延伸選項時有 31 個短檢查點。`--extended` 加入 18 個長度邊界，`--long-decode` 再加入一次 4,096＋128。每個檢查點每條路徑各有 61 個陣列，含末列完整 logits、隱藏向量、PLE 列、八層各七項及兩個 QSA 選列集合。QSA 排除 padding 後按位置比較。整數須相等，浮點須有限，逐元素允差為 `1e-5 + 1e-5 × abs(參考值)`。每步生成另驗 ID、分數與位置，並檢查 forward 次數、模型和布局身分。
 
+## v0.1.9 Y07 RoPE 與 QSA
+
+### 可見範圍與快取保護
+
+`M` 是已處理列數，當前列位置為 `M−1`。選擇器只用前 `M // 4` 個完整組，另保留 `M % 4` 筆尾列。測試曾用 640 組的儲存空間查前 3 列，舊版錯選 2,048 列；修正後只取 0、1、2。這是擴大底層緩衝區時的反例，並非已觀察到正式 CLI 逐列推論讀取未來資料。
+
+- [CPU 選區](../src/cpu/qsa.rs)先檢查非空前綴、查詢寬度和可用組數；有多餘組也不讀。可見組超過 512 時按分數降序，同分時較小組號優先。ReLU 前拒絕非有限點積，不讓 `max(0)` 掩蓋 NaN。M=2,051／2,052／2,053 分別可見 2,051／2,048／2,049 列。另驗同分、最後一組只高一個 FP32 刻度、最舊組最高分及遮罩後的污染值。
+- [QSA](../src/qwen4/qsa.rs) 在每次使用尾鍵前核對 [KV 結構與絕對位置](../src/context/index.rs)。舊版在驗票後、湊滿第四列之前被改動位置，可能因尾鍵被取走而漏檢。索引投影及新壓縮鍵現在即使尚未超過 512 組，也不能帶著非有限值進入快取。只查當下資料與有界結構，不掃描全部歷史。
+- [實際回滾測試](../src/runtime/executor/diagnostics/qsa.rs)在第 3、7 層分別插入錯位尾鍵和 NaN。3+1 的錯位在位置 3 被拒；6+3 在位置 7 形成非有限壓縮鍵時退回第 6 列的狀態，提交前取消也退回同一處。重試至 9 列與整段一致，只留位置 8 的原始尾鍵。這不表示可以偵測任意有限值竄改，也不是外部快照匯入。
+
+### 單站與串接怎麼分
+
+[獨立參考](../tests/reference/qsa_ref.py)先從固定三檔載入上游 CPU FP32 eager，取 `id[t]=(17×t+42) mod 8192` 的 2,053 列無快取輸入，以上游穩定選擇器擷取第 3、7 層注意力輸入、輸出和選列。另一組以 F08 的 `((37×i+11) mod 127−63)/64` 依序填 `[2053,8]`。兩組均由 NumPy 從原始權重獨立重建各站，不讀 Rust 結果。`tiny-y07-qsa-v2` 另存整段 K/V、原始索引鍵及完整壓縮組。前 10 個前綴另以複數旋轉與逐頭 FP64 小算式核對，合計 320 次陣列檢查。原始組另逐列核對上游兩層選區，共 4,106 次。
+
+[比較器](../tests/reference/check_qsa.py)先驗參考摘要、檔案、來源、測例與形狀，再重建並核對封存值。每個輸入、每層各啟動兩次獨立的 Rust 測試程序：
+
+1. [單站注入](../src/qwen4/qsa/probe/isolated.rs)：各算子分別接收凍結的參考運算元。例如選列接收固定分數、注意力接收固定 Q/K/V 與列號、輸出投影接收固定閘門乘積。用刻意不相容的中間輸入測試，確保不會偷用前站候選結果。
+2. [串接](../src/qwen4/qsa/probe.rs)：只注入每列的 8 維輸入。Rust 從空快取跑完該層，每列驗索引有序、唯一且因果，所有有效列的可見位元組依序累積成摘要。未達裁切門檻時，正式推論不計算分數；測試在觀察點額外核對打分，不以它改變選區。
+
+兩路觀察相同的 23 個前綴長度：1–10、255–257、511–513、2,047–2,053。每點比 23 個欄位，包含原始投影、逐頭正規化、旋轉、四鍵平均、組首位置、尾鍵、分數、選列、機率、兩個 KV 頭對應的 16 個查詢頭、閘門與輸出。各站保留陣列、最大絕對差、非零參考的最大相對差、超限數及首差座標。允差仍為 `1e-5 + 1e-5 × abs(ref)`。整數、可見範圍須完全一致。RoPE 只轉前 16 維，配對 `(i,i+8)`；其餘維度與該次旋轉前的輸入按位元比較。位置 0、1、255、256 及人工異軸 `(1,2,3)` 另驗軸序 `0,1,2,0,1,2,0,1`。人工異軸只驗算子，不代表多媒體推論。
+
+### 本輪實測與限制
+
+2026-12-22，固定 Tiny Qwen4、Windows 10 x64 19045、兩顆 Xeon E5-2697 v4、Rust 1.99.1、MSVC linker 14.44.35229、SDK 10.0.26100.0，CPU release。上游單執行緒，使用上節版本的 `ref312`。CLI SHA-256 `3fc18c7d283c2f37fe48bc07f5d8753eb78723c48ddac5c223280fcec0e15c18`；無預設功能的測試執行檔 `a152689e59940a42975e894a2372b1d0a6a247aecba099cab5753c92156b68b1`。
+
+- 原始／公式 × 兩層 × 23 點，單站與串接各 **92/92**，不是 184 個不同前綴。單站最大差 `2.38419e-7`，串接 `9.53674e-7`，串接末端輸出 `7.45058e-9`。四條序列各 2,053 列的遮罩摘要一致，合計 8,212 列。另在參考副本驗 10 種錯誤：交換軸、交換 cos/sin、位置重設、用組尾旋轉、預旋尾鍵、重複尾位置、未來列、閘門切錯、KV 頭對調、注意力歸零。這些是檢查器負例，與實際回滾分開計。
+- 上游輸入這一組，M=2,052 和 2,053 在兩層的第 512、513 名分差皆為零。穩定規則能重現相同選區；不把結果當作原生 `topk` 通過。正式 CLI FP32 穩定 50/50，原生 48/50，仍差 `length-2052-0.npz`、`length-2053-0.npz`。Y11 測試圖穩定 261/261，原生 256/261，仍差前綴 2,052／2,053 及強制重放 4,132／4,191／4,220。兩份有原生差異的比較均回傳非零。
+- Y03 重新使用已驗摘要的上游資格，兩個短組各 156 次、長穩定組 278 次觀察通過。長原生資格仍被拒，未跑該組 Rust 候選。Z06 長穩定組 4 探針與 135 主票通過。Rust 共 79 項（50 函式庫、4 離線、1 文件、4 模型、20 診斷），Python 51 項。這是 [Y07](design/08-verification.md#y07-逐算子放行) 的 CPU 子集，不是 T02 整體放行、CUDA 或正式 GGUF 測試。
+
+### 重跑 Y07
+
+從專案根目錄進入已啟用 Rust、MSVC 的 PowerShell，`$py` 沿用上節的隔離環境。以下示範本機路徑。每次新開外部目錄；重建參考後，只用當次產生器印出的摘要。修改 `qsa_ref.py`、`check_state.py`、`generate.py` 或 `retention.py` 都需重建。候選程式不覆蓋參考或上次報告。
+
+```powershell
+. ./.local/activate.ps1
+$root = Join-Path $env:LOCALAPPDATA 'LayerFerry'
+$py = Join-Path $root 'ref312\Scripts\python.exe'
+$job = Join-Path $root ('y07-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $job -ErrorAction Stop | Out-Null
+cargo test --release --frozen --no-default-features --lib y07_ -- --include-ignored
+if ($LASTEXITCODE) { throw 'Rust Y07 failed' }
+& $py -I tests/reference/test_qsa.py -v
+if ($LASTEXITCODE) { throw 'Python Y07 failed' }
+$log = & $py -I tests/reference/qsa_ref.py --out "$job\reference"
+if ($LASTEXITCODE) { throw 'Reference failed' }
+$proof = $log[-1].Trim()
+if ($proof -notmatch '^[0-9a-f]{64}$' -or (Get-FileHash "$job\reference\reference.json").Hash -ne $proof) { throw 'Invalid reference digest' }
+& $py -I tests/reference/check_qsa.py --reference "$job\reference" --sha256 $proof --out "$job\candidate"
+if ($LASTEXITCODE) { throw 'Check Y07 candidate and first mismatch' }
+Get-FileHash "$job\candidate\report.json"
+```
+
+完整回歸另依上節分跑原生及穩定組，凍結同一份 CLI。不要把上面的測試執行檔當成正式 CLI。
+
+## v0.1.8 Y03 分段與冷重算
+
+**為什麼要從原來的分段取列？** 截到第 2,052 列再跑，跟一次處理到 2,560 列、只看裡面第 2,052 列，理論上對同一段歷史做預測。但上游原生 QSA 在這兩種情況選了不同的列。只看分段最後一列或最高分 ID，會錯過這個差異。
+
+### 正式執行器的變更
+
+[執行器](../src/runtime/executor.rs)另計排程游標，每次把起點和實際列數交給 [Sequence::commit_span](../src/context/sequence.rs)。開始前及提交前都驗游標、六層 GDN 的卷積和矩陣長度、兩層 QSA 的 K、V、四列組數和未成組尾列位置。拒絕空票、超過 512 列、範圍溢位、舊游標與不完整狀態。失敗仍保留上一個完整分段。這是固定範圍的結構檢查，**不**在正式推論逐值比對歷史，也不禁止正常文字中的重複 token。Z06 從空狀態重建長探針時，改用不超過 512 列的私有分段；直到末列確認才發布探針結果。
+
+### 參考與候選分開判定
+
+- [A 和 B 的觀察點](../tests/reference/y03_oracle.py)只在測試使用。A 每次從零給完整前綴、`use_cache=False`、不傳舊狀態。透過鉤子讀取卷積前輸入、注意力 K/V、索引原鍵和完成組；要求原 GDN 分塊算子交出本來會丟掉的末矩陣，記錄後仍回傳空狀態。固定序列不含分隔 ID，PLE 歷史按輸入重建。B 只送新增 ID，驗快取物件連續、位置為絕對列、遮罩含整段歷史。兩者均為固定三檔、同一版上游 CPU FP32 eager；兩條路徑共用算子，不能取代 Y07。
+- [上游自驗](../tests/reference/qualify_y03.py)先驗 `logical-v1` B 包、模型、程式及環境。短例 39 個前綴各從零重算兩次，核完全相同的摘要。長例固定重放 4,096＋128，M 為已處理的 token 數。在 M=256、257、2,051、2,052、4,096、4,223 從零重算 A。B 主序列仍為 135 票，從原票直接選出觀察列（票內零起算 255、256、2、3、511、0），逐列核 61 個欄位，包含完整 248,320 個 logits。票中間的四列不冒充已提交狀態。另從空快取重開 B，在四個中間位置也結票，共 139 票，六個指定點都與 A 核對九個邏輯狀態欄。重建舊 B 時每個主邊界都要核完整狀態摘要。上游出錯保留失敗報告，不准用這個 B 包評定 Y03 候選。
+- [Rust 測試圖](../src/runtime/executor/diagnostics/retention/y03.rs)及[檢查器](../tests/reference/check_y03.py)核實資格摘要、測例、負例與檔案，再以同樣的分段跑 Rust。收到單列確認不代表整票已提交。每票另核開始、結尾、提交結果、實際游標；同一前綴換切法，Rust 的全狀態與觀察結果要逐位相同。浮點跨實作沿用前節容差，專家次序和有效選列精確比對。每筆 Rust 觀察事件上限 2,048 bytes，保留去重樣本，首差另存當前與最多兩個先前觀察點。這裡只重放固定 ID，不做額外取樣。
+
+### 2026-12-21 驗證結果
+
+Windows 10 19045 x64，兩顆 Xeon E5-2697 v4，固定 Tiny、Rust 1.99.1 release、Python 3.12.10 上游參考（PyTorch CPU 單執行緒）。正式 CLI SHA-256 `e3b1cbc7add974773bc09b1fc40ff950068c1fc827795efc7ef70906f6e9f354`，串流測試程式 `53c90dbee64f289f417d5555d6df808ba7b7a8990bbb53361dcf3d40afc5817b`。
+
+- 短例原生和穩定兩組皆通過。每組 C=1、4、8、32 分別提交 39、15、11、8 票，每種皆觀察 39 列，即每組 156 次核對、73 次提交，只有 39 個不同前綴。
+- 長例 `stable-index-v1` 上游 284 筆核對（4 封存探針、135 主序列重建、6 筆原票取列、139 另切）。Rust 主序列及另切各觀察相同的 139 個位置；合計 278/278，274 次提交，兩者均處理到 4,223。對 B 最大 logits 差 `5.9605e-8`，最大狀態差 `2.8611e-6` 以內；六處對 A 最大 logits 差 `3.7253e-8`。不代表重算全部 4,223 個前綴。Rust 長穩定組含報告共 37,622,356 bytes（0.035039 GiB），不含上游參考、資格檔與執行期記憶體。Z06 另以恰足預算重跑穩定 139/139。
+- 原生上游 A 與 B 在原票 `[2048,2560)` 內 M=2,052 的第 7 層 `selected_rows` 首差。兩者 argmax 同為 73702，仍不合格。[遮罩寬度對照](../tests/reference/check_y03_width.py)先逐欄重現兩筆觀察。在 A 的 513 個有效分數中有 64 組零分；固定有效分數，只補 127 個 `-inf`，原生 top-k 排除的組從 113 變 346。反過來只去掉 B 的遮罩欄則從 346 變 113。穩定排序四種都排除 510。A 與 B 的有效分數本身最大差 `1.1921e-6`；上述對照各自固定一組分數，只改遮罩寬度，不能解釋所有原生差異。此項是上游內部自驗，不是上一版 Rust 對原生 B 第 3 層的差異。
+- 故障控制：上游過 M=3 後單獨清空第 0 層 GDN、重送上一個 ID、把位置歸零，均在 M=4 被攔下，首差分別為第 0 層注意力輸出、輸入、第 3 層注意力輸出。Rust 測試票內 M=257 拒絕後游標仍為 0，重試與另切一致；C=8、M=11 改 logit 17 時保留 M=8。另一次只在檢查器收到 M=2,052 的資料後改動舊 K 的 `[0,255,19]`，報 `qsa_keys[32659]`，Rust 游標仍為 2,048。這是測試版握手回滾，不是正式 CLI 自動偵測浮點記憶體毀損。
+- Rust 69 項、Python 35 項測試通過（含預期拒絕的負例）。另計正式 CLI 穩定 50/50、原生 48/50；Y11 混合長例穩定 261/261、原生 256/261。兩套逐列結果與 v0.1.7 相同，不把原生差異算成成功。仍未核發 T02 或實作 GPU 執行。
+
+### 重跑 Y03
+
+在專案根目錄 PowerShell 執行。先依[重跑 Z06](#重跑-z06)建立四個外部參考包，保留原始雜湊。每次新建資格目錄與候選目錄。此版最後會明確報原生長例未通過，不影響其他組獨立執行。
+
+```powershell
+# 沿用下節「重跑 Z06」產生四份 B 包後的 $run、$py、$names、$hashes。
+. ./.local/activate.ps1
+if (!$run -or !$hashes -or $names.Count -ne 4) { throw 'Prepare all four Z06 references first' }
+$job = Join-Path $env:LOCALAPPDATA ('LayerFerry/y03-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $job -ErrorAction Stop | Out-Null
+cargo test --release --frozen --no-default-features --lib y03_ -- --include-ignored
+if ($LASTEXITCODE) { throw 'Rust Y03' }
+& $py -I tests/reference/test_y03.py
+if ($LASTEXITCODE) { throw 'Y03 observations' }
+& $py -I tests/reference/test_y03_plan.py
+if ($LASTEXITCODE) { throw 'Y03 coverage' }
+$rejected = @()
+$errorsFound = @()
+foreach ($name in $names) {
+    $b = "$run/b-$name"
+    $q = "$job/qual-$name"
+    $env:HF_HOME = "$job/hf-$name"
+    $text = & $py -I tests/reference/qualify_y03.py --reference $b --sha256 $hashes[$name] --out $q
+    $rc = $LASTEXITCODE
+    $text
+    $sha = (($text | Select-Object -Last 1) -split '\s+')[-1]
+    if (!(Test-Path "$q/qualification.json") -or $sha -ne (Get-FileHash "$q/qualification.json").Hash) {
+        throw "No complete qualification for $name"
+    }
+    if ($rc) {
+        $rejected += $name
+        if ($name -eq 'native') {
+            & $py -I tests/reference/check_y03_width.py --qualification $q --sha256 $sha --out "$job/mask"
+            if ($LASTEXITCODE) { $errorsFound += 'width control' }
+        }
+        continue
+    }
+    & $py -I tests/reference/check_y03.py --reference $b --qualification $q --sha256 $sha --out "$job/rust-$name"
+    if ($LASTEXITCODE) { $errorsFound += "Rust $name" }
+}
+if ($rejected -contains 'native' -and $rejected -notcontains 'short') {
+    & $py -I tests/reference/test_y03_run.py "$run/b-short" "$job/qual-short" "$job/qual-native"
+    if ($LASTEXITCODE) { $errorsFound += 'Y03 gate or rollback' }
+}
+if ($errorsFound.Count) { throw "Check failed: $errorsFound. Rejected: $rejected. See $job" }
+if ($rejected.Count) { throw "Not qualified: $rejected. See $job" }
+```
+
+## v0.1.7 Z06 串流核對與留存
+
+**這輪抓到的錯誤。** 固定 Tiny、FP32、C=512，第五段結束（M=2,560）時，Rust 和獨立上游 B 的末列預測都是 107313。核對歷史才發現第 3 層 QSA 的第 2,188 個 token（零起算 position 2187）有不同的 K、V。回到該列，第 2 層路由第八、九名是 14、12 號，參考機率的 FP32 位元分別為 `1023542959`、`1023542958`。舊版即使輸入上游原始 gate logits，也會因 32 項依序加總而捨入成同分，選了 12 號。
+
+[路由分母](../src/cpu/moe.rs)改成八路 FP32 累加，每路依次加 ID `i, i+8, i+16, i+24` 的平移指數，再依 4、2、1 的跨度合併。仍取一次 FP32 倒數後逐項相乘，同分才取較小 ID，八個入選機率再除以同一總和。這個修改也用於正式 CPU 路徑；沒有更動 QSA 的排序、除法或容差。`route_preserves_top_eight_boundary` 保存上游 logits 位元而非候選答案。修正後重跑正式 CLI `--trace` 到 M=2,188，該列八層專家次序皆與 B 一致，第 2 層 MLP 輸出最大絕對差由 `2.4724e-5` 降至 `1.6371e-11`。
+
+### 比對哪些資料
+
+- [獨立參考](../tests/reference/retention_ref.py)先從固定三檔，以 CPU FP32 eager、單執行緒建立 B 包，`logical-v1` 每點包含 61 個觀察欄位（含末列全詞表）與 9 個狀態欄位。短例 39 個前綴各存一份。長例固定重放 4,096＋128，主序列前八段各 512 列、後續逐列到 M=4,223，共 135 票。另從空狀態產生 M=256、257、2,051、2,052 四個探針，不改主序列；最後一個續段 ID 不再送回模型。此處不是自由生成，也不是對每個提示位置投影全詞表。
+- 每點驗六層 GDN 的遞迴矩陣及最近三列卷積輸入、PLE 兩個歷史 ID 和九列卷積、兩層 QSA 的**所有有效** KV、完整四列組的壓縮鍵、未滿四列的原始鍵和位置。對齊邏輯排列，歷史 ID 由新到舊，卷積由舊到新。上游未成組的候選均值不算完整組，尾鍵只取有效列；無填充單序列的尾位置由 M 推導，不宣稱上游另存位置欄。連續值仍驗 `abs(x-ref) <= 1e-5 + 1e-5*abs(ref)`；離散值逐項核對，非有限值拒絕。
+- 主序列 KV 和完整組只存新增列。每個分段另有**完整邏輯狀態**的 SHA-256，生成時先從前段還原核對；候選執行時重驗清單、分段及重建後摘要，再比數值。跨實作不要求浮點位元相等。`stable-index-v1` 只切換上游 QSA 穩定選列；MoE 仍用上游原始 gate。原生組獨立留存，不用穩定結果覆蓋。
+- [Rust 測試執行器](../src/runtime/executor/diagnostics/retention.rs)在 `Sequence::commit` 內送出待提交狀態。[檢查器](../tests/reference/check_retention.py)先記錄比對、摘要與所需樣本，回覆該票編號後才可提交。短例再由空狀態分別重算同樣的 39 個前綴；摘要相同只存事件。長例成功留上述四探針和 M=4,096、4,223 共六對。發現差異即停，主序列最多另存失敗票與前兩個已處理邊界。探針互相獨立，不把前一探針當主序列已提交的位置。
+
+### 預算和失敗處理
+
+[預算](../src/planner/evidence.rs)與[寫入器](../tests/reference/retention.py)各自計算後核對。按 [Z06](design/03-placement.md#z06-即時比對與留存預算) 的整頁反例，主序列每票存兩份完整頁就要 2,696,251,248 bytes（2.511 GiB），未含 logits。六個指定點加三個首差保留位置的狀態和 logits 估算為 202,662,288 bytes。這兩個數字都**不是**實際檔案大小。
+
+- 長例單檔編碼上限 11,521,160 bytes；18 份樣本檔、1 份暫存額度、139 個各至多 4,096 bytes 的事件和 262,144 bytes 終態，共 219,733,528 bytes（0.20464 GiB）。比對工作區按 14 份單檔加 33,554,432 bytes 暫存計 194,850,672 bytes（0.18147 GiB）。只計候選比對資料預算，不是配置器、模型、整個行程 RAM 峰值或 Python 上游 A 的記憶體保證。
+- 新目錄獨占、暫存寫完同步並核摘要、同目錄硬連結不覆寫，最後重驗清單中的檔案才發布 `report.json`。本機須支援硬連結。報告缺失不是成功。工作區少 1 byte 回 `BUDGET/POOL_LIMIT`；配額或可用空間不足回 `EVIDENCE/INCOMPLETE`。測試注入 ENOSPC、短寫、半途拋錯、參考毀損、樣本被換及位置不符，不會刻意塞滿實體磁碟。故障注入在 M=4,100 改第 17 號 logit，主序列保持 M=4,099；保留 4,098、4,099、4,100，不提交出錯票。不是斷電測試，也不改正式驗檔命令的輸出上限。
+
+### 重跑 Z06
+
+依上節準備工具鏈、模型和隔離環境。以下在專案根目錄的 PowerShell 執行。先產生四個獨立參考包並保留生成器印出的摘要，再啟動候選。每個 `--out` 都是新的外部絕對路徑。改參考程式（包括格式化）後要重建參考，不得更新舊清單掩蓋差異。
+
+```powershell
+. ./.local/activate.ps1
+$root = Join-Path $env:LOCALAPPDATA 'LayerFerry'
+$py = Join-Path $root 'ref312/Scripts/python.exe'
+$run = Join-Path $root ('z06-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $run -ErrorAction Stop | Out-Null
+cargo test --release --frozen --no-default-features --lib z06_ -- --include-ignored
+if ($LASTEXITCODE) { throw 'Rust Z06' }
+& $py -I tests/reference/test_retention.py
+if ($LASTEXITCODE) { throw 'Z06 writer' }
+& $py -I tests/reference/test_retention_state.py
+if ($LASTEXITCODE) { throw 'Z06 cache' }
+$hashes = @{}
+$names = 'short-native','short','native','stable'
+foreach ($name in $names) {
+    $env:HF_HOME = "$run/hf-$name"
+    $case = if ($name.StartsWith('short')) { 'short' } else { 'long' }
+    $flags = @()
+    if (!$name.EndsWith('native')) { $flags += '--stable-index' }
+    $line = & $py -I tests/reference/retention_ref.py --case $case --out "$run/b-$name" @flags
+    if ($LASTEXITCODE) { throw "B $name" }
+    $hashes[$name] = ($line -split '\s+')[-1]
+    if ($hashes[$name] -ne (Get-FileHash "$run/b-$name/reference.json" -Algorithm SHA256).Hash) { throw 'B hash' }
+    Write-Output $line
+}
+& $py -I tests/reference/test_retention_run.py "$run/b-short" "$run/b-stable"
+if ($LASTEXITCODE) { throw 'Z06 faults' }
+foreach ($name in $names) {
+    & $py -I tests/reference/check_retention.py --reference "$run/b-$name" --sha256 $hashes[$name] --out "$run/after-$name"
+    Write-Output "$name exit=$LASTEXITCODE"
+}
+```
+
+**2026-12-21 實測。** Windows 10 19045 x64，兩顆 Xeon E5-2697 v4，Rust 1.99.1 release、`--no-default-features`，固定 Tiny 與本頁的隔離 Python。Z06 無預設功能測試程式 `66f3e8dd024b7f78c0b1c3722a87613307e2954734ecc707fdce167aa4642b7b`；正式 CLI `bf8e67320286670c18bf89218e07cf806e95ed77cc30a099a6189fcd5c718330`。
+
+- 兩個短組各 78 次核對、39 對存檔。長例用恰足預算，穩定組 139/139，最大狀態差 `2.8610e-6`、logits 差 `5.9605e-8`。候選含報告 74,986,339 bytes（0.06984 GiB）；獨立 B 包另計 196,488,179 bytes（0.18299 GiB）。以上為檔案長度，不是磁碟配置單位或 RAM。
+- 原生長例在第四個獨立探針 M=2,052、第 3 層 `selected_rows` 首差即停止（exit 1），前 3 個探針通過，主序列未啟動；不能寫成原生跑完 139 點。另一套正式 CLI 比對穩定 50/50、原生 48/50；Y11 混合長例穩定 261/261、原生 256/261。失敗位置不變，未放寬容差。
+- Rust 共 63 項通過。Z06 的 Python 測試 8＋2＋5 項通過。此項不替代 Y03 的其他切票、原票內抽列與 A 冷重算、Y07 其餘故障、跨程序中斷重建、T09 放行、CUDA 或正式雙片模型驗收。
+
+## v0.1.6 Z05 CPU 雙端派送
+
+**範圍。** [Z05](design/04-experts.md#z05-混合派送的分母反例) 在 Rust 測試程式中以主執行緒和一個有工作才建立的 CPU 執行緒模擬兩端。兩端共用同一模型，沒有複製整份權重、使用 CUDA、跨裝置搬移或實測匯流排。正式 `tiny infer` 繼續用單端 FP32。測試另用 Y11 的八層 routed down Q8_0 布局，乘加仍用 FP32。
+
+**執行規則。** [路由](../src/cpu/moe.rs) 先決定八個專家，以全體入選機率和正規化一次。[派送](../src/experts/dispatch.rs) 以 32、24、16 為本地專家 ID 上界（不含），其餘交給另一端；這是每層 32 位專家的歸屬，不是每列的命中比例。按專家分組時保留原列、槽、權重和票號。遠端每一列只取一份輸入，每槽傳回未加權 down 向量。[合併](../src/experts/merge.rs) 驗模型實例、票號、造訪、層、列、槽、歸屬與權重位元。八槽和共享結果皆唯一、完整且有限，才按原槽序加權，再加一次共享分支；不依完成次序加總。
+
+**重跑。** 在專案根目錄啟用本機 Cargo，先依本頁準備固定三檔與隔離環境。下列命令分別跑合成錯誤、含模型的兩項診斷、檢查器負例與獨立 NumPy 對照。每輪報告用全新外部絕對路徑，既有檔案會被拒絕。
+
+```powershell
+. ./.local/activate.ps1
+$base = Join-Path $env:LOCALAPPDATA 'LayerFerry'
+$py = Join-Path $base 'ref312\Scripts\python.exe'
+$run = Join-Path $base ("z05-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $run -ErrorAction Stop | Out-Null
+cargo test --release --frozen --no-default-features --lib experts::tests
+if ($LASTEXITCODE) { throw 'Z05 ticket contract failed' }
+cargo test --release --frozen --no-default-features --lib z05_ -- --ignored
+if ($LASTEXITCODE) { throw 'Z05 Tiny graph failed' }
+& $py -I tests/reference/test_dispatch.py
+if ($LASTEXITCODE) { throw 'Z05 negative controls failed' }
+& $py -I tests/reference/check_dispatch.py --report "$run\dispatch.json"
+if ($LASTEXITCODE) { throw 'Z05 NumPy comparison failed' }
+```
+
+**本機驗證（2026-12-21）。** Windows 10 x64、Xeon E5-2697 v4、Rust 1.99.1 release、固定隨機 Tiny、NumPy 2.5.3。下列數量皆按單輪計；三次 NumPy 報告相同。
+
+- [合成測試](../src/experts/tests.rs)：相對質量和全 32 位 logits 兩種入口。7＋1、4＋4、1＋7 分法和全本地對照皆得 `13/3`（FP32 容差）。兩端各除自己的分母會得到 `12.2`、約 `9.307692`、`6`，在權重檢查拒絕。另驗全遠端、拆批逆序、逐槽遺失、重複回傳、錯票、非有限值與共享分支漏算或重算。
+- [整圖自洽](../src/runtime/executor/diagnostics/dispatch.rs)：`z05_full_graph_and_rollback` 將派送結果接回八層逐列前向。兩種權重布局 × 三種歸屬 × 固定序列前 39 列共 234 列，逐列與同布局單端 Rust 比較殘差、序列狀態與 248,320 個 logits，共 58,106,880 個分數相等。六組都在位置 7 的層 7 漏一槽，核對整列回滾後換票重跑。未用這個結果代替上游模型對照。
+- [算子重算](../tests/reference/check_dispatch.py)：`z05_real_experts` 擷取 39 列 × 8 層未改動的 MLP 輸入；第 0、4 層另跑固定向量，各一列原始路由與八列指定 ID。從原始 BF16 重建 FP32 及 Q8_0 解碼矩陣，重算路由、權重、各槽 down、共享閘門及合併值。Rust 另以相同輸入重算並輸出 router 分數及共享係數供核對。60 批共 1,980 列次、15,840 槽次；三種歸屬的合併結果相同。相對 NumPy 的最大絕對差：單槽 `1.74623e-10`、合併 `7.27596e-11`。這是給定 MLP 輸入的局部驗證，並非獨立生成 1,980 個 token。
+- 排除指定探針後，每種布局各 312 列次、2,496 槽次。24 位本地時，另一端處理 626 槽、取 290 份輸入；16 位本地時為 1,322 槽、312 份輸入。每份輸入與每槽回傳各按 32 bytes 計，報告只列邏輯向量資料量，不含元資料與配置器。
+
+**回歸界線。** 4,096＋128 長例仍走既有單端路徑。正式 FP32 穩定 50/50、原生 48/50；測試版 Y11 混合長例穩定 261/261、原生 256/261。原生差異位置與 v0.1.5 相同。這不是正式 T05、Z12 或 T09 證明，亦未完成 Z06 留存預算。
+
+## v0.1.5 Y11 長序列與路由
+
+沿用 v0.1.4 的 BF16 來源與 `tiny-down-q8-0-v1`。只有測試版把八層 routed down 存為 Q8_0，再以 FP32 計算。一般 `tiny infer` 仍是 FP32。兩條路徑共用的 [MoE 路由](../src/cpu/moe.rs) 改為按 ID 順序累加 32 個平移後的 FP32 指數，取一次 FP32 倒數後逐項相乘，**再**依機率降序、同分 ID 升序取前八。入選後第二次正規化仍逐項除以入選機率和。QSA 原有除法不變。
+
+**重現。** 先依本頁準備固定三檔與隔離環境，從專案根目錄啟用本機 Cargo。每次建立全新外部目錄，先產生兩組參考再啟動候選。比較器發現任一模式不合會寫兩組結果並以非零碼結束，不能因此忽略原生差異。中斷或結構不完整時不產出完整報告。
+
+```powershell
+. ./.local/activate.ps1
+$py = Join-Path $env:LOCALAPPDATA 'LayerFerry\ref312\Scripts\python.exe'
+$run = Join-Path $env:LOCALAPPDATA ("LayerFerry\y11-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $run -ErrorAction Stop | Out-Null
+$env:HF_HOME = "$run\hf-cache"
+& $py -I tests/reference/test_quant_long.py
+if ($LASTEXITCODE) { throw 'invalid test contract' }
+& $py -I tests/reference/quant_long.py --out "$run\q8-native"
+if ($LASTEXITCODE) { throw 'native reference failed' }
+& $py -I tests/reference/quant_long.py --out "$run\q8-stable" --stable-index
+if ($LASTEXITCODE) { throw 'stable reference failed' }
+& $py -I tests/reference/check_quant_long.py --native "$run\q8-native" --stable "$run\q8-stable" --out "$run\candidate"
+$comparison = $LASTEXITCODE
+& $py -I tests/reference/check_qsa_history.py --native "$run\q8-native" --stable "$run\q8-stable" --out "$run\history"
+if ($LASTEXITCODE) { throw 'QSA history check failed' }
+if ($comparison) { throw "Y11 differences or incomplete run: $run\candidate" }
+```
+
+**觀察位置。** [獨立參考](../tests/reference/quant_long.py) 先在上游 CPU 單執行緒 eager 模型換入 NumPy 從來源重建的矩陣。B 用有狀態分塊；A 從零抽驗長度 256、257、2,051、2,052、2,053，以及重放和自由生成各自的 4,096、4,223。重放用固定公式續段，原始 argmax 不作下一個輸入。自由生成只送回前 127 個輸出。每條長路徑以 C=512 執行 135 次 forward，處理 4,223 個位置。這不是逐一投影 4,096 個提示位置的全列測試。
+
+[比較器](../tests/reference/check_quant_long.py) 在執行前驗證兩組清單、來源與分段摘要。由 [Rust 測試版](../src/runtime/executor/diagnostics/quant/long.rs) 另行量化，每次提交後觀察選取列。每組 261 個檢查點（5 個前綴、128 次固定續段、128 次自由生成），每點核對全詞表及其餘 60 個陣列。選列只移除參考 padding、按位置比較，專家順序和 ID 必須精確。浮點保持原逐元素門檻 `1e-5 + 1e-5 × abs(ref)`，差異留首個座標和超限數。測試執行檔另記摘要，不用正式 CLI 的身分。候選逐筆串流，留抽查點及各模式首差。跨精度只在相同固定續段另比 Rust FP32，對照暫存檔結束即關閉。
+
+**2026-12-21 實測。** Windows x64、Xeon E5-2697 v4、Rust 1.99.1 release、固定隨機 Tiny 三檔，無 GPU。穩定 QSA 選擇器 `stable-index-v1` 由 260/261 改善到 261/261，修正後最大 logits 絕對差 `6.14673e-8` 以內。原生 256/261，兩者自由生成的 128 步均通過。跨精度固定續段 1,024 組專家集合改變 0、128 次 argmax 改變 0，最大 logits 絕對差約 `1.01661e-4`，此數字不適用於同精度門檻。FP32 正式 CLI 另測 50 個檢查點，穩定 50/50、原生 48/50。
+
+- 自由生成 M=4,151，第 1 層的專家 11 和 5 在上游參考中相差一個 FP32 間距。舊實作在全體正規化逐項除法時捨入成同分，選取順序反轉。`route_preserves_adjacent_probabilities` 以獨立參考該層輸入與 gate 權重計算的 logits 重現。未以重排答案或修改誤差門檻消除差異。
+- 原生 M=2,052、2,053 首差在第 3 層 QSA 同分選列。固定續段 M=4,132、4,191、4,220 首差在第 7 層，當步分界並非同分。[歷史對照](../tests/reference/check_qsa_history.py) 僅將提示八塊第 3 層改為穩定選列，第 7 層及續段維持原生，128 個觀察點的選區和 logits 便與穩定組相同。這是另外的上游對照，不改寫原生失敗紀錄。
+
+**界線。** 此為 Y11 CPU 長例，不代表完整 Y03 狀態驗收、Z06 全部預算負例、三次正式聯測、T09、GGUF 或 CUDA。先前各版下的數字為該版歷史紀錄。
+
+## v0.1.4 Y11 混合精度測試
+
+先依上節準備隔離 Python、專案 Rust 工具鏈和固定三檔。在已啟用 Cargo 的專案根目錄執行：
+
+```powershell
+cargo test --release --frozen --no-default-features --lib q8_0
+cargo test --release --frozen --no-default-features --lib planner::kernels
+cargo test --release --frozen --no-default-features --lib y11_mixed_graph -- --ignored
+$py = Join-Path $env:LOCALAPPDATA 'LayerFerry\ref312\Scripts\python.exe'
+& $py -I tests/reference/quant.py
+if ($LASTEXITCODE) { throw 'Y11 comparison failed' }
+```
+
+**路徑。** 只在 `cfg(test)` 建立 [混合 Tiny 圖](../src/runtime/executor/diagnostics/quant.rs)。從經驗檔後的 BF16 無損展開值另行產生 [Q8_0 區塊](../src/cpu/quant/q8_0.rs)。只處理八層路由專家 down，先驗 [Z08 摘要](design/02-gguf.md#z08-量化邊界與固定對照)和 [K08 布局](design/04-experts.md#k08-混合量化的來源與布局)，再一次換入並釋放原 down。選中專家時才解碼該專家的 1,024 個值，用 FP32 矩陣向量乘法。沒有 Q8 整數乘加、跨列拼塊或靜默回退。`tiny infer`、模型來源 ID、原始檔案都不變；測試模式不提供轉檔或正式 GGUF 載入。
+
+**對照。** [quant.py](../tests/reference/quant.py) 從原始 BF16 以 NumPy 計算碼字，從儲存的 FP16 比例重建矩陣。先在上游 CPU 模型產生 FP32 與混合精度答案，再啟動 Rust 測試讀回候選，不傳入 Python 碼字。按層、專家、列、塊比對 8,192 塊的 34 bytes 與解碼數值；256 個 down 矩陣都驗固定非對稱向量。四個短前綴為 `[42]`、`[7,0,42]`、公式前 32 和 39 列。核對每個末列的全詞表、路由及主要層輸出，再以公式前 32 列做八步貪婪生成。同精度浮點允差 `atol=rtol=1e-5`，專家與生成 ID 必須相等；與 FP32 的差異另報。
+
+**測得範圍。** 本機八層共 278,528 bytes，K08 布局 `93970b45353bb938341db0f3f373790b6da888dbc80f886c88d9b1c4a5122b1b`。混合圖同精度最大 logits 絕對差 `5.0292e-8` 以內。與 Rust FP32 基準相比，四筆最大絕對差 `4.3512e-6` 以內，四筆最高分 ID 和 32 組專家集合均未變。單一圖的權重有效常駐量由 19,701,912 降至 18,931,864 bytes，不含轉換、參考副本、解碼暫存、KV 或驗證輸出，不是程序 RAM 實測。長序列 FP32 測試不可當作混合長序列通過。
+
+**派送。** [K07/X04 測例](../src/planner/kernels.rs) 檢查 schema 2 兩份完整外層向量與雙端核心欄位。按前七欄排序、拒絕漏端、重複鍵、未指定端；改核心名須改變計畫摘要。只用合成目的地，不代表 GPU 能力或跨卡執行。
+
+## PLE 與四路 HC 檢查
+
+使用已啟用 Rust 工具鏈的 PowerShell，在專案根目錄執行。Python 使用專案外的隔離環境；正式 CLI 不需要 Python。
+
+```powershell
+cargo test --release --frozen --no-default-features --lib ple_impulse
+cargo test --release --frozen --no-default-features --lib ple_hc_boundaries -- --ignored
+$py = Join-Path $env:LOCALAPPDATA 'LayerFerry\ref312\Scripts\python.exe'
+& $py -I tests/reference/check_ple_hc.py
+if ($LASTEXITCODE) { throw 'PLE/HC comparison failed' }
+```
+
+[Rust 診斷](../src/runtime/executor/diagnostics/ple_hc.rs) 讓十個 ID 分別整段、9+1、3+3+4 提交，逐列對照同一建置的觀察資料。序列含合法 0、248046、248044 與上界 248319。單通道脈衝另驗卷積在 0、3、6、9 的響應。四路探針每次只啟用一路，個別檢查八層的注意力與 MLP 混合、注入門及末端混合。
+
+[NumPy 重算](../tests/reference/check_ple_hc.py) 在子程序設定 `LF_PLE_HC=1` 讀取測試專用輸出。從原始 BF16 權重、ID 和實際注意力及 MLP 分支輸出重建混合路徑；不採用 Rust 殘差作為下一層輸入。依數字順序拼接 128 片，檢查整表及 `[7,0,42]` 頭序摘要，逐列核對查表索引、BF16、解碼、正規化 K/Q、value、分數、門控、卷積輸入、九列歷史、卷積輸出與 HC 入口。整數精確比較，浮點 `atol=rtol=1e-5`。
+
+負例只修改觀察值副本：交換分片 2/10、誤用填充取代 0、遺失或擾動卷積歷史、錯誤門控、殘差與末端輸出。這是 RAM 單算子與短序列分塊驗證，不是獨立重算所有注意力及專家分支，也未涵蓋磁碟查表、混合量化或 CUDA。
+
+## MoE 單算子重放
+
+以 [check_moe.py](../tests/reference/check_moe.py) 直接解碼固定 Safetensors 的 BF16，從 Rust `--trace` 每層的 `mlp_input` 開始，用 NumPy FP32 重算 32 專家全體 softmax、穩定前八名、重新正規化、gate/up/down 和共享專家門控。只取實際輸入，不用候選的專家 ID、權重或輸出生成參考值。此測試不能驗證 `mlp_input` 前的計算，也不能單獨判定內部每一筆投影正確。
+
+```powershell
+# 專案根目錄；本機隔離環境，其他電腦請用上節的 $py。
+$py = Join-Path $env:LOCALAPPDATA 'LayerFerry\ref312\Scripts\python.exe'
+$exe = '.\target\cpu\x86_64-pc-windows-msvc\release\layerferry.exe'
+& $py -I tests/reference/test_moe.py
+if ($LASTEXITCODE) { throw 'MoE negative controls failed' }
+& $py -I tests/reference/check_moe.py --model models/Tiny-Qwen4 --exe $exe
+if ($LASTEXITCODE) { throw 'MoE mismatch' }
+```
+
+使用固定公式的 1 至 39 個 token 前綴，分別取末列的八層。專家索引及順序須完全相同。權重及輸出的相對容差 `1e-5`，絕對容差分別 `1e-7`、`1e-8`。這是額外局部檢查，不更動端到端容差。負例包含漏層、錯誤專家、權重與輸出偏差、共享或路由分支歸零。對照資料只在記憶體內變動。
+
 ## 驗證結果
 
 2026-12-21，Windows 10 x64 19045、Intel Xeon E5-2697 v4、Rust 1.99.1、MSVC 14.44.35229、Windows SDK 10.0.26100.0、CPU release。Python 參考採上述版本，Transformers 5.28.0.dev0 固定提交 `810061e9`。兩次建置參考使用不同的虛擬環境，torch 來自同一份已核對安裝，第二次從本機快取離線重建其他相依。這些數據只評估正確性。
@@ -158,4 +471,50 @@ if ($LASTEXITCODE) { throw "Stable comparison failed" }
 
 本次 release 執行檔 SHA-256 為 `4b987194eef7bd91e2b1bc9451a0c54d79095477936855510fdd10a43ab9e479`。這是本機建置的識別。重新編譯後應以當次摘要為準。模型 ID 和布局摘要另見[模型身分](design/02-gguf.md#t00-識別碼對照)及[混合量化的來源與布局](design/04-experts.md#k08-混合量化的來源與布局)。
 
-**驗收界線。** 這次跑通固定 ID 的單序列 CPU。4,096＋128 為合成提示加自由生成，與設計中的強制續段和正式自然提示分開。尚待完成逐算子和全列診斷、強制重放與停止注入、完整故障矩陣、混合量化及正式 T09 報告。CUDA、正式雙片、文字分詞、磁碟查表和跨裝置分配尚未啟用。
+**v0.1.0 驗收界線。** 這次跑通固定 ID 的單序列 CPU。4,096＋128 為合成提示加自由生成，與設計中的強制續段和正式自然提示分開。尚待完成逐算子和全列診斷、強制重放與停止注入、完整故障矩陣、混合量化及正式 T09 報告。CUDA、正式雙片、文字分詞、磁碟查表和跨裝置分配尚未啟用。
+
+## v0.1.1 重放與停止測試
+
+準備根目錄 Tiny 三檔後，在專案根執行：
+
+```powershell
+cargo test --release --frozen --lib diagnostics
+cargo test --release --frozen --lib diagnostics -- --ignored
+```
+
+第一行不需模型，檢查提示、續段及容量不足（39、4,223）的拒絕條件。第二行使用實際權重與同一 CPU 執行迴圈。依 [第 01 章](design/01-modules.md) 的固定公式，測試如下：
+
+- `tiny_replay`：32+8，分塊 1、4、8、32，分別驗 39、15、11、8 次 forward。第 4 次觀察注入停止 ID，仍按續段推進。末列全詞表與直接輸入前 39 個 ID 的結果完全相符，705 留待送回。
+- `tiny_stops`：32+8，自由生成對照無停止；兩個停止 ID 分別注入第 1、4、8 次，檢查輸出前綴、停止原因及處理位置。
+- `tiny_long`：4,096+128，分塊 512。核對 135 次 forward、4,223 個位置、128 個強制結果及尾端 6,297，不列為自由生成。
+
+只在 `cfg(test)` 編入；保留每票原始最高分與 ID，不改正式 CLI。這是同引擎狀態核對，不是新一輪獨立數值對照。v0.1.1 尚未涵蓋長序列停止注入矩陣、全列診斷、故障恢復與正式套件報告。
+
+## v0.1.3 GDN 與 QSA 狀態核對
+
+舊版只保留未滿四列的索引鍵總和，無法區分同和不同序。現在兩個 QSA 層各保留 0 至 3 個原始鍵及絕對位置。第四列抵達後依原本 FP32 加法順序取平均、正規化，再以區塊首列位置旋轉。這是執行中記憶體的狀態，不是存檔或跨程序續跑。
+
+準備固定三檔，在可用 Cargo 的 PowerShell、專案根目錄執行：
+
+```powershell
+cargo test --release --frozen --no-default-features --lib state_boundaries -- --ignored
+$py = Join-Path $env:LOCALAPPDATA 'LayerFerry\ref312\Scripts\python.exe'
+& $py -I tests/reference/check_state.py
+if ($LASTEXITCODE) { throw 'State replay failed' }
+```
+
+- [Rust 狀態測例](../src/runtime/executor/diagnostics/state.rs) 逐列提交至 2,053。從位置數 3、4、5、6、7、8、255、2,051 複製記憶體狀態，追加至 4、8、8、8、8、9、257、2,053。先於提交前回傳取消錯誤，驗舊狀態未變；再重試並與逐列路徑比對 GDN、KV、索引與 PLE。測的是提交回滾，不含 OS 中斷、磁碟或跨裝置故障。
+- [NumPy 狀態重算](../tests/reference/check_state.py) 自行啟動 Rust 測試，在子程序內設定 `LF_STATE_TRACE=1`，只從測試標準輸出取前 39 個位置。從固定 BF16 權重、空狀態與每層實際注意力輸入開始，獨立計算六層 GDN 的三列卷積歷史和八頭循環矩陣，以及兩層 QSA 的 K、V、壓縮鍵、尾鍵和絕對位置。未使用 Rust 快取推算下一步。位置須完全相同，浮點使用 `atol=rtol=1e-5`。另逐項破壞第七列的七種狀態，確認能指出首個差異。
+- 此處的輸入取自 Rust，不是整圖獨立驗證。正式 CLI 不會輸出這些內部狀態。測試二進位與正式 CLI 的數值對照分開留證。
+
+## v0.1.2 全列診斷
+
+```powershell
+cargo test --release --frozen --lib all_rows -- --ignored --nocapture
+```
+
+使用固定 Tiny 三檔、Rust CPU FP32。對 32+8 重放，先從空狀態重算長度 1 到 39 的各個前綴，保留每個末列。再分別以 C=1、4、8、32 在同一序列推進。測試額外投影每列，不多送回 token。核對 39、15、11、8 次 forward，以及每組八個強制結果、零自由輸出和尾端 705。
+
+逐位置核對 PLE 列、八層注意力輸入輸出、QSA 選列、MLP 輸入輸出、專家及權重、殘差、末端隱向量及 248,320 個 logits。數值要求同建置直接相等。刻意改壞參考副本，驗證先報 `row 9 layer 3 experts[2]`；修回後再報 `row 15 logits[17]`。索引從 0 開始，差異在該票提交前回報。
+
+這個測試只比較可觀察的計算結果，沒有逐項比對內部 KV 或循環矩陣。共用 Rust 算子的錯誤可能兩邊相同；不能取代獨立 Python 參考、單算子數值驗證或工作站報告。

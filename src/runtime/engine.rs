@@ -12,6 +12,8 @@ use std::path::Path;
 pub struct TinyEngine {
     pub(super) graph: Qwen4Graph,
     pub(super) model_id: String,
+    #[cfg(test)]
+    pub(super) raw_id: crate::contract::identity::Hash,
     pub(super) layout: String,
     pub(super) budget: WeightBudget,
 }
@@ -29,6 +31,8 @@ impl TinyEngine {
             Self {
                 graph,
                 budget,
+                #[cfg(test)]
+                raw_id: verified.id,
                 model_id: hex(&verified.id),
                 layout: hex(&verified.layout()),
             }

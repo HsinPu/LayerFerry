@@ -20,6 +20,8 @@ mod cli;
 mod context;
 mod contract;
 mod cpu;
+#[cfg(test)]
+mod experts;
 mod model;
 mod planner;
 mod qwen4;
@@ -29,6 +31,6 @@ mod telemetry;
 
 pub use cli::entry;
 pub use contract::{Error, Result};
-pub use planner::WeightBudget;
+pub use planner::{TinyEvidenceBudget, WeightBudget};
 pub use qwen4::{LayerTrace, RowTrace};
 pub use runtime::{Generation, Prediction, Request, TinyEngine};

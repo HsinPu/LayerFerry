@@ -80,9 +80,26 @@ fn running() -> Result<()> {
 
 impl TinyEngine {
     pub fn generate(&self, request: Request<'_>) -> Result<Generation> {
+        self.execute(
+            request,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    fn execute(
+        &self,
+        request: Request<'_>,
+        #[cfg(test)] mut diagnostic: Option<&mut diagnostics::Case<'_>>,
+    ) -> Result<Generation> {
         request.validate()?;
+        #[cfg(test)]
+        if let Some(case) = diagnostic.as_ref() {
+            case.validate(request)?;
+        }
         let mut seq = Sequence::default();
         let mut forwards = 0;
+        let mut cursor = 0;
         let mut generated = Vec::new();
         let mut predictions = Vec::new();
         let mut prompt = request.ids.chunks(request.chunk_size);
@@ -92,10 +109,31 @@ impl TinyEngine {
             let chunk = prompt.next().unwrap_or(&next);
             let choose = prompt.len() == 0;
             let mut trace = (request.trace && choose).then(RowTrace::default);
-            let logits = seq.commit(|s| {
+            #[cfg(test)]
+            let mut verified = 0;
+            let logits = seq.commit_span(cursor, chunk.len(), |s| {
                 let mut x = [0.; 32];
                 for (i, &token) in chunk.iter().enumerate() {
                     running()?;
+                    #[cfg(test)]
+                    if let Some(refs) = diagnostic.as_ref().and_then(|case| case.prefixes) {
+                        let reference = refs
+                            .get(s.position)
+                            .ok_or_else(|| Error::compute("unexpected row"))?;
+                        let mut row = RowTrace::default();
+                        x = self.graph.row(token, s, Some(&mut row))?;
+                        let scores = self.graph.project(&x, Some(&mut row))?;
+                        diagnostics::compare_row(reference, &row, &scores)?;
+                        verified += 1;
+                        if i + 1 == chunk.len() {
+                            if trace.is_some() {
+                                trace = Some(row);
+                            }
+                            running()?;
+                            return Ok(scores);
+                        }
+                        continue;
+                    }
                     let capture = if i + 1 == chunk.len() {
                         trace.as_mut()
                     } else {
@@ -107,17 +145,44 @@ impl TinyEngine {
                 running()?;
                 Ok(logits)
             })?;
+            cursor += chunk.len();
             forwards += 1;
+            #[cfg(test)]
+            if let Some(case) = diagnostic.as_mut() {
+                case.checked += verified;
+                case.observe(seq.position - 1, &logits, trace.as_ref())?;
+            }
             if !choose {
                 continue;
             }
             let (id, score) = argmax(&logits)?;
+            #[cfg(test)]
+            let id = diagnostic
+                .as_ref()
+                .map_or(id, |case| case.select(predictions.len() + 1, id));
+            #[cfg(test)]
+            let score = if diagnostic.is_some() {
+                logits[id as usize]
+            } else {
+                score
+            };
             predictions.push(Prediction {
                 position: seq.position - 1,
                 id,
                 score,
             });
             let stop_reason = if request.max_new_tokens == 0 {
+                #[cfg(test)]
+                if let Some(case) = diagnostic.as_mut() {
+                    if let Some(token) = case.force() {
+                        next = [token];
+                        continue;
+                    }
+                    "replay_complete"
+                } else {
+                    "observe"
+                }
+                #[cfg(not(test))]
                 "observe"
             } else {
                 generated.push(id);
@@ -148,6 +213,9 @@ impl TinyEngine {
         }
     }
 }
+
+#[cfg(test)]
+mod diagnostics;
 
 #[cfg(test)]
 mod tests {

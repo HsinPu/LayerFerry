@@ -67,3 +67,82 @@ impl Qwen4Graph {
         })
     }
 }
+
+#[cfg(test)]
+impl Qwen4Graph {
+    pub(crate) fn probe_lanes(&self) -> Vec<serde_json::Value> {
+        use super::hc::Residual;
+        use serde_json::json;
+        (0..4)
+            .map(|lane| {
+                let mut x = [0.; 32];
+                let y: [f32; 8] = std::array::from_fn(|j| (j as f32 - 3.) / 8.);
+                x[8 * lane..8 * lane + 8].copy_from_slice(&y);
+                let blocks: Vec<_> = self
+                    .layers
+                    .iter()
+                    .flat_map(|layer| [&layer.attn_mix, &layer.mlp_mix])
+                    .map(|mix| {
+                        let (mixed, gate) = mix.input(&x);
+                        let mut injected = x;
+                        Residual::add(&mut injected, gate, y);
+                        json!({"mixed":mixed,"gate":gate,"injected":injected})
+                    })
+                    .collect();
+                json!({"blocks":blocks,"hidden":self.output.logits(&x).0})
+            })
+            .collect()
+    }
+}
+#[cfg(test)]
+impl Qwen4Graph {
+    pub(crate) fn packed_layers(&self) -> impl Iterator<Item = &[u8]> {
+        self.layers.iter().map(|l| l.experts.codes())
+    }
+    pub(crate) fn quantize_down(&mut self, id: &crate::contract::identity::Hash) -> Result<String> {
+        use crate::model::quant::layout;
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        let mut staged = Vec::new();
+        for (i, layer) in self.layers.iter().enumerate() {
+            let data = layer.experts.pack_down(i)?;
+            digest.update(&data);
+            staged.push(data);
+        }
+        let layout = layout::verified(id, &digest.finalize().into())?;
+        for (layer, bytes) in self.layers.iter_mut().zip(staged) {
+            layer.experts.install(bytes);
+        }
+        Ok(layout)
+    }
+}
+#[cfg(test)]
+impl Qwen4Graph {
+    pub(crate) fn route_moe(&self, layer: usize, x: &[f32; 8]) -> Result<crate::experts::Route> {
+        let (ids, weights) = crate::cpu::moe::route(self.layers[layer].experts.router_logits(x))?;
+        Ok(crate::experts::Route { ids, weights })
+    }
+    pub(crate) fn moe_gates(&self, layer: usize, x: &[f32; 8]) -> ([f32; 32], f32) {
+        let e = &self.layers[layer].experts;
+        (e.router_logits(x), e.shared_scale(x))
+    }
+    pub(crate) fn probe_moe(
+        &self,
+        layer: usize,
+        x: &[f32; 8],
+    ) -> Result<([f32; 8], [usize; 8], [f32; 8])> {
+        self.layers[layer].experts.forward(x)
+    }
+    pub(crate) fn dispatch(
+        &self,
+        plan: &crate::experts::Plan<'_>,
+        inputs: &[[f32; 8]],
+    ) -> Result<crate::experts::Batch> {
+        let experts = &self.layers[plan.layer()].experts;
+        plan.run(
+            inputs,
+            |job, x| experts.routed(job.expert, x),
+            |x| experts.shared(x),
+        )
+    }
+}

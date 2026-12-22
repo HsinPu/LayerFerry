@@ -56,7 +56,13 @@ impl Ple {
             self.offsets[i] as usize + (x % self.sizes[i] as u64) as usize
         })
     }
-    pub fn apply(&self, x: &mut [f32; 32], id: u32, state: &mut History) -> [usize; 16] {
+    pub fn apply(
+        &self,
+        x: &mut [f32; 32],
+        id: u32,
+        state: &mut History,
+        #[cfg(test)] probe: Option<&mut serde_json::Value>,
+    ) -> [usize; 16] {
         let rows = self.rows(state.advance(id));
         let embedding = rows.map(|r| bf16(self.table[r]));
         let mut key = project::<32>(&self.key, &embedding);
@@ -65,6 +71,10 @@ impl Ple {
         norm(&mut key, &self.key_norm, 8);
         norm(&mut query, &self.query_norm, 8);
         let mut gated = [0.; 32];
+        #[cfg(test)]
+        let mut scores = Vec::new();
+        #[cfg(test)]
+        let mut gates = Vec::new();
         for ((q, k), out) in query
             .as_chunks::<8>()
             .0
@@ -78,6 +88,11 @@ impl Ple {
             } else {
                 s.abs().max(1e-6).sqrt().copysign(s)
             });
+            #[cfg(test)]
+            if probe.is_some() {
+                scores.push(s);
+                gates.push(gate);
+            }
             for (v, y) in out.iter_mut().zip(value) {
                 *v = gate * y
             }
@@ -87,6 +102,15 @@ impl Ple {
         let conv = causal(&mut state.conv, &input, &self.kernel, 3);
         for i in 0..32 {
             x[i] += gated[i] + conv[i]
+        }
+        #[cfg(test)]
+        if let Some(dest) = probe {
+            *dest = serde_json::json!({
+                "bits":rows.map(|r|self.table[r]), "embedding":embedding,
+                "key":key, "query":query, "value":value, "scores":scores,
+                "gates":gates, "gated":gated, "input":input, "conv":conv,
+                "history":state.conv, "output":x
+            });
         }
         rows
     }

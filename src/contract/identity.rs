@@ -28,6 +28,12 @@ impl Value<'_> {
         self.encode(&mut data);
         hash(&data)
     }
+    #[cfg(test)]
+    pub(crate) fn encoded_len(&self) -> usize {
+        let mut buf = Vec::new();
+        self.encode(&mut buf);
+        buf.len()
+    }
     fn encode(&self, out: &mut Vec<u8>) {
         use Value::*;
         out.push(match self {

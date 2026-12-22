@@ -5,13 +5,16 @@ pub(crate) fn sigmoid(x: f32) -> f32 {
 pub(crate) fn silu(x: f32) -> f32 {
     x * sigmoid(x)
 }
-pub(crate) fn softmax(x: &mut [f32]) {
+pub(super) fn shifted_exp(x: &mut [f32]) {
     let largest = x.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let mut sum = 0.;
     for p in x.iter_mut() {
         *p = (*p - largest).exp();
-        sum += *p;
     }
+}
+
+pub(crate) fn softmax(x: &mut [f32]) {
+    shifted_exp(x);
+    let sum = x.iter().fold(0.0, |sum, &p| sum + p);
     for p in x {
         *p /= sum
     }
