@@ -1,5 +1,7 @@
 # LayerFerry 開發紀錄
 
+- 2026-12-23 v0.1.34 [實驗基準](docs/tiny-cpu.md#v0134-cpu-實驗基準)：`%LOCALAPPDATA%/LayerFerry/v0134-gate-01/verified/summary.json` SHA-256 `fa198439dd753ac22fda84eda17b7528bc6b2a65d7695576a88ea3646efaf244`，採 `confirmed/admission.json`，不是第一次漏跑兩項的 `check`。兩份 FP32 報告除 exe 外與 v0.1.33 完全一致。experiment=true，原生 FAIL，T03 和 release=false。只限獨立裝置、配置、傳輸及矩陣實驗。
+
 - 2026-12-23 v0.1.33 [CPU 收尾](docs/tiny-cpu.md#v0133-cpu-收尾)：`%LOCALAPPDATA%/LayerFerry/v0133-close-01/verified/summary.json` SHA-256 `f12e9c8b50a63c80cd7e1fd1cd08f4455baa81c4ee42fb1e8495db410486a147`，reports 相對於 LayerFerry。`close-v0133-01/refs` v2 通過，初次摘要浮點轉寫失準，採 `close-v0133-02/close.json` 和 `v0133-diagnosis-02.json`。118 Rust、166 Python、3328 連續請求。原生 48/50、Y11 256/261、Y03 原生未核發；穩定全過。最終 FAIL 1，後續不可直接放行 T03。
 
 - v0.1.30 推送前修正：phase1 封存格式 v2 綁定目錄位置與身分。舊 v0130-phase1-01 及其摘要保留為歷史，不能直接續跑或當成修正版證據；下次需重新 --prepare。

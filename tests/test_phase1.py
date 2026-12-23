@@ -158,7 +158,7 @@ class Phase(unittest.TestCase):
         ids = [1] * 32
         runs = [
             {
-                "version": "0.1.33",
+                "version": "0.1.34",
                 "pid": p,
                 "model": "74bfd7f35cdb65070ed6c61a334c56d3e4fc4e198c0ef1f3f853234771e39805",
                 "load_ns": 1,

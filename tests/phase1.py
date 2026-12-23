@@ -253,7 +253,7 @@ def timing(runs, ids):
     )
     for x in runs:
         require(
-            x["version"] == "0.1.33"
+            x["version"] == "0.1.34"
             and x["model"] == "74bfd7f35cdb65070ed6c61a334c56d3e4fc4e198c0ef1f3f853234771e39805"
             and x["load_ns"] > 0,
             "wrong benchmark",

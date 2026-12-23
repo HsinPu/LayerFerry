@@ -55,7 +55,7 @@ class CloseReport(unittest.TestCase):
             },
             "stable-index-v1": {"cases": 261, "passed": 261, "failed": []},
         }
-        receipts = {k: dict(s) for k in self.h["STATIONS"]}
+        receipts = {k: {**s, **self.h["IDENTITY"][k]} for k in self.h["STATIONS"]}
         summary = self.h["operators"](receipts, dict(modes, test_exe="x"), "x")
         self.assertEqual(summary["native"]["passed"], 256)
         for k in self.h["STATIONS"]:
@@ -63,6 +63,10 @@ class CloseReport(unittest.TestCase):
                 self.h["operators"](
                     {**receipts, k: dict(s, test_exe="old")}, dict(modes, test_exe="x"), "x"
                 )
+        wrong = dict(receipts)
+        wrong["gdn"] = receipts["hc"]
+        with self.assertRaises(ValueError):
+            self.h["operators"](wrong, dict(modes, test_exe="x"), "x")
         modes["native"]["failed"].pop()
         with self.assertRaises(ValueError):
             self.h["operators"](receipts, dict(modes, test_exe="x"), "x")

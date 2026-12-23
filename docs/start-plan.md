@@ -1,6 +1,6 @@
 # LayerFerry 開工計畫
 
-2026-12-22 · **v0.1.33 已跑通 Windows x64 的 Tiny Qwen4 CPU 推論，正驗證各算子與序列狀態。** Rust 提供三檔驗證與固定 ID 貪婪生成，兩條命令各自回報結果。先看[怎麼執行、驗證結果和現有限制](tiny-cpu.md)。CUDA 和正式 GGUF 仍在後續階段。
+2026-12-23 · **v0.1.34 已跑通 Windows x64 的 Tiny Qwen4 CPU 推論，正驗證各算子與序列狀態。** Rust 提供三檔驗證與固定 ID 貪婪生成，兩條命令各自回報結果。先看[怎麼執行、驗證結果和現有限制](tiny-cpu.md)。CUDA 和正式 GGUF 仍在後續階段。
 
 [架構總覽](architecture.md) · [八章與驗收索引](architecture.md#詳細設計與驗收索引) · [十二項複查](architecture.md#開工前十二項核對) · [固定三檔](design/02-gguf.md#tiny-qwen4-來源與張量驗證) · [398 筆來源清單](tiny-qwen4-tensors.csv)
 
@@ -30,7 +30,7 @@
 ## 技術與範圍
 
 - **一個 Rust 專案。** 單一 `layerferry` Cargo 套件，Edition 2024，`x86_64-pc-windows-msvc`。同名函式庫和 CLI 共用模型描述、預算、Qwen4 計算圖、CPU 算子、調度與狀態。`cuda` 功能預計在 T03 加入。詳見[目錄和所有權](design/01-modules.md#1-目錄與依賴方向)。
-- **一條 CUDA 路徑。** T03 才加入 CUDA Driver API、cuBLAS 和以 nvcc 預編譯的專用核心。Rust 經 cudarc 管理呼叫，CUDA 只接收已驗證的工作與緩衝。首輪只針對 RTX 2080 Ti 的 `sm_75`。禁止在 GPU 測試失敗時改跑 CPU 並沿用原結果。
+- **一條 CUDA 路徑。** [CPU 實驗基準](tiny-cpu.md#v0134-cpu-實驗基準)只允許選配建置依序驗裝置、配置、傳輸和矩陣；正式 T03 必須另驗前置、CUDA Driver API、cuBLAS 和以 nvcc 預編譯的專用核心。Rust 經 cudarc 管理呼叫，CUDA 只接收已驗證的工作與緩衝。首輪只針對 RTX 2080 Ti 的 `sm_75`。禁止在 GPU 測試失敗時改跑 CPU 並沿用原結果。
 - **兩種來源。** `tiny-qwen4-v1` 直接讀固定兩個 JSON 和一個 Safetensors。正式 Qwen4-35B-A3B 沿用雙片 GGUF，本機 `qwen4-35b-a3b-ud-q8` 為第一組，再按[量化開工順序](#各量化版本的開工順序)擴充指定的八組。n-gram 表留在第二片。沒有格式轉檔、外部引擎接入或其他模型架構的開發工作。獨立 Python 參考只用於測試。
 
 ## 開發順序

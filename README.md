@@ -2,6 +2,8 @@
 
 LayerFerry 是為 Windows x64 本機 **Qwen4 MoE** 設計的推論引擎。**從 v0.1.0 起，已能用 Rust 在 CPU 載入 [Tiny Qwen4](https://huggingface.co/tiny-random/qwen4-moe)，接收 token ID 並逐步生成。** 這個模型使用隨機權重，適合驗證整個計算流程，輸出沒有可用的對話語意。
 
+**v0.1.34** [CPU 實驗基準](docs/tiny-cpu.md#v0134-cpu-實驗基準)：穩定選列為數值主對照；原生差異獨立保留。僅允許通過判定後做隔離裝置實驗，未放行 T03 或發布。
+
 **v0.1.33** [CPU 收尾](docs/tiny-cpu.md#v0133-cpu-收尾)：Rust 協調驗收、v2 封存續跑、同分定位及連續請求監測。穩定組通過，原生長例未過，尚未放行 CUDA。
 
 **v0.1.30** [CPU 雙模式驗收、續跑與測速](docs/tiny-cpu.md#v0130-cpu-基準與續跑)：短例 31/31，完整穩定 50/50、原生 48/50；保留失敗，尚未放行 CUDA。

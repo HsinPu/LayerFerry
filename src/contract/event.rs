@@ -8,6 +8,17 @@ use std::{
 thread_local! { pub(crate) static CANCEL_ON_CHECK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[cfg(test)]
 thread_local! { pub(crate) static CANCEL_ON_DRAIN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+thread_local! {
+    pub(crate) static EXPIRE_CHECK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static EXPIRE_DRAIN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+fn expires(counter: &'static std::thread::LocalKey<std::cell::Cell<usize>>) -> bool {
+    let left = counter.get();
+    counter.set(left.saturating_sub(1));
+    left == 1
+}
 pub(crate) static CANCELLED: AtomicBool = AtomicBool::new(false);
 pub(crate) const VERIFY_MS: u64 = 120_000;
 pub(crate) const DRAIN_MS: u64 = 5_000;
@@ -34,6 +45,10 @@ impl Clock {
     }
     pub fn check(&self) -> Result<()> {
         #[cfg(test)]
+        if expires(&EXPIRE_CHECK) {
+            return self.decide(self.limit, false);
+        }
+        #[cfg(test)]
         if CANCEL_ON_CHECK.get() != 0 {
             let n = CANCEL_ON_CHECK.get() - 1;
             CANCEL_ON_CHECK.set(n);
@@ -45,6 +60,10 @@ impl Clock {
     }
     /// Keep the deadline active when draining an already failed operation.
     pub fn check_drain(&self, failed: bool) -> Result<()> {
+        #[cfg(test)]
+        if expires(&EXPIRE_DRAIN) {
+            return self.decide(self.limit, false);
+        }
         #[cfg(test)]
         if CANCEL_ON_DRAIN.get() != 0 {
             let n = CANCEL_ON_DRAIN.get() - 1;

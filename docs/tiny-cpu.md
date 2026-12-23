@@ -19,7 +19,7 @@ $result = & $exe tiny infer --ids "42" --max-new-tokens 8 | ConvertFrom-Json
 $result.generated_ids -join ", "
 ```
 
-目前預期版本為 `layerferry 0.1.33`，輸出為 `14510, 147909, 106987, 195814, 183478, 130744, 195814, 216620`。第一個 ID 的原始分數約為 `0.13725555`。每個原生指令結束碼應為 0。出錯時直接看標準錯誤的 JSON，先查 `category`、`code`、`reason`。
+目前預期版本為 `layerferry 0.1.34`，輸出為 `14510, 147909, 106987, 195814, 183478, 130744, 195814, 216620`。第一個 ID 的原始分數約為 `0.13725555`。每個原生指令結束碼應為 0。出錯時直接看標準錯誤的 JSON，先查 `category`、`code`、`reason`。
 
 - [下載工具](../tools/fetch-tiny.ps1)只取得 `config.json`、`generation_config.json`、`model.safetensors`。先在暫存檔核對 SHA-256，既有檔案不符會保留原檔並中止。也可自行放入同版的[三檔](design/02-gguf.md#tiny-qwen4-來源與張量驗證)，省略下載。
 - 預設目錄為專案根下的 `models/Tiny-Qwen4/`。開發版從 `target/cpu/x86_64-pc-windows-msvc/{debug,release}/layerferry.exe` 的完整後綴定位。移出專案時可在執行檔旁放 `layerferry.portable`，內容為 ASCII 的 `layerferry-portable-v1` 加一個 LF，並將 `models/` 放在旁邊。
@@ -140,6 +140,30 @@ if ($LASTEXITCODE) { throw "Stable comparison failed" }
 ```
 
 不加延伸選項時有 31 個短檢查點。`--extended` 加入 18 個長度邊界，`--long-decode` 再加入一次 4,096＋128。每個檢查點每條路徑各有 61 個陣列，含末列完整 logits、隱藏向量、PLE 列、八層各七項及兩個 QSA 選列集合。QSA 排除 padding 後按位置比較。整數須相等，浮點須有限，逐元素允差為 `1e-5 + 1e-5 × abs(參考值)`。每步生成另驗 ID、分數與位置，並檢查 forward 次數、模型和布局身分。
+
+## v0.1.34 CPU 實驗基準
+
+區分三個結論：`stable-index-v1` 作為可重現的數值基準；`native` 是不可刪除的相容性對照；T03 與正式發布仍須通過完整矩陣。新增的 `cpu-experiment-v1` 只決定是否可開發及執行隔離的 GPU 基礎運算實驗，不核發全圖、模型推論、正式 T03 或發布資格。T00–T02 仍不建立 CUDA context。這個判定不授權異動系統、驅動或套件環境。
+
+[判定工具](../tests/cpu_admission.py) 在原工作站以固定 v0.1.33 摘要連回兩份比較報告、逐站身分、Q8、Y03 和同分診斷。這些是歷史基準，並非本版重跑 Q8 或 Y03。重新核對固定模型及計算路徑、雙跑驗檔、正式 CPU CLI 兩組 50 個檢查點、時間界線、取消與部分發布。兩份完整報告只排除已獨立核實的 exe 摘要，其餘內容必須與各自基準精確相符；參考與 Rust 的浮點容差不變。新增差異、同數量換位置、舊差異消失或證據不全皆須人工複核。相容性保留 FAIL，不能靠已知失敗作為 PASS 取得正式資格。
+
+從專案根啟用本機環境，備妥下節證據和 `v0133-ops-01`、`v0133-close-01`、`v0133-diagnosis-02.json`。須使用 v0.1.34 checkout，不能拿不同版本或跨建置的身份直接沿用。新目錄輸出 `admission.json`；核對實際欄位和摘要，不只看退出碼。
+
+```powershell
+. ./.local/activate.ps1
+$base = Join-Path $env:LOCALAPPDATA 'LayerFerry'
+$py = "$base/ref312/Scripts/python.exe"
+$job = Join-Path $base ('gate-' + [guid]::NewGuid().ToString('N').Substring(0,10))
+New-Item -ItemType Directory -Path $job -ErrorAction Stop | Out-Null
+& $py -I tools/portable.py --out "$job/package"
+if ($LASTEXITCODE) { throw 'CPU build' }
+& $py -I tests/test_admission.py
+if ($LASTEXITCODE) { throw 'policy tests' }
+& $py -I tests/cpu_admission.py "$job/check"
+if ($LASTEXITCODE) { throw 'experiment blocked' }
+```
+
+2026-12-23 Windows 10 x64 雙 Xeon E5-2697 v4，固定 Tiny、Rust 1.99.1 release CLI `f1cbd61b9f4529e41633363bbf387114a2520e5ddabc2e6be540ff002f6ce0e3`。穩定 50/50、原生 48/50，兩組各重跑兩次一致。首輪直接呼叫 lib-test 誤加 `--`，兩個 ignored 測試計數為零，故實驗未通過；修正後在新目錄全批重跑，驗證逾時、取消、部分發布和時限共五項，實驗資格通過。獨立實際取消首輪未捕捉到租約，單獨重試成功。Rust 119、Python 169。不沿用已知失敗為正式成功。
 
 ## v0.1.33 CPU 收尾
 

@@ -179,12 +179,62 @@ STATIONS = (
 )
 
 
+IDENTITY = {
+    "gdn": {
+        "reference": "1722a945febd3733adc4d9b67fbcfa3250247794133ec780dfa25e2439fb9086",
+        "schema": "gdn-cpu-v1",
+    },
+    "hc": {
+        "reference": "4802c7dd1845018940ee6e54d28e0fd6e106182b4491e9d1b0ed082bf70a40ea",
+        "schema": "hc-cpu-v1",
+    },
+    "head": {
+        "reference": "987e9acd7c4c511f5dfe0733bf1a26013e23e4a53792d8c24cabde764a0de962",
+        "schema": "head-cpu-v1",
+    },
+    "moe": {
+        "reference": "21648b1fe48f98e5c866c6c89b05626028aa3fe5b7e93fe8d373c6360f3e8e63",
+        "schema": "moe-stages-v1",
+    },
+    "norm": {
+        "reference": "85e07ec9b243cb47d10378a4c5a35bd8cea27363f21f6fcfcc1a7741294b53c5",
+        "schema": "y07-norm-cpu-v1",
+    },
+    "ple": {
+        "reference": "da2da044134e8947d07ad1e3ff9da338633e76a9e3e12464058ddc2eedbb6c6f",
+        "schema": "ple-cpu-v1",
+    },
+    "qsa": {
+        "reference": "06bcbca813b32f5f5ddaf93196719f6a65d7959f470d76db83cc82a7a434cd61",
+        "schema": "y07-qsa-cpu-v2",
+        "selector": "stable-index-v1",
+    },
+    "y03-short": {
+        "case": "short",
+        "reference": "b357850df29d0ec720ff035893afb549b9b99f7eae5f4115dcf0a3a9048b84d0",
+        "selector": "stable-index-v1",
+    },
+    "y03-short-native": {
+        "case": "short",
+        "reference": "4c6e0b6490e81a30c488df418ae933700e201258d380e9cbb8a35de4ded279ac",
+        "selector": "native",
+    },
+    "z06-stable": {
+        "case": "long",
+        "reference": "02119429b88f671d1b5d37e55ac98eb0ff90d4dafdfef1a2d61ce0ee5d7e9492",
+        "selector": "stable-index-v1",
+    },
+}
+
+
 def operators(receipts, quant, binary):
     require(
         set(receipts) == set(STATIONS)
         and all(r["test_exe"] == binary and r["status"] == "PASS" for r in receipts.values()),
         "operator failure or stale binary",
     )
+    for name, fields in IDENTITY.items():
+        require(all(receipts[name].get(k) == v for k, v in fields.items()), "wrong station: " + name)
     require(quant["test_exe"] == binary, "wrong quant build")
     result = {}
     for mode in ("native", "stable-index-v1"):
@@ -223,7 +273,7 @@ def report(root, evidence, ops, pin):
     require(sha(path) == pin, "untrusted summary")
     run = read(path)
     require(
-        run["version"] == "0.1.33" and run["driver"] == sha(HERE.parent / "phase1.py"),
+        run["version"] == "0.1.34" and run["driver"] == sha(HERE.parent / "phase1.py"),
         "different driver",
     )
     require(

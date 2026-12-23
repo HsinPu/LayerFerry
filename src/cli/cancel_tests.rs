@@ -147,3 +147,64 @@ fn k04_cancel_during_verification_and_drain() {
     assert_eq!((exit, completed), (0, Some(0)));
     assert_eq!(receipt["result"]["status"], "PASS");
 }
+#[test]
+#[ignore = "requires pinned Tiny files"]
+fn k04_timeout_releases_inputs_and_preserves_inner_status() {
+    use crate::contract::event::{EXPIRE_CHECK, EXPIRE_DRAIN};
+    let temp = Temp::new("expiry");
+    let project = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let suite = temp.0.join("suite.json");
+    let manifest = serde_json::json!({"schema":1,"scope":"verify","profile":"tiny-qwen4-v1","model_dir":project.join("models/Tiny-Qwen4"),"inventory":project.join("docs/tiny-qwen4-tensors.csv")});
+    fs::write(&suite, manifest.to_string()).unwrap();
+    let run = |name: &str, completed: &mut Option<u8>| {
+        super::verify::verify(
+            &std::env::current_exe().unwrap(),
+            suite.clone(),
+            temp.0.join(name),
+            None,
+            Some(project.clone()),
+            completed,
+        )
+    };
+    for n in [16, 17, 400, 401] {
+        EXPIRE_CHECK.set(n);
+        let mut completed = None;
+        let (receipt, exit) = run(&format!("timeout-{n}"), &mut completed).unwrap();
+        assert_eq!((exit, completed), (1, Some(8)));
+        let result = &receipt["result"];
+        assert_eq!(result["status"], "FAIL");
+        assert_eq!(result["error"]["code"], "TIMEOUT");
+        assert!(result["model_id"].is_null());
+        let cleanup = result["cleanup"].as_object().unwrap();
+        assert_eq!(cleanup.len(), 4);
+        assert!(cleanup.values().all(|v| v == 0));
+    }
+    for (stage, failed) in [(1, false), (2, false), (1, true), (2, true)] {
+        if failed {
+            CANCEL_ON_CHECK.set(400);
+        }
+        EXPIRE_DRAIN.set(stage);
+        let name = format!("end-{stage}-{failed}");
+        let mut completed = None;
+        let err = run(&name, &mut completed).unwrap_err();
+        assert_eq!((err.code, err.outer_exit), ("TIMEOUT", 1));
+        assert_eq!(completed, Some(if failed { 130 } else { 0 }));
+        let root = temp.0.join(name);
+        let mut stack = vec![root];
+        while let Some(dir) = stack.pop() {
+            for e in fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                assert_ne!(p.file_name().unwrap(), "batch.complete.json");
+                if p.is_dir() {
+                    stack.push(p);
+                }
+            }
+        }
+        let moved = temp.0.join("move.json");
+        fs::rename(&suite, &moved).unwrap();
+        fs::rename(&moved, &suite).unwrap();
+    }
+    let mut completed = None;
+    let (_, exit) = run("retry", &mut completed).unwrap();
+    assert_eq!((exit, completed), (0, Some(0)));
+}
