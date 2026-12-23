@@ -19,7 +19,7 @@ $result = & $exe tiny infer --ids "42" --max-new-tokens 8 | ConvertFrom-Json
 $result.generated_ids -join ", "
 ```
 
-目前預期版本為 `layerferry 0.1.30`，輸出為 `14510, 147909, 106987, 195814, 183478, 130744, 195814, 216620`。第一個 ID 的原始分數約為 `0.13725555`。每個原生指令結束碼應為 0。出錯時直接看標準錯誤的 JSON，先查 `category`、`code`、`reason`。
+目前預期版本為 `layerferry 0.1.33`，輸出為 `14510, 147909, 106987, 195814, 183478, 130744, 195814, 216620`。第一個 ID 的原始分數約為 `0.13725555`。每個原生指令結束碼應為 0。出錯時直接看標準錯誤的 JSON，先查 `category`、`code`、`reason`。
 
 - [下載工具](../tools/fetch-tiny.ps1)只取得 `config.json`、`generation_config.json`、`model.safetensors`。先在暫存檔核對 SHA-256，既有檔案不符會保留原檔並中止。也可自行放入同版的[三檔](design/02-gguf.md#tiny-qwen4-來源與張量驗證)，省略下載。
 - 預設目錄為專案根下的 `models/Tiny-Qwen4/`。開發版從 `target/cpu/x86_64-pc-windows-msvc/{debug,release}/layerferry.exe` 的完整後綴定位。移出專案時可在執行檔旁放 `layerferry.portable`，內容為 ASCII 的 `layerferry-portable-v1` 加一個 LF，並將 `models/` 放在旁邊。
@@ -140,6 +140,74 @@ if ($LASTEXITCODE) { throw "Stable comparison failed" }
 ```
 
 不加延伸選項時有 31 個短檢查點。`--extended` 加入 18 個長度邊界，`--long-decode` 再加入一次 4,096＋128。每個檢查點每條路徑各有 61 個陣列，含末列完整 logits、隱藏向量、PLE 列、八層各七項及兩個 QSA 選列集合。QSA 排除 padding 後按位置比較。整數須相等，浮點須有限，逐元素允差為 `1e-5 + 1e-5 × abs(參考值)`。每步生成另驗 ID、分數與位置，並檢查 forward 次數、模型和布局身分。
+
+## v0.1.33 CPU 收尾
+
+合併 v0.1.31–33 工作。以 Windows 開發用 [Rust 協調器](../examples/cpu_close.rs) 控制 `prepare → compare → audit → soak → final-audit`。雙模式及短例子任務仍交給固定的 `tests/phase1.py`；不是將 Python 連入發行版，也不是已實作任意 schema 2 測試。一般推論沿用同一個 Tiny FP32 引擎。這不是上游原生模式豁免，也不會建立 GPU context。
+
+### 重現收尾驗收
+
+沿用下節指定的工作站及外部套件。使用開發 checkout，先讓 `.local/activate.ps1` 設定平台。在開始到終態之間不得更換 EXE、測試腳本、模型或參考。準備與候選使用不同程序；兩次稽核都重新讀取 v2 封存及已綁定的父批次。`close-` 開頭的新工作名只接受英數與短橫線，建立在 `%LOCALAPPDATA%/LayerFerry` 下。失敗不可覆寫、不得把未確認的原始目錄副本當參考。請保留終端機的摘要。
+
+```powershell
+. ./.local/activate.ps1
+$base = Join-Path $env:LOCALAPPDATA 'LayerFerry'
+$py = "$base/ref312/Scripts/python.exe"
+$env:HF_HUB_OFFLINE = '1'
+$label = 'close-' + [guid]::NewGuid().ToString('N').Substring(0,10)
+$job = "$base/$label"
+$aux = "$base/$label-extra"
+New-Item -ItemType Directory -Path $aux -ErrorAction Stop | Out-Null
+cargo test --release --frozen --no-default-features --example cpu_close
+if ($LASTEXITCODE) { throw 'coordinator tests' }
+cargo build --release --frozen --no-default-features --examples
+if ($LASTEXITCODE) { throw 'examples' }
+& $py -I tools/portable.py --out "$aux/package"
+if ($LASTEXITCODE) { throw 'portable build' }
+& ./target/cpu/x86_64-pc-windows-msvc/release/examples/cpu_close.exe $label
+$rc = $LASTEXITCODE
+if ($rc -notin 0,1) { throw 'no confirmed result' }
+if ($rc -eq 1) { Write-Warning 'CPU comparison or stress failed; retain evidence' }
+```
+
+`close.json` 包含雙模式首差、兩份批次摘要、測速和資源採樣。退出 1 表示有結果但未過，4 代表無法完成或核對；若沒有 `close.json`，不得以舊報告補足。協調器依賴子階段時限，尚未實作作業系統級網路封鎖及完整程序樹監督。開發驗收包不可代替正式 T09 放行。
+
+若 `prepare` 已完成，改用下列指令重新執行候選與壓力測試。只能引用 `CHECKPOINT` 行所記成功參考批；新名稱不可重複，既有的候選失敗不得拿來續跑。參考批須仍在原位。同時修改協調器時，只有參考生產者、執行檔與環境摘要全部維持原樣才能引用；任何不一致都須重新準備。
+
+```powershell
+$prior = $label
+$label = 'close-' + [guid]::NewGuid().ToString('N').Substring(0,10)
+$job = "$base/$label"
+$referencePin = Read-Host 'CHECKPOINT SHA-256'
+& ./target/cpu/x86_64-pc-windows-msvc/release/examples/cpu_close.exe $label --resume $prior $referencePin
+```
+
+### 參考差異定位
+
+[診斷器](../tests/reference/cpu_close_report.py) 對齊相同輸入的原生、穩定組及同分對照，按運算順序而非報告排序定位。針對相同 cutoff 檢查實際換入換出的完整四列及首差座標，再單列上游 Y03 的長票自驗。`--pin` 為外部保存的 `close.json` 摘要；報告輸出使用新的外部檔名。先依下文相關指令在 `$aux` 生成 `control`、`cache`、`qual-native`、`qual-stable`、`y03-stable`；`verified/lib-test.exe` 為執行 Y03 stable 的本版無預設功能測試檔，非 CLI。這些驗證各用原始參考，不能拿候選改寫。
+
+`$ops` 是獨立算子證據目錄，`verified/<名稱>/report.json` 需來自相同測試執行檔，包含 qsa、gdn、hc、norm、moe、ple、head、y03-short、y03-short-native、z06-stable 與 y11。各站按下文逐站重跑方法建立。這是針對本次已知首差的診斷；若出現不同的失敗集合或上游摘要變動，需重新定位，不能沿用本次原因。不要混用不同版本的舊結果。
+
+```powershell
+& $py -I tests/reference/test_cpu_close_report.py
+if ($LASTEXITCODE) { throw 'report tests' }
+$pin = Read-Host 'close.json SHA-256'
+& $py -I tests/reference/cpu_close_report.py $job $aux $ops "$base/$label-report.json" --pin $pin
+if ($LASTEXITCODE) { throw 'not admitted; inspect report or error' }
+```
+
+### 連續請求與資源監測
+
+每輪載入四次，每次權重共用 64 個分開的生成請求。固定四種前綴（含 0、分隔與詞彙上界），輪換 1、3、8、512 切票。每次插入一次非法 ID，再驗後續內容。相同前綴的 8 個 ID 和分數位元必須一致，這是跨請求自洽，不是獨立模型數值證明。每輪釋放引擎後由 Windows 讀取本程序 PrivateMemorySize64 及 HandleCount；以首輪為基準，後續不得增加超過 33,554,432 bytes 或 4 個 handle。這是有限觀察，不是無記憶體洩漏證明。
+
+### v0.1.33 實測結論
+
+2026-12-23 Windows 10 19045 x64，雙 Xeon E5-2697 v4，Rust 1.99.1 release、Tiny 固定三檔、FP32。CLI `e82eb069e4bdbc1abe0c34ad91a0baae88667b2d5b5c0cfbd6a3d1f5f50bbd68`，協調器 `12d14a1714014ad1af3708cf507f0b6a97d9c1ab33efd875e677296386556b36`。`close-v0133-01` 的 v2 參考批經重查，複製後的 337 檔相同仍不能沿用。首輪摘要的首差數值轉寫曾相差 1 ULP，已在開發建置啟用 `serde_json/float_roundtrip` 並加位元回歸；`close-v0133-02` 只沿用通過的參考批，重跑候選、測速、壓力與雙重稽核。兩版原始 FP32 比較檔逐位元相同，最終摘要與候選首差逐值相符。正式 CPU 包重建 SHA 一致。
+
+- 118 個 Rust 測試、166 個 Python 測試通過，未加計重跑或同一檢查點的重複對照。短例 31/31。長例穩定 FP32 50/50、Y11 261/261、Y03 278 筆狀態通過。七組逐站報告（GDN、QSA、HC、Norm、MoE、PLE、Head）均 PASS。
+- 原生 FP32 48/50，既有 78 處差異未增加。2052 與 2053 的 A/B 首個不同欄都在第 3 層選列，分界皆為 0 同分，前者 1400–1403 換為 980–983，後者 1876–1879 換為 724–727。Y11 原生 256/261，另有 4132、4191、4220；未修改上游 Y03 在 M=2052 第 7 層自驗失敗，因此沒有核發原生長例資格。診斷回 1，不豁免已知差異。
+- 最終連續測試 58.242 秒，52 次載入、3,328 個合法請求、52 次非法輸入後重試，13 筆釋放後 handle 均為 65，Private Bytes 比首樣本最多增加 995,328 bytes。130 秒超時替身已回收，實際 CTRL_BREAK 定向取消後四項待清理計數均為零，重試成功。這些是有限測試，不代表長期使用保證。
+- 短測載入中位 155.41 ms，首請求 446.97、暖請求 437.09 tokens/s，口徑同下節。僅供開發比較。開發環境曾漏啟用 Cargo、獨立 target 測例缺對應 models；已分別啟用工作環境、在隔離測試根放置驗過雜湊的三檔後重跑通過。
 
 ## v0.1.30 CPU 基準與續跑
 

@@ -1,5 +1,7 @@
 # LayerFerry 開發紀錄
 
+- 2026-12-23 v0.1.33 [CPU 收尾](docs/tiny-cpu.md#v0133-cpu-收尾)：`%LOCALAPPDATA%/LayerFerry/v0133-close-01/verified/summary.json` SHA-256 `f12e9c8b50a63c80cd7e1fd1cd08f4455baa81c4ee42fb1e8495db410486a147`，reports 相對於 LayerFerry。`close-v0133-01/refs` v2 通過，初次摘要浮點轉寫失準，採 `close-v0133-02/close.json` 和 `v0133-diagnosis-02.json`。118 Rust、166 Python、3328 連續請求。原生 48/50、Y11 256/261、Y03 原生未核發；穩定全過。最終 FAIL 1，後續不可直接放行 T03。
+
 - v0.1.30 推送前修正：phase1 封存格式 v2 綁定目錄位置與身分。舊 v0130-phase1-01 及其摘要保留為歷史，不能直接續跑或當成修正版證據；下次需重新 --prepare。
 
 - 2026-12-22 v0.1.30 [CPU 基準](docs/tiny-cpu.md#v0130-cpu-基準與續跑)：`%LOCALAPPDATA%/LayerFerry/v0130-phase1-01/verified/summary.json` SHA-256 `b34c370f17138aba48b17c823ac588fcba9299434eb4acf46f875baec7c94798`。`references` 完整，另啟程序續跑 `candidate` 和 audit 都 FAIL 1；兩個原生失敗與 78 處差異全相同，穩定 50/50。Rust 114、Python 154。不可重用失敗批；CUDA 仍受 T00–T02 阻擋。先處理 Y03 原生參考資格，不放寬容差。
