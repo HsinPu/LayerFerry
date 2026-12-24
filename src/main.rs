@@ -22,6 +22,8 @@ fn main() -> std::process::ExitCode {
         || args == ["lab", "z06", "retention"]
         || args == ["lab", "z07", "tails"]
         || args == ["lab", "t02", "rows"]
+        || args == ["lab", "y06", "mapped"]
+        || args == ["lab", "z07", "native"]
         || args == ["lab", "y06", "views"]
         || args == ["lab", "y11", "long"]
         || args == ["lab", "y11", "short"]
@@ -34,6 +36,10 @@ fn main() -> std::process::ExitCode {
             layerferry::workstation_z05()
         } else if args[1] == "z06" {
             layerferry::workstation_z06()
+        } else if args[1] == "y06" && args[2] == "mapped" {
+            layerferry::workstation_mapped()
+        } else if args[1] == "z07" && args[2] == "native" {
+            layerferry::workstation_native()
         } else if args[1] == "z07" {
             layerferry::workstation_z07()
         } else if args[1] == "y07" && args[2] == "moe" {

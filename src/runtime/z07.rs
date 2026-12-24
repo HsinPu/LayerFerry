@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 fn denied() -> Error {
     Error::option("stdin", "invalid QSA tail")
 }
-fn trig(pos: usize) -> [f32; 32] {
+pub(super) fn trig(pos: usize) -> [f32; 32] {
     let mut unit = [0.; 16];
     unit[..8].fill(1.);
     Rope::at(pos).apply(&mut unit);

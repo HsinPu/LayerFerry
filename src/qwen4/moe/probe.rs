@@ -160,3 +160,40 @@ fn y07_moe_ninth_slot_not_in_denominator() {
     let out = 1. + (0..8).map(|i| w[i] * (i + 1) as f32).sum::<f32>();
     assert!((out - 5.5).abs() < 1e-6);
 }
+#[cfg(feature = "cuda")]
+impl Qwen4Graph {
+    pub(crate) fn mapped_expert(
+        &mut self,
+        layer: usize,
+        id: usize,
+        x: &[f32; 8],
+    ) -> Result<serde_json::Value> {
+        let e = &mut self.layers[layer].experts;
+        let start = id * 2048;
+        let original = e.gate_up[start..start + 2048].to_vec();
+        let mut records = Vec::new();
+        for kind in ["clean", "transpose", "stride", "swap", "restored"] {
+            let part = &mut e.gate_up[start..start + 2048];
+            part.copy_from_slice(&original);
+            match kind {
+                "transpose" => {
+                    for (i, w) in part[..1024].iter_mut().enumerate() {
+                        *w = original[(i % 128) * 8 + i / 128];
+                    }
+                }
+                "stride" => {
+                    for (i, w) in part[..1024].iter_mut().enumerate() {
+                        *w = original[2 * i];
+                    }
+                }
+                "swap" => part.rotate_left(1024),
+                _ => {}
+            }
+            let gate: [f32; 128] = crate::cpu::project(&part[..1024], x);
+            let output = e.routed(id, x);
+            e.gate_up[start..start + 2048].copy_from_slice(&original);
+            records.push(serde_json::json!({"kind":kind,"gate":gate.as_slice(),"output":output?}));
+        }
+        Ok(serde_json::json!({"layer":layer,"expert":id,"records":records}))
+    }
+}

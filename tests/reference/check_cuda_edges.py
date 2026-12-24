@@ -16,7 +16,7 @@ PINS = [
     "987e9acd7c4c511f5dfe0733bf1a26013e23e4a53792d8c24cabde764a0de962",
 ]
 DIRS = ["v0113-hc-01/hc-ref", "v0115-ple-01/ple-ref", "v0116-head-01/head-ref"]
-VERSION = "0.2.8-dev.39"
+VERSION = "0.2.8-dev.42"
 VOCAB = 248320
 
 

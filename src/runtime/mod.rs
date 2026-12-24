@@ -1,6 +1,10 @@
 mod architecture;
 mod engine;
 pub(crate) mod executor;
+#[cfg(feature = "cuda")]
+pub(crate) mod mapped;
+#[cfg(feature = "cuda")]
+pub(crate) mod native;
 #[cfg(any(test, feature = "cuda"))]
 pub(crate) mod q8_lab;
 mod sampler;

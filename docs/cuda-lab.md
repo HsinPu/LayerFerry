@@ -1,5 +1,22 @@
 # CUDA 隔離實驗
 
+## v0.2.8-dev.42
+
+Windows x64、固定 Tiny Qwen4 三檔、工作站 `cuda` 建置。以下皆為 CPU 前置診斷；兩張 RTX 2080 Ti 的逐卡八步為另一組實驗。使用與 dev.39 相同的外部參考、兩套離線環境、建置及子程序限制。每版用對應 EXE 和檢查器；全新目錄、另存摘要、失敗不得覆寫。
+
+- dev.40 `lab y06 mapped`：載入完成後在私有模型副本，對八層的專家 0 和 31 逐一作 gate 轉置、錯誤跨距取值、gate/up 互換。用固定八維輸入重跑 gate 與實際 routed expert，NumPy 由來源 BF16 獨立核對各故障輸出及 gate 首差。還原後逐值重驗。另將 PLE 的 128 片按數字字串字典序重排，核 16 個實查值，還原後 `[42]` 再生成。與 dev.38 純觀察表的故障不同，未改權重原檔。
+- dev.41 `retention-io`：從同版 `z05.log` 取真實資料，沿用 Z06 `Writer`。子程序先封存事件，再於暫存檔寫入一半且 fsync 後以 73 退出。只允許未發布的半份暫存檔，禁止正式名稱。另驗短寫、注入 ENOSPC 及可用配額少一 byte；重用目錄須拒絕，於新目錄重跑比對全部位元。不是實體硬碟耗盡、斷電或原地續寫。
+- dev.42 `lab z07 native`：兩個獨立 Python CPU 子程序各自建模、取 `get_compression_tail`，分開原生和穩定選列。輸入 `[1,4,160]` 的有效行及零填充，固定層 3、7，128 個原始鍵值、16 個 cos、16 個 sin。只接受已鎖定的實驗封包與匹配的本機前綴。4/5/7→8、6→9、255→256、2051→2052。每次在私有狀態完成計算後、發布前注入取消，檢查未提交的歷史，重新匯入並比較正常續算、選列和壓縮鍵。另驗基數、軸序、精度、層序、填充、原始鍵及角度錯誤。兩上游輸入尾鍵位元相同；2052 原生選列不同與層 7 新壓縮鍵超差仍記 FAIL。這不是任意原生快取匯入或實際主控台中斷。
+
+```powershell
+& $py -I tests/reference/test_retention.py
+if ($LASTEXITCODE) { throw 'writer controls' }
+& $py -I -X utf8 tests/workstation_suite.py $exe $base "$job/v42"
+# AUDIT OK 只表示證據重驗成功；保留首次外部 $pin 與 exit 1 的數值失敗。
+& $py -I -X utf8 tests/workstation_suite.py $exe $base "$job/v42" --audit $pin
+& $py -I -X utf8 tests/test_workstation_recovery.py "$job/v42"
+```
+
 ## v0.2.8-dev.39
 
 Windows x64，`cuda` 工作站建置，Tiny Qwen4 固定三檔。子程序在 CPU 驗證，兩張 2080 Ti 的逐卡八步是另外的實驗。

@@ -146,7 +146,7 @@ def main(exe, out):
                 receipt = json.loads(proc.stdout[size:])
                 info = receipt["result"]
                 require(
-                    receipt["version"] == "0.2.8-dev.39"
+                    receipt["version"] == "0.2.8-dev.42"
                     and receipt["context_released"] is True
                     and receipt["device"] == gpu
                     and receipt["action"] == "qsa",

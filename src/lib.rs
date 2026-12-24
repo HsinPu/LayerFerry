@@ -51,6 +51,12 @@ pub use runtime::executor::q8_long::workstation_q8_long;
 pub use runtime::executor::rows::workstation_rows;
 #[cfg(feature = "cuda")]
 #[doc(hidden)]
+pub use runtime::mapped::workstation_mapped;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
+pub use runtime::native::workstation_native;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
 pub use runtime::q8_lab::workstation_q8;
 #[cfg(feature = "cuda")]
 #[doc(hidden)]

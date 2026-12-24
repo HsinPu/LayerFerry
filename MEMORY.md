@@ -1,5 +1,10 @@
 # LayerFerry 開發紀錄
 
+- dev.40–42 [工作站](docs/cuda-lab.md#v028-dev42)：Windows x64、Tiny 固定三檔，雙 RTX 2080 Ti 另跑逐卡八步。快照 `%LOCALAPPDATA%/LayerFerry/series-21639b6/{40,41,42}.zip`，各版目錄另留 EXE。48 個專家運算故障與 PLE、半寫中斷及新目錄復原通過。尾鍵六次取消、七個拒絕、穩定 12/12；原生 2052 層 3、7 選列不符，層 7 壓縮鍵最大差 0.0005501508712768555。三版各十組 CLI 與十二份共同數值報告（另核 EXE）與 dev.39 相同。FP32 穩定 50/50、原生 48/50；Q8 穩定 261/261、原生 256/261。重驗均 exit 1，不核發 T02/T03。
+  - dev.40 `%LOCALAPPDATA%/LayerFerry/d14-044222/v40/summary.json` SHA-256 `6fb6b8d2727b28f33d90503a986f7ab287ec6a373b09bba16175dd6ca61772bc`，EXE `464bcff03681ed9ea2302f7dd2abe43dcadff15849c9a5530ee24a918597f385`。
+  - dev.41 `%LOCALAPPDATA%/LayerFerry/d14-044222/v41/summary.json` SHA-256 `5db7ec61e813e047a9aaa7aacf197cf4cce9c41fa373db5cb3d66b3959757143`，EXE `850863b1ae6435f149a196a2030c13b222e9096b829c8bff5e698a0e0b0bebd3`。
+  - dev.42 `%LOCALAPPDATA%/LayerFerry/d14-044222/v42/summary.json` SHA-256 `4128a92447093bcd177700968f475d3e47ff37a5cea2b5be503bba4c5b33fab6`，EXE `c94f0bba46c43f8561634bab8286ee2b34b26a75f2ffc03c2b117d3dbae15f1a`。
+
 - dev.37–39 [工作站](docs/cuda-lab.md#v028-dev39)：Windows x64、Tiny 固定三檔，雙 RTX 2080 Ti 另跑逐卡八步。快照 `%LOCALAPPDATA%/LayerFerry/series-320ad29/{37,38,39}.zip`，各版目錄另留 EXE。7 錯檔、53 視圖比較器負控、4308 列 LM Head 重算通過。三版各十組 CLI 與 dev.36 相同，十二份共同數值報告另核 EXE 後與 dev.24 相同。FP32 穩定 50/50、原生 48/50；Q8 穩定 261/261、原生 256/261；原生 Y03 長例受阻。重驗均 exit 1，不核發 T02/T03。
   - dev.37 `%LOCALAPPDATA%/LayerFerry/d14-044222/v37/summary.json` SHA-256 `f2adf118ea556e91c8fbbb422ebed662dc7c87274e3a90be45e498d7aaef9393`，EXE `0f7cf1f9e96d42b92c09e998ef0c5ceeeb0cbd810654ec63de48ce522454bec7`。
   - dev.38 `%LOCALAPPDATA%/LayerFerry/d14-044222/v38/summary.json` SHA-256 `76c7e8208521c189a0bc398189d9a33b1a2a96dadb0dfa1efddf66e4ef1f612d`，EXE `325248e5c3a26ac6caeb1c221684e4d71e88da17a3302706823a91da51b9d97d`。

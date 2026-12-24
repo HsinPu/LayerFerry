@@ -115,3 +115,20 @@ fn y07_ple_signed_floor() {
         assert_eq!(Ple::gates([bad; 4]).unwrap_err().code, "NONFINITE");
     }
 }
+#[cfg(feature = "cuda")]
+impl Qwen4Graph {
+    pub(crate) fn mapped_ple(&mut self) -> Value {
+        let p = &mut self.ple;
+        let rows = p.rows([42, 0, 7]);
+        let original = p.table.clone();
+        let clean = rows.map(|i| p.table[i]);
+        let mut order: Vec<_> = (0..128usize).collect();
+        order.sort_by_key(|i| i.to_string());
+        for (chunk, index) in p.table.as_chunks_mut::<72>().0.iter_mut().zip(order) {
+            chunk.copy_from_slice(&original[index * 72..index * 72 + 72]);
+        }
+        let bad = rows.map(|i| p.table[i]);
+        p.table = original;
+        json!({"rows":rows,"clean":clean,"lexical":bad,"restored":rows.map(|i|p.table[i])})
+    }
+}

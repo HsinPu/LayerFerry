@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 A = runpy.run_path(str(HERE / "audit_verify.py"))
 require, encode, read, parse = A["require"], A["encode"], A["read"], A["parse"]
-SPEC = "451b4213f5e646de74f594d75e1e649887aeb06644f523fbabd98fbbaeb5dde9"
+SPEC = "1e8798a06bbcc093849d13cd23a029d9f31646b79843bf42d76dd1b4d3d76fb6"
 
 
 def sha(raw):
@@ -47,7 +47,7 @@ def validate(p, exe):
         sha(encode(spec)) == p["spec_sha256"] == SPEC and binary == p["exe_sha256"], "build or spec"
     )
     require(
-        env["version"] == "0.2.8-dev.39"
+        env["version"] == "0.2.8-dev.42"
         and env["target"] == "x86_64-pc-windows-msvc"
         and env["features"] == ["cuda"],
         "target",
@@ -1188,6 +1188,9 @@ def summarize(exe, base, out):
     moe_proof = moe_result(base, out, p)
     ple_proof = ple_result(base, out, p)
     head_proof = head_result(base, out, p)
+    tail_proof = runpy.run_path(str(HERE / "reference/workstation_native_tail.py"))["verify"](
+        out / "native-tail", p
+    )
     stops_proof = stops_result(base, out, p)
     norms = norm_result(exe, base, out, p)
     long_result = long_q8(base, out / "y11-long", p)
@@ -1222,6 +1225,13 @@ def summarize(exe, base, out):
         ),
         "view_faults": mapping_faults(out, p),
         "all_rows": all_rows(out, p),
+        "mapped_execution": runpy.run_path(str(HERE / "reference/workstation_mapped.py"))["verify"](
+            read(out / "mapped-execution.log"), p
+        ),
+        "retention_io": runpy.run_path(str(HERE / "reference/workstation_retention_io.py"))["verify"](
+            out
+        ),
+        "native_tail": tail_proof,
         "z05": z05_result(out, p),
         "z07": z07_result(base, out, p),
         "z06": z06_result(out, p),
@@ -1254,7 +1264,8 @@ def summarize(exe, base, out):
         "selectors": modes,
         "files": files,
         "status": "FAIL"
-        if norms["status"] != "PASS"
+        if tail_proof["status"] != "PASS"
+        or norms["status"] != "PASS"
         or stops_proof["status"] != "PASS"
         or head_proof["status"] != "PASS"
         or ple_proof["status"] != "PASS"
@@ -1501,6 +1512,25 @@ def execute(exe, base, out):
     z06_result(out, p)
     require(run("z05", [exe, "lab", "z05", "dispatch"], 600) == 0, "z05 exit")
     z05_result(out, p)
+    require(
+        run(
+            "native-tail",
+            py + [HERE / "reference/workstation_native_tail.py", exe, out / "native-tail"],
+            600,
+        )
+        == 0,
+        "native tail capture",
+    )
+    tail_check = runpy.run_path(str(HERE / "reference/workstation_native_tail.py"))["verify"](
+        out / "native-tail", p
+    )
+    print("tail selectors", {k: v["status"] for k, v in tail_check["selectors"].items()}, flush=True)
+    runpy.run_path(str(HERE / "reference/workstation_retention_io.py"))["run"](out, env)
+    print("retention-io", 0, flush=True)
+    require(run("mapped-execution", [exe, "lab", "y06", "mapped"], 600) == 0, "mapped exit")
+    runpy.run_path(str(HERE / "reference/workstation_mapped.py"))["verify"](
+        read(out / "mapped-execution.log"), p
+    )
     require(run("all-rows", [exe, "lab", "t02", "rows"], 600) == 0, "row diagnostics")
     all_rows(out, p)
     z07_result(base, out, p, exe, env)

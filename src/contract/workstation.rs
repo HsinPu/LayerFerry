@@ -287,6 +287,33 @@ fn spec() -> Value {
             "four-short-one-long-all-logits",
         ),
         (
+            "mapped-execution",
+            "T02",
+            "mapped",
+            vec!["view-faults"],
+            1,
+            600000,
+            "gate-down-ple-retry",
+        ),
+        (
+            "retention-io",
+            "T02",
+            "publication",
+            vec!["z06", "z05"],
+            1,
+            600000,
+            "fresh-retry",
+        ),
+        (
+            "native-tail",
+            "T02",
+            "upstream-tail",
+            vec!["z07"],
+            1,
+            600000,
+            "six-resumes-two-layers",
+        ),
+        (
             "z05",
             "T02",
             "dispatch",
@@ -365,6 +392,15 @@ fn spec() -> Value {
         if c["id"] == "all-rows" {
             c["injection"] = json!("ple-cut-and-forced-boundaries");
         }
+        if c["id"] == "mapped-execution" {
+            c["injection"] = json!("transpose-stride-swap-lexical");
+        }
+        if c["id"] == "retention-io" {
+            c["injection"] = json!("interrupt-short-enospc-quota");
+        }
+        if c["id"] == "native-tail" {
+            c["injection"] = json!("rotation-padding-cancel");
+        }
         if c["id"] == "z05" {
             c["injection"] = json!("reverse-fragment-lost-last-slot");
         }
@@ -388,6 +424,18 @@ fn spec() -> Value {
         c["injection"] = json!("clear-layer-old-id-zero-position");
     }
     let tools = std::collections::BTreeMap::from([
+        (
+            "reference/workstation_native_tail.py",
+            "d07483a22c44010a6c70947ba81af895cba706a111898add12e8c773c7721665",
+        ),
+        (
+            "reference/workstation_retention_io.py",
+            "52f38213417e21a1f99b493cc950219d6fe903f7f8d595350efe2de48edde526",
+        ),
+        (
+            "reference/workstation_mapped.py",
+            "6877af75cee7c16c075e4eb56c64ff5260f67ad9d433ad775f26aaa155a2f240",
+        ),
         (
             "reference/workstation_rows.py",
             "622936aa4fc318e177def66ca4d8fd80df59bc96d4ef6197428d9fef07c1423e",
@@ -586,7 +634,7 @@ fn spec() -> Value {
         4096,
         4223
     ],
-    "protocol": "tiny-prerequisites-v23",
+    "protocol": "tiny-prerequisites-v26",
     "hc_reference":"4802c7dd1845018940ee6e54d28e0fd6e106182b4491e9d1b0ed082bf70a40ea",
     "rope_reference":"06bcbca813b32f5f5ddaf93196719f6a65d7959f470d76db83cc82a7a434cd61",
     "gdn_reference":"1722a945febd3733adc4d9b67fbcfa3250247794133ec780dfa25e2439fb9086",

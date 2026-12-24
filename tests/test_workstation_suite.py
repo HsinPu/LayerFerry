@@ -44,7 +44,7 @@ class Identity(unittest.TestCase):
             self.skipTest("opt in with the workstation EXE path")
         exe = Path(sys.argv[1])
         plan = json.loads(subprocess.check_output([exe, "lab", "cuda", "plan"]))
-        self.assertEqual(plan["spec"]["protocol"], "tiny-prerequisites-v23")
+        self.assertEqual(plan["spec"]["protocol"], "tiny-prerequisites-v26")
         cases = {c["id"]: c for c in plan["spec"]["cases"]}
         for mode in ["native", "stable"]:
             self.assertIn("y12-" + mode, cases[mode]["depends"])
@@ -66,6 +66,9 @@ class Identity(unittest.TestCase):
         self.assertEqual(cases["y07-moe"]["depends"], ["y06"])
         self.assertEqual(cases["y07-ple"]["depends"], ["y06"])
         self.assertEqual(cases["y07-head"]["depends"], ["y07-hc"])
+        self.assertEqual(cases["mapped-execution"]["depends"], ["view-faults"])
+        self.assertEqual(cases["retention-io"]["depends"], ["z06", "z05"])
+        self.assertEqual(cases["native-tail"]["depends"], ["z07"])
         self.assertEqual(cases["z05"]["depends"], ["y07-moe"])
         self.assertEqual(cases["z06"]["depends"], ["y07-replay"])
         self.assertEqual(cases["z07"]["depends"], ["y07-qsa"])
