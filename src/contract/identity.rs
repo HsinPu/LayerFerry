@@ -28,7 +28,7 @@ impl Value<'_> {
         self.encode(&mut data);
         hash(&data)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "cuda"))]
     pub(crate) fn encoded_len(&self) -> usize {
         let mut buf = Vec::new();
         self.encode(&mut buf);

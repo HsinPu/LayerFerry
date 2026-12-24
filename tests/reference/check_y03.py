@@ -214,27 +214,43 @@ def exchange(proc, folder, proof_dir, meta, proof, writer, inject):
     )
 
 
-def run(folder, proof_dir, expected, out, *, inject=None):
+def run(folder, proof_dir, expected, out, *, inject=None, workstation=None):
     folder, proof_dir = folder.resolve(strict=True), proof_dir.resolve(strict=True)
     if any(out.resolve().is_relative_to(d) for d in (folder, proof_dir)):
         raise ValueError("separate the output from the references")
     meta, proof = qualified(folder, proof_dir, expected)
     writer = W["Writer"](out, meta["case"])
-    exe = Z["C"]["binary"]()
+    if workstation is None:
+        exe = Z["C"]["binary"]()
+        args = [str(exe), "--exact", "--ignored", TARGET, "--nocapture"]
+    else:
+        if not workstation.is_absolute() or meta["case"] not in ("short", "long") or inject is not None:
+            raise ValueError("fixed workstation observation only")
+        exe = workstation.resolve(strict=True)
+        args = [str(exe), "lab", "y03", meta["case"]]
     checksum = R["sha"](exe)
     checker = R["sha"](Path(__file__))
     with subprocess.Popen(
-        [str(exe), "--exact", "--ignored", TARGET, "--nocapture"],
+        args,
         cwd=R["ROOT"],
-        env=dict(os.environ, LF_Y03=meta["case"]),
+        env=dict(os.environ, LF_Y03=meta["case"], CUDA_VISIBLE_DEVICES="-1"),
         stdout=subprocess.PIPE,
         stdin=subprocess.PIPE,
     ) as proc:
         timer = threading.Timer(900, proc.kill)
         timer.start()
         try:
+            if workstation is not None:
+                proc.stdin.write(
+                    b"LF-Y03-SHORT-V1\n" if meta["case"] == "short" else b"LF-Y03-LONG-V1\n"
+                )
+                proc.stdin.flush()
             result = exchange(proc, folder, proof_dir, meta, proof, writer, inject)
-            if proc.wait() != 0 or R["sha"](exe) != checksum or R["sha"](Path(__file__)) != checker:
+            if (
+                proc.wait() != int(workstation is not None and result["aborted"])
+                or R["sha"](exe) != checksum
+                or R["sha"](Path(__file__)) != checker
+            ):
                 raise W["incomplete"]("process or program changed")
         finally:
             timer.cancel()
@@ -260,6 +276,8 @@ def run(folder, proof_dir, expected, out, *, inject=None):
         data_bytes=writer.used,
         injected=inject is not None,
     )
+    if workstation is not None:
+        result["workstation_exe"] = result.pop("test_exe")
     writer.publish("report.json", W["encode"](result), writer.plan["terminal_bytes"], terminal=True)
     return result
 
@@ -270,7 +288,10 @@ if __name__ == "__main__":
     p.add_argument("--qualification", type=Path, required=True)
     p.add_argument("--sha256", required=True, help="SHA-256 printed by qualify_y03.py")
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--workstation", type=Path)
     args = p.parse_args()
-    summary = run(args.reference, args.qualification, args.sha256, args.out)
+    summary = run(
+        args.reference, args.qualification, args.sha256, args.out, workstation=args.workstation
+    )
     print({k: v for k, v in summary.items() if k not in ("artifacts", "field_stats")})
     raise SystemExit(int(summary["status"] != "PASS"))

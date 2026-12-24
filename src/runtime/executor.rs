@@ -82,7 +82,7 @@ impl TinyEngine {
     pub fn generate(&self, request: Request<'_>) -> Result<Generation> {
         self.execute(
             request,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "cuda"))]
             None,
         )
     }
@@ -90,10 +90,10 @@ impl TinyEngine {
     fn execute(
         &self,
         request: Request<'_>,
-        #[cfg(test)] mut diagnostic: Option<&mut diagnostics::Case<'_>>,
+        #[cfg(any(test, feature = "cuda"))] mut diagnostic: Option<&mut observation::Case<'_>>,
     ) -> Result<Generation> {
         request.validate()?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "cuda"))]
         if let Some(case) = diagnostic.as_ref() {
             case.validate(request)?;
         }
@@ -147,9 +147,12 @@ impl TinyEngine {
             })?;
             cursor += chunk.len();
             forwards += 1;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "cuda"))]
             if let Some(case) = diagnostic.as_mut() {
-                case.checked += verified;
+                #[cfg(test)]
+                {
+                    case.checked += verified;
+                }
                 case.observe(seq.position - 1, &logits, trace.as_ref())?;
             }
             if !choose {
@@ -172,7 +175,7 @@ impl TinyEngine {
                 score,
             });
             let stop_reason = if request.max_new_tokens == 0 {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "cuda"))]
                 if let Some(case) = diagnostic.as_mut() {
                     if let Some(token) = case.force() {
                         next = [token];
@@ -182,7 +185,7 @@ impl TinyEngine {
                 } else {
                     "observe"
                 }
-                #[cfg(not(test))]
+                #[cfg(not(any(test, feature = "cuda")))]
                 "observe"
             } else {
                 generated.push(id);
@@ -216,6 +219,10 @@ impl TinyEngine {
 
 #[cfg(test)]
 mod diagnostics;
+#[cfg(any(test, feature = "cuda"))]
+mod observation;
+#[cfg(feature = "cuda")]
+pub(crate) mod q8_long;
 
 #[cfg(test)]
 mod tests {

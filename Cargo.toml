@@ -1,17 +1,27 @@
 [package]
 name = "layerferry"
-version = "0.1.34"
+version = "0.2.8-dev.18"
 edition = "2024"
 rust-version = "1.99"
 description = "Offline Tiny Qwen4 MoE inference and validation"
 publish = false
 repository = "https://github.com/HsinPu/LayerFerry"
-include = ["/Cargo.toml", "/Cargo.lock", "/rust-toolchain.toml", "/src/**/*.rs", "/README.md"]
+include = ["/Cargo.toml", "/Cargo.lock", "/rust-toolchain.toml", "/src/**/*.rs", "/src/cuda/*.cu", "/build.rs", "/examples/cuda_lab.rs", "/README.md"]
 
 [features]
 default = []
+cuda-lab = ["dep:cudarc", "dep:libloading"]
+cuda-ops = ["cuda-lab"]
+cuda-graph-lab = ["cuda-ops"]
+cuda = ["cuda-graph-lab"]
+
+[[example]]
+name = "cuda_lab"
+required-features = ["cuda-lab"]
 
 [dependencies]
+libloading = { version = "=0.9.1", optional = true }
+cudarc = { version = "=0.19.8", optional = true, default-features = false, features = ["std", "driver", "cublas", "cuda-12060", "dynamic-loading"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

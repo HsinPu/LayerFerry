@@ -1,5 +1,53 @@
 # LayerFerry 開發紀錄
 
+- v0.2.8-dev.18 [Y11 長例](docs/cuda-lab.md#v028-dev18)：`%LOCALAPPDATA%/LayerFerry/d14-044222/v18/summary.json` SHA-256 `3fc098d45882f7532c1edfd522cdc0677b283f2c37aea8349c9070324ef04abd`，suite `c08f433491d59ac167aac7a2e38d1961888c321bdf6ad66849002bb3467aaade`。工作站重跑兩次 Y11 報告相同；原生 256/261，穩定 261/261，整體 exit 1。另存 `stream18.json` 比測試版共同欄。
+
+- v0.2.8-dev.17 [Y11 短例](docs/cuda-lab.md#v028-dev17)：`%LOCALAPPDATA%/LayerFerry/d14-044222/v17/summary.json` SHA-256 `a45da990da947afede7993b2e9143779c04b6a5501dc2c1972033dfd135d5097`，suite `4c7532333630c4cc6b01da4aeae8491683a75aa63218655b5d34b9f634fe3d72`。Q8 短例與完整數值 replay 通過；FP32 native 48/50，穩定 50/50，整體 exit 1。
+
+- v0.2.8-dev.16 [同檔短例](docs/cuda-lab.md#v028-dev16)：`%LOCALAPPDATA%/LayerFerry/d14-044222/v16/summary.json` SHA-256 `b19619ac2f66f788ace5926091e33ca84f58d502e070c516e703fecdb69ef85f`，suite `fa6fe61b6a564458fb888034c0caeaeb286bd4d4752bb9bc7620ac0c90d69f17`，1058 檔核對一致。短例雙組 PASS、長例 stable PASS／native BLOCKED，重驗整體 exit 1。
+
+- v0.2.8-dev.15 [同檔 Y03 長例](docs/cuda-lab.md#v028-dev15)：`%LOCALAPPDATA%/LayerFerry/d14-044222/v15/summary.json` SHA-256 `05076bd2ef205cf905f6a98bcef55012771c16b40425b183cd4739386946a9c3`，suite `d557cf0aed750be81b36d8a812cb8769e47eba1606060a81553cc46e024d9d1b`。沿用同層 a/b 獨立安裝重新產生 Y12 與資格報告；Rust stable PASS，native BLOCKED，驗收整體 exit 1。
+
+- v0.2.8-dev.14 [Y12/Y03](docs/cuda-lab.md#v028-dev14)：`%LOCALAPPDATA%/LayerFerry/d14-044222/run/summary.json` SHA-256 `4d2ea4516283e2e8008d0041dac00e5db39d7a7691789d43f6d8ff5b34747ecb`，suite `f8cdc6797c2c455dddc6b56a6cad34c784c99222a19671c2072ba6da63d54985`，封存重驗 exit 1。保留同層 a/b 兩個獨立安裝。Y03 native BLOCKED、stable 284 次上游比對合格，尚未跑同檔 Rust 狀態候選。
+
+- v0.2.8-dev.13 [工作站前置子集](docs/cuda-lab.md#v028-dev13)：`%LOCALAPPDATA%/LayerFerry/v028d13-30e7a81d/first/summary.json` SHA-256 `a54b3c00631c50b47b9a6d5ec70dd7f0cd5b0742ea8bdf22da6e1c1ab5d2926e`，suite `869a1ea0c84bb56b11a2198964339fdbdede75f0072477fb8afa2812f25d38ab`。稽核完整但 native FAIL。另跑同檔兩卡八步 `integrated/report.json`，不是 T03。
+
+- v0.2.8-dev.12 [單檔整合](docs/cuda-lab.md#v028-dev12)：`%LOCALAPPDATA%/LayerFerry/v028d12-525fec44/integrated/report.json` SHA-256 `d245d7b9ca11a21d54a22ee97b3f4e39353d3ad1c7cd2f762b3a27663a32f157`。同一工作站 EXE 完成 schema 1 驗檔雙跑、CPU 兩組 FP32、兩卡各自八步；未建立正式 workstation suite_id、未放行 T03。
+
+- v0.2.8-dev.11 [WDDM 配對](docs/cuda-lab.md#v028-dev11)：`%LOCALAPPDATA%/LayerFerry/v028d11-71eb4f64/budget/report.json` SHA-256 `21ccae146afcb9126ba9502334be581819152e5bdc3770b5f9e43610b21879d3`。CUDA 與 NVML 同卡仍不同；預算採最低值，常駐遙測不混用。正式工作站建置前置見 start-plan。
+
+- v0.2.8-dev.10 [混合重載](docs/cuda-lab.md#v028-dev10)：`%LOCALAPPDATA%/LayerFerry/v028d10-2855e08a/reload/report.json` SHA-256 `30f517d1b7af12c7e19013b9e8d33821dcc76cc0f9ddba3c1b009937296aba9e`。198 次請求，24 次 arena 配置與釋放相符。第一卡首次卸載後差距約 0.043 GiB，後兩輪合計再少 81920 bytes。SMI 與 context 讀數不一致，不能據此估可用容量。
+
+- v0.2.8-dev.9 [常駐隔離](docs/cuda-lab.md#v028-dev9)：`%LOCALAPPDATA%/LayerFerry/v028d9-f5b622b7/resident/report.json` SHA-256 `f40097c2bca053048fb358d0c7ad41a04e859c9fc30eb1c2f58614a1af128947`。兩卡 64 次短請求重設一致，第一卡全域可用顯存有波動，非長時間無洩漏證明。GPU 與 CPU native 仍 48/50。
+
+- v0.2.8-dev.8 [停止測試](docs/cuda-lab.md#v028-dev8)：`%LOCALAPPDATA%/LayerFerry/v028d8-3b7d1c93/stops/report.json` SHA-256 `cd8becc992785d75144e2d20fbdd3993f882240dae4c06632083752891cd3d21`。12 次單分數干預、2 次未干預。矩陣兩模式結果同 dev.7；下一步同程序多請求回收。
+
+- v0.2.8-dev.7 [分段提交](docs/cuda-lab.md#v028-dev7)：`%LOCALAPPDATA%/LayerFerry/v028d7-c5fa679f/matrix/report.json` SHA-256 `aa721bcad5da9e49be1c1edf93eec3f57231b6d4cb60b163f8a1d0eca3e52af2`。三種切段與逐列重試跨卡一致，兩組參考結果同 dev.6。下一步驗生成停止，另做多請求顯存回收。
+
+- v0.2.8-dev.6 [同卡重試](docs/cuda-lab.md#v028-dev6)：`%LOCALAPPDATA%/LayerFerry/v028d6-0f510869/matrix/report.json` SHA-256 `64f0d24b329b684dc1ca8418f97d27b759ddb3fbb2400b376d94d15d44a187e6`。四次長例，兩對同卡；兩模式結果同 dev.5。下一步做真實分段提交，不是單純重排單步呼叫。
+
+- v0.2.8-dev.5 [GPU 長例](docs/cuda-lab.md#v028-dev5)：`%LOCALAPPDATA%/LayerFerry/v028d5-a571328a/matrix/report.json` SHA-256 `2222a602ad2105f880ec9f686a4b665bbbdf7170408e3e3152f9117ca4f68425`。兩卡依序，第一卡正常、第二卡長例在位置 4159 半途回滾。50 個對照非 50 個獨立程序。native 78 個失敗欄位及首差位置與同版 CPU 相符，保留 exit 1。
+
+- v0.2.8-dev.4 [隔離八步](docs/cuda-lab.md#v028-dev4)：`%LOCALAPPDATA%/LayerFerry/v028d4-b749c40b/confirmed/report.json` SHA-256 `a6811e0fd9000a069f908cb6cc75d3fe2d377a57eb511426a1c3c6613a9d6a08`。4 份追蹤首步吻合 dev.3；QSA 參考先依時間整理，保留原始排序差異。第 5 步前綴重試通過。CPU 原生仍 48/50，穩定 50/50。尚未放行長例或正式 T03。
+
+- v0.2.8-dev.3 已另獲隔離整圖實驗核准。[八層單步](docs/cuda-lab.md#v028-dev3) `42 → 14510`；`%LOCALAPPDATA%/LayerFerry/v028d3-f46e153e/graph/report.json` SHA-256 `0b4647ee634abb551664f5f8d425bcf90b91bc9f72fffcb94aab738d7c3aeaef`，四份 `.f32` 對應四次執行。前置 `workspace.json` 僅驗工作區；正式 T03 未放行。下一步 dev.4 需真正維護非零位置、PLE 與 KV、停止 ID 和已提交前綴。
+
+- v0.2.8-dev.2.1 [交接](docs/cuda-lab.md#v028-dev21)：`%LOCALAPPDATA%/LayerFerry/v028d21-3223aa93/workspace.json` SHA-256 `18dbc52c20b9c933bdd71c076f6445d90d56daf8f85fbd7c9a7b3d94c0ef2db5`。固定資料回放，非模型計算。待明確核准 dev.3 的獨立八層整圖試驗，不更動正式 T03。
+
+- v0.2.8-dev.2 [工作區](docs/cuda-lab.md#v028-dev2)：`%LOCALAPPDATA%/LayerFerry/v028d2-62faa515/workspace.json` SHA-256 `ffd88f35dd06295956c09a8bd8e7d1b505026d6e57070a19b144058fddcaa986`。workspace PASS，graph/T03/release 均 false。修尾端對齊少算 120 bytes，保護區涵蓋 padding；下一步須另核准隔離整圖，不能直接改舊判定。
+
+- v0.2.8-dev.1 [邊界算子](docs/cuda-lab.md#v028-dev1)：`%LOCALAPPDATA%/LayerFerry/v028-954129c9/final/report.json` SHA-256 `42ccd63d9ccc19aaad092f2e3aaa521ca5359685beabe20d916ad40d9a3ab626`，另有 `ops`、`qsa`、`gdn`、`moe` 和 CPU 雙模式報告。現有 admission 限單站，禁止把此紀錄解讀為整圖放行。
+
+- v0.2.7 [MoE](docs/cuda-lab.md#v027)：`%LOCALAPPDATA%/LayerFerry/v027-64fbc5b9/strict/report.json` SHA-256 `718216d0fb4b43e5b9fe74be95d74c84b3598554d36b78d747641ba727c7d983`，同批 `ops`、`gdn`、`qsa` 及 CPU 雙模式回歸。原生失敗不變，下一步 v0.2.8 前先核對隔離整圖範圍和 T03 條件。
+
+- v0.2.6 [QSA](docs/cuda-lab.md#v026)：`%LOCALAPPDATA%/LayerFerry/v026-9ed13cf6/final/report.json` SHA-256 `2d3107ffda971adc457fcd110ebcc56c18aad9a5a29024da7d22dd05d7bc52fb`，同批 `gdn/`、`ops/`、`native.json`、`stable.json`。CPU 原生仍 48/50，穩定 50/50，與 v0.1.34 各自只差 exe。下一步 v0.2.7 隔離 MoE。
+
+- v0.2.5 [GDN](docs/cuda-lab.md#v025)：`%LOCALAPPDATA%/LayerFerry/v025-9f455d6f/final/report.json` SHA-256 `f4c250a954fac41c8cc154ce0ce718ba23dd9cbe649f97dee355e94bf6b41aa3`，另有 `ops/report.json`、`stable.json`、`native.json`。CPU 兩組只改 exe，原生仍 FAIL。下一步 v0.2.6 QSA 和 KV 單站，不接正式推論。
+
+- 2026-12-23 v0.2.4 [CUDA 基礎算子](docs/cuda-lab.md#v024) 在兩卡各自通過。`%LOCALAPPDATA%/LayerFerry/v024-71c16a12/final/report.json` SHA-256 `32f128e602bab65a77e416f5404edd89f0f7f5a7013eefc69180679fc0518e58`，同批 `native.json`、`stable.json` 是 CPU 對照。下一步隔離 GDN，不代表正式 T03。
+
+- 2026-12-23 v0.2.0–0.2.3：在 `8a6539a` 之後開始 [CUDA 隔離實驗](docs/cuda-lab.md)。`%LOCALAPPDATA%/LayerFerry/v023-lab-f8f11ed1/report.json` SHA-256 `2bfc7a178e3ba02b0502ac9f23828f2a72624e2e455ca5f43ac8569e5a746212`。兩張 sm_75 分開測，不是 T03、T04。下一步 v0.2.4 GPU 基礎算子須先確認範圍與 nvcc 工具鏈。
+
 - 2026-12-23 v0.1.34 [實驗基準](docs/tiny-cpu.md#v0134-cpu-實驗基準)：`%LOCALAPPDATA%/LayerFerry/v0134-gate-01/verified/summary.json` SHA-256 `fa198439dd753ac22fda84eda17b7528bc6b2a65d7695576a88ea3646efaf244`，採 `confirmed/admission.json`，不是第一次漏跑兩項的 `check`。兩份 FP32 報告除 exe 外與 v0.1.33 完全一致。experiment=true，原生 FAIL，T03 和 release=false。只限獨立裝置、配置、傳輸及矩陣實驗。
 
 - 2026-12-23 v0.1.33 [CPU 收尾](docs/tiny-cpu.md#v0133-cpu-收尾)：`%LOCALAPPDATA%/LayerFerry/v0133-close-01/verified/summary.json` SHA-256 `f12e9c8b50a63c80cd7e1fd1cd08f4455baa81c4ee42fb1e8495db410486a147`，reports 相對於 LayerFerry。`close-v0133-01/refs` v2 通過，初次摘要浮點轉寫失準，採 `close-v0133-02/close.json` 和 `v0133-diagnosis-02.json`。118 Rust、166 Python、3328 連續請求。原生 48/50、Y11 256/261、Y03 原生未核發；穩定全過。最終 FAIL 1，後續不可直接放行 T03。

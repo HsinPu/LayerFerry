@@ -1,21 +1,7 @@
 //! Y03: observe a row without shortening or committing its enclosing ticket.
 use super::*;
 
-const SAMPLES: [usize; 6] = [256, 257, 2051, 2052, 4096, 4223];
-fn boundaries(chunk: usize, split: bool) -> Vec<usize> {
-    let (prompt, last) = if chunk == 512 { (4096, 4223) } else { (32, 39) };
-    let mut ends: Vec<_> = (chunk..=prompt)
-        .step_by(chunk)
-        .chain(prompt + 1..=last)
-        .collect();
-    if split {
-        ends.extend(SAMPLES);
-        ends.sort_unstable();
-        ends.dedup();
-    }
-    ends
-}
-
+use crate::runtime::state_stream::{boundaries, observe};
 #[test]
 fn y03_no_extra_forwards() {
     for (size, count) in [(1, 39), (4, 15), (8, 11), (32, 8)] {
@@ -34,30 +20,6 @@ fn y03_no_extra_forwards() {
     );
     assert_eq!(regular[7..], split[11..]);
     assert_eq!(regular.last(), Some(&4223));
-}
-
-fn observe(
-    engine: &TinyEngine,
-    seq: &mut Sequence,
-    start: usize,
-    ids: &[u32],
-    short: bool,
-    check: &mut Check<'_>,
-) -> Result<()> {
-    seq.commit_span(start, ids.len(), |pending| {
-        for (offset, &id) in ids.iter().enumerate() {
-            let n = start + offset + 1;
-            if short || offset + 1 == ids.len() || SAMPLES.contains(&n) {
-                let mut trace = RowTrace::default();
-                let x = engine.graph.row(id, pending, Some(&mut trace))?;
-                let scores = engine.graph.project(&x, Some(&mut trace))?;
-                check(pending, &trace, &scores)?;
-            } else {
-                engine.graph.row(id, pending, None)?;
-            }
-        }
-        Ok(())
-    })
 }
 
 #[test]

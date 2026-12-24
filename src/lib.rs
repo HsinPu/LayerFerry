@@ -29,8 +29,24 @@ mod runtime;
 mod storage;
 mod telemetry;
 
+#[cfg(feature = "cuda")]
+#[path = "contract/workstation.rs"]
+mod workstation_contract;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
+pub use workstation_contract::workstation_preview;
+
 pub use cli::entry;
 pub use contract::{Error, Result};
 pub use planner::{TinyEvidenceBudget, WeightBudget};
 pub use qwen4::{LayerTrace, RowTrace};
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
+pub use runtime::executor::q8_long::workstation_q8_long;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
+pub use runtime::q8_lab::workstation_q8;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
+pub use runtime::state_stream::workstation_state;
 pub use runtime::{Generation, Prediction, Request, TinyEngine};

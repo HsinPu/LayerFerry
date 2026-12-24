@@ -1,5 +1,53 @@
 # LayerFerry
 
+**v0.2.8-dev.18** [工作站 Y11 長例](docs/cuda-lab.md#v028-dev18)：同檔 CPU 混合精度固定續段與自由生成，穩定 261/261、原生 256/261。未放行正式 T03。
+
+**v0.2.8-dev.17** [工作站 Y11 短例](docs/cuda-lab.md#v028-dev17)：僅八層路由專家 down 量化為 Q8_0；固定 CPU 實驗，不改一般推論或 GPU 整圖。
+
+**v0.2.8-dev.16** [工作站短序列驗證](docs/cuda-lab.md#v028-dev16)：原生與穩定短例均通過，四種切法逐位置比對。長例原生資格仍失敗，未放行 T03。
+
+**v0.2.8-dev.15** [工作站 Rust 長序列狀態](docs/cuda-lab.md#v028-dev15)：同檔 CPU 觀察九項狀態，穩定組 139 個位置兩種切法一致；原生上游失敗，未放行 T03。
+
+**v0.2.8-dev.14** [工作站參考資格](docs/cuda-lab.md#v028-dev14)：雙環境 Y12 重建成功；Y03 穩定參考合格，原生在 2052 失敗，未放行 T03。
+
+**v0.2.8-dev.13** [工作站前置子集](docs/cuda-lab.md#v028-dev13)：`lab cuda plan` 預覽 schema 3 身分。新批串接驗檔、P1 和 CPU 雙選列對照，未放行 T03。
+
+**v0.2.8-dev.12** [工作站單檔整合測試](docs/cuda-lab.md#v028-dev12)：`--features cuda` 的 `layerferry.exe` 支援 `lab cuda list`、`lab cuda budget GPU-UUID` 與固定八步診斷。`tiny infer` 仍為 CPU；預設建置不啟用 CUDA。
+
+**v0.2.8-dev.11** [CUDA 與 NVML 顯存校準](docs/cuda-lab.md#v028-dev11)：核對 PCI 和 UUID，按較小值保留安全空間。僅 GPU 實驗建置需 System32 NVML，CPU 入口不變。
+
+**v0.2.8-dev.10** [GPU 反覆載入](docs/cuda-lab.md#v028-dev10)：每卡同一程序三輪長短混合，逐輪核對 arena 配置與釋放。顯存統計口徑仍需釐清。
+
+**v0.2.8-dev.9** [同程序多請求](docs/cuda-lab.md#v028-dev9)：隔離 GPU 例程每卡一次載入、依序執行 32 次短請求，逐次清空狀態並與新程序比較。尚非對外服務。
+
+**v0.2.8-dev.8** [GPU 受控停止](docs/cuda-lab.md#v028-dev8)：兩個停止 ID 各驗第 1、4、8 步，停止後不再回送。僅 CUDA 實驗例程。
+
+**v0.2.8-dev.7** [GPU 分段提交](docs/cuda-lab.md#v028-dev7)：4096 輸入按 1、127、512 列提交，兩卡分開驗證，128 個輸出及分數一致。仍為隔離實驗。
+
+**v0.2.8-dev.6** [GPU 同卡長例重試](docs/cuda-lab.md#v028-dev6)：兩張卡各自完成正常與半途回滾對照。原生相容性仍未通過。
+
+**v0.2.8-dev.5** [GPU 固定長例](docs/cuda-lab.md#v028-dev5)：兩卡各自完成 4096 輸入與 128 生成，穩定參考 50/50、原生 48/50。仍是隔離 CUDA 實驗，正式 CLI 為 CPU。
+
+**v0.2.8-dev.4** [隔離 GPU 八步生成](docs/cuda-lab.md#v028-dev4)：固定 Tiny、起始 ID 42，單卡裝置回送與第 5 步重試。非通用提示詞介面，`tiny infer` 仍用 CPU。
+
+**v0.2.8-dev.3** [隔離式 GPU 八層單步](docs/cuda-lab.md#v028-dev3)：兩張 RTX 2080 Ti 分別從固定 Tiny 權重算出 `42 → 14510`，含中斷重試。僅 `cuda-graph-lab`，非連續生成，正式 `tiny infer` 仍用 CPU。
+
+**v0.2.8-dev.2.1** [顯存交接測試](docs/cuda-lab.md#v028-dev21)：八組固定殘差的裝置內傳輸與中斷重試。不是 GPU 整圖，`tiny infer` 仍用 CPU。
+
+**v0.2.8-dev.2** [GPU 工作區與提交前檢查](docs/cuda-lab.md#v028-dev2)：兩卡分開驗證狀態副本、保護區、失敗重試與舊游標拒絕。使用測試資料，非八層推論。
+
+**v0.2.8-dev.1** [GPU 邊界算子](docs/cuda-lab.md#v028-dev1)：已實測 Embedding、HC、PLE 和最終混合器到 LM Head 的投影與選詞。尚未完成八層串接，`tiny infer` 仍只用 CPU。
+
+**v0.2.7** [MoE 隔離實驗](docs/cuda-lab.md#v027)：逐卡驗證八層路由、Top-8、共享專家和合併。尚未串接 GPU 整圖，`tiny infer` 仍用 CPU。
+
+**v0.2.6** [QSA、KV Cache 隔離實驗](docs/cuda-lab.md#v026)：兩張卡分別驗證第 3、7 層的穩定選列、因果前綴與裝置快取。`tiny infer` 仍為 CPU。
+
+**v0.2.5** [GDN 單層 GPU 實驗](docs/cuda-lab.md#v025)：六層分別使用固定 Tiny 權重與公式輸入，逐站對照。`tiny infer` 仍為 CPU。
+
+**v0.2.4** [自製 CUDA 算子](docs/cuda-lab.md#v024)：`cuda-ops` 另編譯 sm_75 RMSNorm、SiLU 和 RoPE。僅逐卡合成對照，未接入 `tiny infer`。
+
+**v0.2.3** [CUDA 隔離實驗](docs/cuda-lab.md)：兩張 RTX 2080 Ti 已分別通過初始化、顯存、傳輸和 cuBLAS FP32 矩陣對照。`tiny infer` 仍只用 CPU，不是雙卡協同推論。
+
 LayerFerry 是為 Windows x64 本機 **Qwen4 MoE** 設計的推論引擎。**從 v0.1.0 起，已能用 Rust 在 CPU 載入 [Tiny Qwen4](https://huggingface.co/tiny-random/qwen4-moe)，接收 token ID 並逐步生成。** 這個模型使用隨機權重，適合驗證整個計算流程，輸出沒有可用的對話語意。
 
 **v0.1.34** [CPU 實驗基準](docs/tiny-cpu.md#v0134-cpu-實驗基準)：穩定選列為數值主對照；原生差異獨立保留。僅允許通過判定後做隔離裝置實驗，未放行 T03 或發布。

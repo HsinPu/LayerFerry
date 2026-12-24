@@ -3,7 +3,7 @@ pub(crate) mod gdn;
 mod matrix;
 pub(crate) mod moe;
 pub(crate) mod qsa;
-#[cfg(test)]
+#[cfg(any(test, feature = "cuda"))]
 pub(crate) mod quant;
 #[cfg(test)]
 pub(crate) use elementwise::norm_with_epsilon;

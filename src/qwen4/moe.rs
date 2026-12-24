@@ -10,7 +10,7 @@ pub(super) struct Experts {
     router: Vec<f32>,
     gate_up: Vec<f32>,
     down: Vec<f32>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "cuda"))]
     packed: Option<Vec<u8>>,
     shared_gate: Vec<f32>,
     shared_up: Vec<f32>,
@@ -22,7 +22,7 @@ impl Experts {
         Ok(Self {
             router: p.weight("gate", &[32, 8])?,
             gate_up: p.tensor("experts.gate_up_proj", &[32, 256, 8])?,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "cuda"))]
             packed: None,
             down: p.tensor("experts.down_proj", &[32, 8, 128])?,
             shared_gate: p.weight("shared_expert.gate_proj", &[128, 8])?,
@@ -34,11 +34,11 @@ impl Experts {
     pub(super) fn routed(&self, expert: usize, x: &[f32; 8]) -> Result<[f32; 8]> {
         let offset = expert * 2048;
         let (gate, up) = self.gate_up[offset..offset + 2048].split_at(1024);
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "cuda")))]
         let down = &self.down[expert * 1024..(expert + 1) * 1024];
-        #[cfg(test)]
+        #[cfg(any(test, feature = "cuda"))]
         let scratch;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "cuda"))]
         let down = if let Some(bytes) = &self.packed {
             scratch = crate::cpu::quant::q8_0::expand(bytes, expert)?;
             &scratch[..]
@@ -87,7 +87,7 @@ impl Experts {
         Ok((moe::finite(y, "MoE merge")?, ids, p))
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "cuda"))]
 impl Experts {
     pub(super) fn pack_down(&self, layer: usize) -> Result<Vec<u8>> {
         crate::cpu::quant::q8_0::convert(layer, &self.down)

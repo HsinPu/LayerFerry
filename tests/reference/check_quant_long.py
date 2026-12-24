@@ -210,20 +210,24 @@ def cross_step(stream, got, mode, n, stats):
         stats['max_abs_logits'] = max(stats['max_abs_logits'], float(abs(logits - old_logits).max()))
 
 
-def capture(out, references):
-    exe = binary()
+def capture(out, references, workstation=None):
+    exe = binary() if workstation is None else workstation.resolve(strict=True)
     digest = sha(exe)
     seen = {mode: [] for mode in ('force', 'greedy', 'control')}
     ends, index = {}, 0
     cross = dict(rows=0, route_sets=0, changed=0, argmax_changes=0, max_abs_logits=0.)
     cmd = [str(exe), '--ignored', '--exact', TARGET, '--nocapture']
+    if workstation is not None:
+        cmd = [str(exe), 'lab', 'y11', 'long']
     with tempfile.TemporaryFile(dir=out) as scratch, subprocess.Popen(
-            cmd, cwd=Q['ROOT'], env=dict(os.environ, LF_Y11_LONG='1'), stdout=subprocess.PIPE) as proc:
+            cmd, cwd=Q['ROOT'], env=dict(os.environ, LF_Y11_LONG='1', CUDA_VISIBLE_DEVICES='-1'), stdout=subprocess.PIPE) as proc:
         timer = threading.Timer(600, proc.kill)
         timer.start()
         try:
             assert proc.stdout is not None
             for line in proc.stdout:
+                if workstation is not None and not line.startswith((b'LFROW:', b'LFEND:')):
+                    raise ValueError('unexpected workstation frame')
                 if b'LFEND:' in line:
                     item = json.loads(line.split(b'LFEND:', 1)[1])
                     mode = item['mode']
@@ -261,13 +265,14 @@ def capture(out, references):
         if index != len(ORDER) or ends.keys() != seen.keys() or sha(exe) != digest or scratch.read(1):
             raise ValueError('incomplete Rust run or executable changed')
     cross['changed_fraction'] = cross['changed'] / cross['route_sets']
-    return dict(test_exe=digest, summaries=ends, fp32_vs_q8_forced=cross)
+    identity = 'test_exe' if workstation is None else 'workstation_exe'
+    return {identity: digest, 'summaries': ends, 'fp32_vs_q8_forced': cross}
 
 
-def run(native, stable, target):
+def run(native, stable, target, workstation=None):
     refs = [reference(native, 'native'), reference(stable, 'stable-index-v1')]
     out = G['fresh'](target)
-    result = capture(out, refs)
+    result = capture(out, refs, workstation)
     result['checker'] = sha(Path(__file__))
     print('FP32 vs Q8 forced', result['fp32_vs_q8_forced'])
     for ref in refs:
@@ -287,5 +292,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     for arg in ('--native', '--stable', '--out'):
         parser.add_argument(arg, type=Path, required=True)
+    parser.add_argument('--workstation', type=Path)
     args = parser.parse_args()
-    run(args.native, args.stable, args.out)
+    run(args.native, args.stable, args.out, args.workstation)

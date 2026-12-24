@@ -1052,7 +1052,7 @@ if ($comparison) { throw "Y11 differences or incomplete run: $run\candidate" }
 
 **觀察位置。** [獨立參考](../tests/reference/quant_long.py) 先在上游 CPU 單執行緒 eager 模型換入 NumPy 從來源重建的矩陣。B 用有狀態分塊；A 從零抽驗長度 256、257、2,051、2,052、2,053，以及重放和自由生成各自的 4,096、4,223。重放用固定公式續段，原始 argmax 不作下一個輸入。自由生成只送回前 127 個輸出。每條長路徑以 C=512 執行 135 次 forward，處理 4,223 個位置。這不是逐一投影 4,096 個提示位置的全列測試。
 
-[比較器](../tests/reference/check_quant_long.py) 在執行前驗證兩組清單、來源與分段摘要。由 [Rust 測試版](../src/runtime/executor/diagnostics/quant/long.rs) 另行量化，每次提交後觀察選取列。每組 261 個檢查點（5 個前綴、128 次固定續段、128 次自由生成），每點核對全詞表及其餘 60 個陣列。選列只移除參考 padding、按位置比較，專家順序和 ID 必須精確。浮點保持原逐元素門檻 `1e-5 + 1e-5 × abs(ref)`，差異留首個座標和超限數。測試執行檔另記摘要，不用正式 CLI 的身分。候選逐筆串流，留抽查點及各模式首差。跨精度只在相同固定續段另比 Rust FP32，對照暫存檔結束即關閉。
+[比較器](../tests/reference/check_quant_long.py) 在執行前驗證兩組清單、來源與分段摘要。由 [Rust 測試版](../src/runtime/executor/diagnostics/quant/long.rs) 或明列 `--workstation` 的[工作站固定長例](../src/runtime/executor/q8_long.rs) 另行量化，每次提交後觀察選取列。工作站使用獨立 `workstation_exe` 識別，不能與 `test_exe` 混用。每組 261 個檢查點（5 個前綴、128 次固定續段、128 次自由生成），每點核對全詞表及其餘 60 個陣列。選列只移除參考 padding、按位置比較，專家順序和 ID 必須精確。浮點保持原逐元素門檻 `1e-5 + 1e-5 × abs(ref)`，差異留首個座標和超限數。測試執行檔另記摘要，不用正式 CLI 的身分。候選逐筆串流，留抽查點及各模式首差。跨精度只在相同固定續段另比 Rust FP32，對照暫存檔結束即關閉。
 
 **2026-12-21 實測。** Windows x64、Xeon E5-2697 v4、Rust 1.99.1 release、固定隨機 Tiny 三檔，無 GPU。穩定 QSA 選擇器 `stable-index-v1` 由 260/261 改善到 261/261，修正後最大 logits 絕對差 `6.14673e-8` 以內。原生 256/261，兩者自由生成的 128 步均通過。跨精度固定續段 1,024 組專家集合改變 0、128 次 argmax 改變 0，最大 logits 絕對差約 `1.01661e-4`，此數字不適用於同精度門檻。FP32 正式 CLI 另測 50 個檢查點，穩定 50/50、原生 48/50。
 
@@ -1074,7 +1074,7 @@ $py = Join-Path $env:LOCALAPPDATA 'LayerFerry\ref312\Scripts\python.exe'
 if ($LASTEXITCODE) { throw 'Y11 comparison failed' }
 ```
 
-**路徑。** 只在 `cfg(test)` 建立 [混合 Tiny 圖](../src/runtime/executor/diagnostics/quant.rs)。從經驗檔後的 BF16 無損展開值另行產生 [Q8_0 區塊](../src/cpu/quant/q8_0.rs)。只處理八層路由專家 down，先驗 [Z08 摘要](design/02-gguf.md#z08-量化邊界與固定對照)和 [K08 布局](design/04-experts.md#k08-混合量化的來源與布局)，再一次換入並釋放原 down。選中專家時才解碼該專家的 1,024 個值，用 FP32 矩陣向量乘法。沒有 Q8 整數乘加、跨列拼塊或靜默回退。`tiny infer`、模型來源 ID、原始檔案都不變；測試模式不提供轉檔或正式 GGUF 載入。
+**路徑。** [混合 Tiny 圖](../src/runtime/q8_lab.rs) 僅供 `cfg(test)` 診斷及 `cuda` 建置的[固定工作站短例](cuda-lab.md#v028-dev17)使用，兩者均在 CPU 計算。從經驗檔後的 BF16 無損展開值另行產生 [Q8_0 區塊](../src/cpu/quant/q8_0.rs)。只處理八層路由專家 down，先驗 [Z08 摘要](design/02-gguf.md#z08-量化邊界與固定對照)和 [K08 布局](design/04-experts.md#k08-混合量化的來源與布局)，再一次換入並釋放原 down。選中專家時才解碼該專家的 1,024 個值，用 FP32 矩陣向量乘法。沒有 Q8 整數乘加、跨列拼塊或靜默回退。`tiny infer`、模型來源 ID、原始檔案都不變；測試模式不提供轉檔或正式 GGUF 載入。
 
 **對照。** [quant.py](../tests/reference/quant.py) 從原始 BF16 以 NumPy 計算碼字，從儲存的 FP16 比例重建矩陣。先在上游 CPU 模型產生 FP32 與混合精度答案，再啟動 Rust 測試讀回候選，不傳入 Python 碼字。按層、專家、列、塊比對 8,192 塊的 34 bytes 與解碼數值；256 個 down 矩陣都驗固定非對稱向量。四個短前綴為 `[42]`、`[7,0,42]`、公式前 32 和 39 列。核對每個末列的全詞表、路由及主要層輸出，再以公式前 32 列做八步貪婪生成。同精度浮點允差 `atol=rtol=1e-5`，專家與生成 ID 必須相等；與 FP32 的差異另報。
 

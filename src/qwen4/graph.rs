@@ -97,7 +97,7 @@ impl Qwen4Graph {
             .collect()
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "cuda"))]
 impl Qwen4Graph {
     pub(crate) fn packed_layers(&self) -> impl Iterator<Item = &[u8]> {
         self.layers.iter().map(|l| l.experts.codes())

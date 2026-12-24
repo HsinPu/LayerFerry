@@ -1,5 +1,7 @@
 # LayerFerry 架構與驗收提案
 
+[後續多模型調整計畫](multi-model-plan.md)只預留內部邊界；下列首輪範圍不變，第二架構另案核准。
+
 2026-12-21 · **Rust + CUDA，專用於 Qwen4 MoE 文字推論。** [v0.1.0](tiny-cpu.md) 已在 Windows x64 跑通 Rust CPU 的 Tiny 驗檔與固定 ID 貪婪生成。以下保留[開工計畫](start-plan.md)的完整驗收目標，包含待開發的 CUDA、分詞與正式 Q8。讓同一套計算圖按不同量化檔案的實際布局分配權重。每個版本各自驗證容量、數值與執行能力。參見[跨引擎研究與實驗矩陣](research.md)及[本機 Q8 容量分析](qwen4-workstation.md)。
 
 **正式模型的設計目標是分配 Qwen4 MoE 權重與狀態。** 規劃器先讀取模型中每層的角色和可切分單位，再決定各類權重在哪裡常駐、由誰運算、何時傳送。Qwen4 的 n-gram 大表保留在原始磁碟分片，近期列進 RAM 快取。主幹、路由器、共享專家與 PLE 投影跟隨所屬 GPU。路由專家依容量分給該卡或 CPU。詳見[模型分配圖](design/06-model-placement.md)與[逐張量分配表](q8-placement.csv)。

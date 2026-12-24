@@ -3,18 +3,7 @@ use super::*;
 use crate::TinyEvidenceBudget;
 mod y03;
 
-fn denied() -> Error {
-    Error::new(
-        "compare",
-        "EVIDENCE",
-        "INCOMPLETE",
-        "ticket not acknowledged",
-        1,
-    )
-}
-
-type Check<'a> = dyn FnMut(&Sequence, &RowTrace, &[f32]) -> Result<()> + 'a;
-
+use crate::runtime::state_stream::{Check, confirmation, denied, payload, send};
 #[test]
 #[ignore = "requires pinned Tiny files"]
 fn y03_long_probe_does_not_publish_partial_progress() {
@@ -137,34 +126,6 @@ fn points(short: bool) -> Vec<(&'static str, usize)> {
 use serde_json::json;
 use std::io::{self, Write};
 
-fn confirmation() -> Result<String> {
-    let mut line = String::new();
-    io::stdin().read_line(&mut line).map_err(|_| denied())?;
-    Ok(line.trim().to_owned())
-}
-
-/// Raw FP32 little-endian packet. The descriptor is the only line of text.
-fn send(index: usize, kind: &str, s: &Sequence, row: &RowTrace, scores: &[f32]) -> Result<()> {
-    let bytes = payload(s, scores)?;
-    let mut out = io::stdout().lock();
-    let [_, last, older] = s.ple.clone().advance(42);
-    let positions = s
-        .indexed
-        .each_ref()
-        .map(|layer| layer.partial.iter().map(|(p, _)| *p).collect::<Vec<_>>());
-    let desc = json!({"index":index,"kind":kind,"n":s.position,"trace":row,"bytes":bytes.len(),
-        "ple_recent":[last,older],"qsa_positions":positions});
-    writeln!(out, "LFZ06:{desc}")
-        .and_then(|_| out.write_all(&bytes))
-        .and_then(|_| out.flush())
-        .map_err(Error::write)?;
-    drop(out);
-    if confirmation()? != format!("OK {index}") {
-        return Err(denied());
-    }
-    Ok(())
-}
-
 #[test]
 #[ignore = "requires pinned Tiny files"]
 fn z06_stream() {
@@ -241,54 +202,6 @@ fn z06_stream() {
         assert_eq!(accepted, 78);
     }
 }
-fn payload(s: &Sequence, scores: &[f32]) -> Result<Vec<u8>> {
-    let n = s.position;
-    if !(1..=4223).contains(&n) || scores.len() != 248320 {
-        return Err(denied());
-    }
-    let floats = scores.len() + 6 * (8192 + 1536) + 9 * 32 + 2 * (2 * n + n / 4 + n % 4) * 128;
-    let mut bytes = Vec::with_capacity(floats * 4);
-    let mut add = |slice: &[f32]| {
-        for x in slice {
-            bytes.extend_from_slice(&x.to_le_bytes());
-        }
-    };
-    add(scores);
-    for layer in &s.linear {
-        add(&layer.memory);
-    }
-    for layer in &s.linear {
-        add(layer.conv.as_flattened());
-    }
-    add(s.ple.conv.as_flattened());
-    for layer in &s.indexed {
-        if layer.keys.len() != n
-            || layer.values.len() != n
-            || layer.groups.len() != n / 4
-            || layer.partial.len() != n % 4
-            || layer.partial.iter().map(|(p, _)| *p).ne(n - n % 4..n)
-        {
-            return Err(denied());
-        }
-        add(layer.keys.as_flattened());
-    }
-    for layer in &s.indexed {
-        add(layer.values.as_flattened());
-    }
-    for layer in &s.indexed {
-        add(layer.groups.as_flattened());
-    }
-    for layer in &s.indexed {
-        for (_, key) in &layer.partial {
-            add(key);
-        }
-    }
-    if bytes.len() != floats * 4 {
-        return Err(denied());
-    }
-    Ok(bytes)
-}
-
 #[test]
 #[ignore = "requires pinned Tiny files"]
 fn z06_logical_history() {
