@@ -29,9 +29,9 @@ pub(crate) fn l2(x: &[f32]) -> Result<[f32; 32]> {
 }
 pub(crate) struct Update {
     pub y: [f32; 32],
-    #[cfg(test)]
+    #[cfg(any(test, feature = "cuda"))]
     pub read: [f32; 32],
-    #[cfg(test)]
+    #[cfg(any(test, feature = "cuda"))]
     pub delta: [f32; 32],
 }
 
@@ -61,9 +61,9 @@ pub(crate) fn recurrent(
     }
     Update {
         y: out,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "cuda"))]
         read,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "cuda"))]
         delta,
     }
 }

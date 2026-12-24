@@ -67,11 +67,13 @@ def decode(data, receipt):
     return result
 
 
-def capture(exe, packet):
+def capture(exe, packet, workstation=False):
     target = "runtime::executor::diagnostics::moe::y07_moe_stream"
     blob = W["encode"](packet)
     p = subprocess.run(
-        [str(exe), "--ignored", "--exact", target, "--nocapture"],
+        [str(exe), "lab", "y07", "moe"]
+        if workstation
+        else [str(exe), "--ignored", "--exact", target, "--nocapture"],
         cwd=H["N"]["ROOT"],
         input=blob,
         env={**os.environ, "LF_MOE_STREAM": "1"},
@@ -79,7 +81,9 @@ def capture(exe, packet):
         timeout=90,
         check=True,
     )
-    if target.encode() not in p.stdout or b"1 passed; 0 failed" not in p.stdout:
+    if workstation and (not p.stdout.startswith(b"LFMOE1:") or len(p.stdout.splitlines()) != 1):
+        raise ValueError("bad moe frame")
+    if not workstation and (target.encode() not in p.stdout or b"1 passed; 0 failed" not in p.stdout):
         raise ValueError("missing named MoE test")
     return decode(p.stdout, {"model": Q["MODEL_ID"], "layout": Q["LAYOUT"], "input": W["digest"](blob)})
 
@@ -141,12 +145,12 @@ def controls(cases, refs):
     return found
 
 
-def run(root, digest, out):
+def run(root, digest, out, workstation=None):
     rows = prepare(root, digest)
     if out.resolve().is_relative_to(root.resolve()):
         raise ValueError("separate candidate required")
     writer = W["Writer"](out, "long")
-    exe, identity = Q["build"]()
+    exe, identity = Q["build"]() if workstation is None else (workstation, sha(workstation))
     stats = {}
     faults = []
     for mode in ("isolated", "chain", "intervention"):
@@ -155,7 +159,7 @@ def run(root, digest, out):
             for item in packet:
                 if item["row"] == 5:
                     item["frozen"]["scale"] = [0.0]
-        result = capture(exe, packet)
+        result = capture(exe, packet, workstation is not None)
         writer.publish(mode + ".json", W["encode"](result), 8 << 20)
         cases = result["cases"]
         summary = compare(cases, rows)
@@ -181,7 +185,7 @@ def run(root, digest, out):
     report = {
         "status": "PASS" if passed else "FAIL",
         "schema": "moe-stages-v1",
-        "test_exe": identity,
+        ("workstation_exe" if workstation else "test_exe"): identity,
         "reference": digest,
         "stats": stats,
         "faults": faults,
@@ -199,5 +203,6 @@ if __name__ == "__main__":
     p.add_argument("--reference", type=Path, required=True)
     p.add_argument("--sha256", required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--workstation", type=Path)
     args = p.parse_args()
-    run(args.reference, args.sha256, args.out)
+    run(args.reference, args.sha256, args.out, args.workstation)

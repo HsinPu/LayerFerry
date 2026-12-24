@@ -42,7 +42,6 @@ impl Output {
 
 #[cfg(any(test, feature = "cuda"))]
 impl Output {
-    #[cfg(test)]
     pub(super) fn test_mix(&self) -> &Mix {
         &self.mix
     }
@@ -51,7 +50,7 @@ impl Output {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "cuda"))]
 impl super::Qwen4Graph {
     pub(crate) fn isolated_head(&self, hidden: &[f32; 8]) -> Result<Vec<f32>> {
         self.output.project_hidden(hidden)

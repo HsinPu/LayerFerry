@@ -300,12 +300,14 @@ def build():
     return exe, sha(exe)
 
 
-def capture(exe, digest, layer, mode, payload):
+def capture(exe, digest, layer, mode, payload, workstation=False):
     name = "runtime::executor::diagnostics::qsa::y07_stations"
     env = dict(os.environ, LF_Y07_LAYER=str(layer), LF_Y07_MODE=mode)
     run = subprocess.run(
-        [str(exe), "--ignored", "--exact", name, "--nocapture"],
-        input=payload,
+        [str(exe), "lab", "y07", "qsa"]
+        if workstation
+        else [str(exe), "--ignored", "--exact", name, "--nocapture"],
+        input=bytes([layer, int(mode == "isolated")]) + payload if workstation else payload,
         cwd=ROOT,
         env=env,
         stdout=subprocess.PIPE,
@@ -317,6 +319,8 @@ def capture(exe, digest, layer, mode, payload):
     frames = []
     end = None
     for line in run.stdout.splitlines():
+        if workstation and not line.startswith((b"LFQEND:", b"LFQSA:")):
+            raise ValueError("unexpected QSA frame")
         if b"LFQSA:" in line:
             if end is not None:
                 raise ValueError("frame after final receipt")
@@ -340,11 +344,11 @@ def capture(exe, digest, layer, mode, payload):
     return frames, end
 
 
-def run(root, expected, out):
+def run(root, expected, out, workstation=None):
     m, cases = prepare(root, expected)
     script = sha(Path(__file__))
     writer = W["Writer"](out, "long")
-    exe, digest = build()
+    exe, digest = build() if workstation is None else (workstation, sha(workstation))
     summary: list[dict] = []
     first = None
     for kind, layer in CASES:
@@ -355,7 +359,7 @@ def run(root, expected, out):
         for mode in ("isolated", "chain"):
             isolated = mode == "isolated"
             payload = injections(h, ref) if isolated else x.tobytes()
-            frames, end = capture(exe, digest, layer, mode, payload)
+            frames, end = capture(exe, digest, layer, mode, payload, workstation is not None)
             row_stats = {}
             archive = {}
             events = []
@@ -414,7 +418,7 @@ def run(root, expected, out):
     result = {
         "schema": "y07-qsa-cpu-v2",
         "reference": expected,
-        "test_exe": digest,
+        ("workstation_exe" if workstation else "test_exe"): digest,
         "checker": script,
         "status": "PASS" if first is None else "FAIL",
         "first": first,
@@ -438,5 +442,6 @@ if __name__ == "__main__":
     ap.add_argument("--reference", type=Path, required=True)
     ap.add_argument("--sha256", required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--workstation", type=Path)
     args = ap.parse_args()
-    raise SystemExit(run(args.reference, args.sha256, args.out))
+    raise SystemExit(run(args.reference, args.sha256, args.out, args.workstation))

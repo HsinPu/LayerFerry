@@ -1,4 +1,4 @@
-//! Internal fixed-case hooks. Selection override exists only in the test build.
+//! Internal fixed-case hooks. Selection override is limited to tests and sealed workstation cases.
 use super::*;
 fn series(n: u32) -> Vec<u32> {
     (0..n).map(|t| (17 * t + 42) % 8192).collect()
@@ -66,7 +66,6 @@ impl Case<'_> {
         self.observations.push((pos, id, score));
         Ok(())
     }
-    #[cfg(test)]
     pub(super) fn select(&self, step: usize, id: u32) -> u32 {
         self.inject
             .filter(|&(n, _)| n == step)

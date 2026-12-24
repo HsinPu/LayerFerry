@@ -86,11 +86,13 @@ def prepare(root, digest):
     return rows
 
 
-def capture(exe, packet):
+def capture(exe, packet, workstation=False):
     target = "runtime::executor::diagnostics::ple_hc::y07_hc_stream"
     blob = W["encode"](packet)
     p = subprocess.run(
-        [str(exe), "--ignored", "--exact", target, "--nocapture"],
+        [str(exe), "lab", "y07", "hc"]
+        if workstation
+        else [str(exe), "--ignored", "--exact", target, "--nocapture"],
         cwd=H["N"]["ROOT"],
         input=blob,
         env={**os.environ, "LF_HC_STREAM": "1"},
@@ -98,7 +100,9 @@ def capture(exe, packet):
         timeout=90,
         check=True,
     )
-    if target.encode() not in p.stdout or b"1 passed; 0 failed" not in p.stdout:
+    if workstation and (not p.stdout.startswith(b"LFHC1:") or len(p.stdout.splitlines()) != 1):
+        raise ValueError("bad HC frame")
+    if not workstation and (target.encode() not in p.stdout or b"1 passed; 0 failed" not in p.stdout):
         raise ValueError("missing named HC test")
     return decode(p.stdout, {"model": Q["MODEL_ID"], "layout": Q["LAYOUT"], "input": W["digest"](blob)})
 
@@ -132,12 +136,12 @@ def compare(cases, expected):
     return {"first": first, "max_abs": maxima, "elements": count, "cases": len(cases)}
 
 
-def run(root, digest, out):
+def run(root, digest, out, workstation=None):
     rows = prepare(root, digest)
     if out.resolve().is_relative_to(root.resolve()):
         raise ValueError("separate candidate required")
     writer = W["Writer"](out, "short")
-    exe, identity = Q["build"]()
+    exe, identity = Q["build"]() if workstation is None else (workstation, sha(workstation))
     stats = {}
     base = None
     controls = []
@@ -151,7 +155,7 @@ def run(root, digest, out):
                     f["gate"] = [0.0] * 4
                 else:
                     f["coeff"] = [0.0] * 32
-        result = capture(exe, packet)
+        result = capture(exe, packet, workstation is not None)
         writer.publish(mode + ".json", W["encode"](result), 2 << 20)
         cases = result["cases"]
         summary = compare(cases, rows)
@@ -183,7 +187,7 @@ def run(root, digest, out):
     report = {
         "schema": "hc-cpu-v1",
         "reference": digest,
-        "test_exe": identity,
+        ("workstation_exe" if workstation else "test_exe"): identity,
         "scripts": {p: sha(HERE / p) for p in ("check_hc.py", "check_qsa.py", "qsa_ref.py")},
         "stats": stats,
         "controls": controls,
@@ -201,5 +205,6 @@ if __name__ == "__main__":
     p.add_argument("--reference", type=Path, required=True)
     p.add_argument("--sha256", required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--workstation", type=Path)
     args = p.parse_args()
-    run(args.reference, args.sha256, args.out)
+    run(args.reference, args.sha256, args.out, args.workstation)

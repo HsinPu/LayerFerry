@@ -1,4 +1,4 @@
-//! Operator stations exist only in the opt-in CPU test graph.
+//! Operator stations exist in CPU tests and fixed workstation diagnostics.
 use super::*;
 mod isolated;
 
@@ -26,6 +26,7 @@ pub(super) struct Probe {
     pub gated: Vec<f32>,
 }
 
+#[cfg(test)]
 fn blank() -> Indexed {
     Indexed {
         q: vec![0.; 2048 * 8],

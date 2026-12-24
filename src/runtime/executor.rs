@@ -80,6 +80,15 @@ fn running() -> Result<()> {
 }
 
 impl TinyEngine {
+    #[cfg(feature = "cuda")]
+    pub(super) fn fixed_stop(&self, ids: &[u32], step: usize, id: u32) -> Result<Generation> {
+        let mut case = observation::Case {
+            capacity: 40,
+            inject: Some((step, id)),
+            ..Default::default()
+        };
+        self.execute(Request::new(ids, 8), Some(&mut case))
+    }
     pub fn generate(&self, request: Request<'_>) -> Result<Generation> {
         self.execute(
             request,
@@ -153,11 +162,11 @@ impl TinyEngine {
                 continue;
             }
             let (id, score) = argmax(&logits)?;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "cuda"))]
             let id = diagnostic
                 .as_ref()
                 .map_or(id, |case| case.select(predictions.len() + 1, id));
-            #[cfg(test)]
+            #[cfg(any(test, feature = "cuda"))]
             let score = if diagnostic.is_some() {
                 logits[id as usize]
             } else {
@@ -217,6 +226,8 @@ mod diagnostics;
 mod observation;
 #[cfg(feature = "cuda")]
 pub(crate) mod q8_long;
+#[cfg(feature = "cuda")]
+pub(crate) mod rows;
 
 #[cfg(test)]
 mod tests {

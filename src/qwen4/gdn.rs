@@ -8,15 +8,15 @@ use crate::{
     cpu::{causal, gdn, project, sigmoid},
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "cuda"))]
 mod probe;
 
-// In the CLI every station is exactly its expression. Only the private test
+// In the CLI every station is exactly its expression. Only the test or workstation
 // build can record a result and substitute an independent operand for the next op.
 macro_rules! station {
     ($probe:ident, $field:literal, $value:expr) => {{
         let value = $value;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "cuda"))]
         let value = probe::station(&mut $probe, $field, value);
         value
     }};
@@ -65,7 +65,7 @@ impl Linear {
         self.step(
             x,
             s,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "cuda"))]
             None,
         )
     }
@@ -74,7 +74,7 @@ impl Linear {
         &self,
         x: &[f32; 8],
         s: &mut Recurrent,
-        #[cfg(test)] mut trace: Option<&mut probe::Record<'_>>,
+        #[cfg(any(test, feature = "cuda"))] mut trace: Option<&mut probe::Record<'_>>,
     ) -> Result<[f32; 8]> {
         // A ticket can have several rows. Validate the state where it is consumed,
         // not only at the two ticket boundaries (chunks would discard a remainder).
@@ -116,7 +116,7 @@ impl Linear {
             let k = station!(trace, "k", gdn::l2(&features[128 + qk..160 + qk])?);
             let v = station!(trace, "v", std::array::from_fn(|d| features[256 + j + d]));
             let update = gdn::recurrent(memory, q, k, v, decay, beta);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "cuda"))]
             if let Some(record) = trace.as_deref_mut() {
                 record.head(pair, &update);
             }

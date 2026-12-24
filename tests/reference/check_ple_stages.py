@@ -84,11 +84,13 @@ def decode(data, receipt):
     return result
 
 
-def capture(exe, packet):
+def capture(exe, packet, workstation=False):
     target = "runtime::executor::diagnostics::ple::y07_ple_stream"
     blob = W["encode"](packet)
     p = subprocess.run(
-        [str(exe), "--ignored", "--exact", target, "--nocapture"],
+        [str(exe), "lab", "y07", "ple"]
+        if workstation
+        else [str(exe), "--ignored", "--exact", target, "--nocapture"],
         cwd=H["N"]["ROOT"],
         input=blob,
         env={**os.environ, "LF_PLE_STREAM": "1"},
@@ -96,7 +98,9 @@ def capture(exe, packet):
         timeout=90,
         check=True,
     )
-    if target.encode() not in p.stdout or b"1 passed; 0 failed" not in p.stdout:
+    if workstation and (not p.stdout.startswith(b"LFPLE1:") or len(p.stdout.splitlines()) != 1):
+        raise ValueError("bad ple frame")
+    if not workstation and (target.encode() not in p.stdout or b"1 passed; 0 failed" not in p.stdout):
         raise ValueError("missing named PLE test")
     return decode(p.stdout, {"model": Q["MODEL_ID"], "layout": Q["LAYOUT"], "input": W["digest"](blob)})
 
@@ -142,12 +146,12 @@ def fault(mode, first):
         raise ValueError("unexpected first difference")
 
 
-def run(root, digest, out):
+def run(root, digest, out, workstation=None):
     data = prepare(root, digest)
     if out.resolve().is_relative_to(root.resolve()):
         raise ValueError("separate candidate required")
     writer = W["Writer"](out, "short")
-    exe, identity = Q["build"]()
+    exe, identity = Q["build"]() if workstation is None else (workstation, sha(workstation))
     stats = {}
     controls = {}
     heads = {}
@@ -158,7 +162,7 @@ def run(root, digest, out):
         baseline = None
         for mode, chunks in PLANS.items():
             case = source + "-" + mode
-            result = capture(exe, packet(rows, mode))
+            result = capture(exe, packet(rows, mode), workstation is not None)
             if result["mode"] != mode or result["chunks"] != chunks:
                 raise ValueError("bad PLE plan")
             writer.publish(case + ".json", W["encode"](result), 1 << 20)
@@ -191,7 +195,7 @@ def run(root, digest, out):
         "schema": "ple-cpu-v1",
         "status": "PASS" if passed else "FAIL",
         "reference": digest,
-        "test_exe": identity,
+        ("workstation_exe" if workstation else "test_exe"): identity,
         "scripts": {k: sha(HERE / k) for k in ("check_ple_stages.py", "check_qsa.py", "qsa_ref.py")},
         "stats": stats,
         "heads": heads,
@@ -209,5 +213,6 @@ if __name__ == "__main__":
     p.add_argument("--reference", type=Path, required=True)
     p.add_argument("--sha256", required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--workstation", type=Path)
     args = p.parse_args()
-    run(args.reference, args.sha256, args.out)
+    run(args.reference, args.sha256, args.out, args.workstation)

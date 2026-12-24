@@ -119,7 +119,7 @@ impl Qwen4Graph {
         Ok(layout)
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "cuda"))]
 impl Qwen4Graph {
     pub(crate) fn route_moe(&self, layer: usize, x: &[f32; 8]) -> Result<crate::experts::Route> {
         let (ids, weights) = crate::cpu::moe::route(self.layers[layer].experts.router_logits(x))?;

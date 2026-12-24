@@ -1,6 +1,7 @@
-//! Private, CPU-only, Y07 operator observations. Nothing here is linked into the CLI.
+//! Private, CPU-only, Y07 operator observations. Workstation accepts only pinned operands.
 use super::*;
 
+#[cfg(test)]
 fn fixture() -> Linear {
     Linear {
         qkv: vec![0.; 512 * 8],

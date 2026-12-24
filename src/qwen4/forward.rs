@@ -77,7 +77,9 @@ impl Qwen4Graph {
                         &mut s.state.ple,
                         #[cfg(test)]
                         trace.as_deref_mut().map(|t| &mut t.ple),
-                        #[cfg(test)]
+                        #[cfg(all(feature = "cuda", not(test)))]
+                        None,
+                        #[cfg(any(test, feature = "cuda"))]
                         None,
                     )
                     .map_err(at_layer)?;

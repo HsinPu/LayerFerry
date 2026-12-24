@@ -6,6 +6,14 @@ pub(crate) mod q8_lab;
 mod sampler;
 #[cfg(any(test, feature = "cuda"))]
 pub(crate) mod state_stream;
+#[cfg(feature = "cuda")]
+pub(crate) mod stations;
+#[cfg(feature = "cuda")]
+pub(crate) mod z05;
+#[cfg(feature = "cuda")]
+pub(crate) mod z06;
+#[cfg(feature = "cuda")]
+pub(crate) mod z07;
 pub use engine::TinyEngine;
 
 /// Do not parse user-supplied matrices. Only the frozen Y07 input packet is admitted.

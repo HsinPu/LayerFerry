@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 A = runpy.run_path(str(HERE / "audit_verify.py"))
 require, encode, read, parse = A["require"], A["encode"], A["read"], A["parse"]
-SPEC = "a93ef2913987046ba5e16d84cda8df5b2150aededc26703e542856282b0d6d45"
+SPEC = "451b4213f5e646de74f594d75e1e649887aeb06644f523fbabd98fbbaeb5dde9"
 
 
 def sha(raw):
@@ -47,7 +47,7 @@ def validate(p, exe):
         sha(encode(spec)) == p["spec_sha256"] == SPEC and binary == p["exe_sha256"], "build or spec"
     )
     require(
-        env["version"] == "0.2.8-dev.24"
+        env["version"] == "0.2.8-dev.39"
         and env["target"] == "x86_64-pc-windows-msvc"
         and env["features"] == ["cuda"],
         "target",
@@ -509,6 +509,628 @@ def norm_result(exe, base, out, p):
     }
 
 
+def station_report(out, p, key):
+    folder = out / ("y07-" + key)
+    r = parse(read(folder / "report.json"))
+    require(
+        r["workstation_exe"] == p["exe_sha256"]
+        and r["reference"] == p["spec"][key + "_reference"]
+        and r["status"] in ("PASS", "FAIL"),
+        "invalid " + key + " identity",
+    )
+    require(
+        set(r["artifacts"]) == {x.name for x in folder.iterdir()} - {"report.json"},
+        "wrong station attachments",
+    )
+    for name, entry in r["artifacts"].items():
+        path = folder / name
+        require(
+            path.stat().st_size == entry["bytes"] and pin(path) == entry["sha256"],
+            "changed " + key + " evidence",
+        )
+    return r
+
+
+def hc_result(base, out, p):
+    r = station_report(out, p, "hc")
+    folder = base / "v0113-hc-01/hc-ref"
+    require(
+        pin(folder / "reference.json") == r["reference"]
+        and pin(folder / "cases.json")
+        == parse(read(folder / "reference.json"))["artifacts"]["cases.json"]["sha256"],
+        "HC source",
+    )
+    require(
+        set(r["artifacts"]) == {"isolated.json", "chain.json", "intervention.json"}
+        and set(r["stats"]) == {"isolated", "chain"}
+        and [x["site"] for x in r["controls"]] == list(range(17)),
+        "HC coverage",
+    )
+    for mode, stat in r["stats"].items():
+        require(
+            stat["cases"] == 153
+            and stat["elements"] == 22896
+            and len(parse(read(out / "y07-hc" / (mode + ".json")))["cases"]) == 153,
+            "HC rows",
+        )
+    require(
+        (r["status"] == "PASS") == all(x["first"] is None for x in r["stats"].values()), "HC verdict"
+    )
+    return {"status": r["status"], "stats": r["stats"], "controls": len(r["controls"])}
+
+
+def rope_result(base, out, p):
+    r = station_report(out, p, "rope")
+    m = runpy.run_path(str(HERE / "reference/check_workstation_rope.py"))
+    require(r["checker"] == p["spec"]["tools"]["reference/check_workstation_rope.py"], "RoPE checker")
+    _, rows = m["inputs"](base)
+    result = m["check"](read(out / "y07-rope/frame.bin"), rows)
+    require(result["vectors"] == 352 and all(r[k] == v for k, v in result.items()), "RoPE replay")
+    return result
+
+
+def gdn_result(base, out, p):
+    r = station_report(out, p, "gdn")
+    folder = base / "v0110-gdn-01/gdn-reference"
+    require(
+        pin(folder / "reference.json") == r["reference"]
+        and r["checker"] == p["spec"]["tools"]["reference/check_gdn.py"],
+        "GDN source",
+    )
+    meta = parse(read(folder / "reference.json"))
+    m = runpy.run_path(str(HERE / "reference/check_gdn.py"))
+    target = out / "y07-gdn"
+    expected = [
+        (f"{kind}-{layer}", layer, mode) for kind, layer in m["G"]["CASES"] for mode in m["MODES"]
+    ]
+    require(
+        0 < len(r["cases"]) <= len(expected) and (r["status"] == "PASS") == (r["first"] is None),
+        "GDN verdict",
+    )
+
+    def frames(path):
+        data = read(path)
+        require(len(data) == m["FRAME"].itemsize * 39, "GDN frame length")
+        return np.frombuffer(data, m["FRAME"])
+
+    for i, entry in enumerate(r["cases"]):
+        label, layer, mode = expected[i]
+        receipt = entry["receipt"]
+        source = folder / (label + ".f32")
+        require(
+            entry["case"] == label
+            and receipt["layer"] == layer
+            and receipt["mode"] == mode
+            and receipt["rows"] == 39
+            and receipt["model"] == p["expected_model_id"]
+            and receipt["layout"] == m["Q"]["LAYOUT"]
+            and receipt["chunks"] == ([3, 1, 4, 1, 30] if mode == "split" else [39]),
+            "GDN schedule",
+        )
+        require(pin(source) == meta["artifacts"][source.name]["sha256"], "changed GDN baseline")
+        original = frames(source)
+        require(receipt["input"] == sha(m["payload"](original, mode)), "GDN operands")
+        diff, stats = m["compare"](frames(target / f"{label}-{mode}.f32"), original)
+        require(entry["first"] == diff and entry["stats"] == stats and len(stats) == 22, "GDN replay")
+        if r["status"] == "PASS":
+            require(not diff, "hidden GDN failure")
+            if mode == "split":
+                require(
+                    pin(target / f"{label}-chain.f32") == pin(target / f"{label}-split.f32"),
+                    "split drift",
+                )
+    if r["status"] == "PASS":
+        require(
+            len(r["cases"]) == 36 and len(r["controls"]) == 18 and len(r["artifacts"]) == 54,
+            "GDN coverage",
+        )
+        for layer in m["G"]["LAYERS"]:
+            name = f"formula-{layer}"
+            original = frames(folder / (name + ".f32"))
+            for mode in ("reverse", "drop"):
+                diff, _ = m["compare"](frames(target / f"{name}-{mode}.f32"), original)
+                m["fault"](mode, diff)
+                require(
+                    any(
+                        x["case"] == name and x.get("first") == diff and x["receipt"]["mode"] == mode
+                        for x in r["controls"]
+                    ),
+                    "wrong GDN control",
+                )
+            require(
+                any(x["case"] == name and x.get("intervene_at") == 3 for x in r["controls"]),
+                "missing isolation control",
+            )
+            m["check_isolation"](
+                frames(target / f"{name}-isolated.f32"), frames(target / f"{name}-intervention.f32")
+            )
+    return {
+        "status": r["status"],
+        "cases": len(r["cases"]),
+        "controls": len(r["controls"]),
+        "first": r["first"],
+    }
+
+
+def qsa_result(base, out, p):
+    import io
+    import zipfile
+
+    r = station_report(out, p, "qsa")
+    m = runpy.run_path(str(HERE / "reference/check_qsa.py"))
+    folder = base / "v019-y07-01/reference-v2"
+    require(
+        pin(folder / "reference.json") == r["reference"]
+        and r["checker"] == p["spec"]["tools"]["reference/check_qsa.py"],
+        "QSA identity",
+    )
+    meta = parse(read(folder / "reference.json"))
+    require(len(r["cases"]) == len(r["artifacts"]) == 8 and r["masks"] == 8212, "QSA coverage")
+
+    def arrays(path):
+        data = read(path)
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            require(sum(i.file_size for i in z.infolist()) <= 8 << 20, "QSA budget")
+        with np.load(io.BytesIO(data), allow_pickle=False) as a:
+            require(len(a.files) == len(set(a.files)), "duplicate QSA field")
+            return dict(a.items())
+
+    first = None
+    for i, (kind, layer) in enumerate(m["CASES"]):
+        label = f"{kind}-{layer}"
+        source = folder / (label + ".npz")
+        require(pin(source) == meta["artifacts"][source.name]["sha256"], "changed QSA reference")
+        frozen = arrays(source)
+        refs = {
+            n: {k.split("_", 1)[1]: v for k, v in frozen.items() if k.startswith(f"{n}_")}
+            for n in m["POINTS"]
+        }
+        for j, mode in enumerate(("isolated", "chain")):
+            row = r["cases"][2 * i + j]
+            rec = row["receipt"]
+            stats = {}
+            initial = None
+            require(
+                (
+                    row["case"],
+                    row["mode"],
+                    rec["layer"],
+                    rec["mode"],
+                    rec["model"],
+                    rec["layout"],
+                    rec["processed"],
+                )
+                == (label, mode, layer, mode, m["MODEL_ID"], m["LAYOUT"], 23 if not j else 2053),
+                "wrong QSA stream",
+            )
+            got = arrays(out / "y07-qsa" / f"{label}-{mode}.npz")
+            for n, event in zip(m["POINTS"], row["points"], strict=True):
+                actual = {k: got.pop(f"{n}_{k}") for k in refs[n]}
+                err = m["compare"](actual, refs[n], stats, not j)
+                require(
+                    event["n"] == n and event["first"] == err and event["rows"] == len(actual["rows"]),
+                    "wrong QSA event",
+                )
+                if err and initial is None:
+                    initial = {"case": label, "mode": mode, "n": n, **err}
+            require(not got and stats == row["stats"] and len(stats) == 23, "QSA fields")
+            if not j:
+                require("mask" not in rec and row["faults"] == m["faults"](refs), "QSA controls")
+            elif rec.get("mask") != m["mask_digest"](refs) and initial is None:
+                initial = {
+                    "case": label,
+                    "mode": mode,
+                    "field": "mask",
+                    "expected": m["mask_digest"](refs),
+                    "actual": rec.get("mask"),
+                }
+            require(initial == row["first"], "QSA first error")
+            first = first or initial
+    require(first == r["first"] and (first is None) == (r["status"] == "PASS"), "QSA status")
+    return {"status": r["status"], "streams": 8, "masks": r["masks"], "first": first}
+
+
+def stage_rows(base, p, key, path, name):
+    root = base / path
+    require(pin(root / "reference.json") == p["spec"][key + "_reference"], "stage manifest")
+    item = parse(read(root / "reference.json"))["artifacts"][name]
+    payload = read(root / name)
+    require(len(payload) == item["bytes"] and sha(payload) == item["sha256"], "stage reference")
+    return parse(payload)
+
+
+def moe_result(base, out, p):
+    r = station_report(out, p, "moe")
+    m = runpy.run_path(str(HERE / "reference/check_moe_stages.py"))
+    rows = stage_rows(base, p, "moe", "v0114-moe-01/moe-ref", "cases.json")
+    require(len(rows) == 64 and len(r["artifacts"]) == 3, "MoE coverage")
+    baseline = None
+    faults = []
+    for mode in ("isolated", "chain", "intervention"):
+        sample = [m["sample"](row, mode != "chain") for row in rows]
+        if mode == "intervention":
+            for item in sample:
+                if item["row"] == 5:
+                    item["frozen"]["scale"] = [0.0]
+        data = parse(read(out / "y07-moe" / (mode + ".json")))
+        cases = data["cases"]
+        require(
+            data["receipt"]
+            == {
+                "model": p["expected_model_id"],
+                "layout": m["Q"]["LAYOUT"],
+                "input": sha(m["W"]["encode"](sample)),
+            },
+            "MoE receipt",
+        )
+        if mode != "intervention":
+            require(m["compare"](cases, rows) == r["stats"][mode], "MoE replay")
+            if mode == "isolated":
+                baseline = cases
+            elif r["stats"][mode]["first"] is None:
+                faults = m["controls"](cases, rows)
+        else:
+            for before, after in zip(baseline, cases, strict=True):
+                keys = {k for k in m["SHAPES"] if before["fields"][k] != after["fields"][k]}
+                require(
+                    (keys == {"shared"} and not any(after["fields"]["shared"]))
+                    if before["row"] == 5
+                    else not keys,
+                    "MoE isolation",
+                )
+    require(
+        faults == r["faults"]
+        and (r["status"] == "PASS")
+        == (len(faults) == 24 and all(x["first"] is None for x in r["stats"].values())),
+        "MoE verdict",
+    )
+    return {"status": r["status"], "stats": r["stats"], "controls": len(faults)}
+
+
+def ple_result(base, out, p):
+    r = station_report(out, p, "ple")
+    m = runpy.run_path(str(HERE / "reference/check_ple_stages.py"))
+    data = stage_rows(base, p, "ple", "v0115-ple-01/ple-ref", "rows.json")
+    require(set(data) == {"upstream", "formula"} and len(r["artifacts"]) == 12, "PLE coverage")
+    _, table, _ = m["H"]["P"]["load"]()
+    swapped = table.copy()
+    swapped[:144] = np.concatenate((table[72:144], table[:72]))
+    controls = {}
+    heads = {}
+    stats = {}
+    for name, rows in data.items():
+        baseline = None
+        for mode, chunks in m["PLANS"].items():
+            key = name + "-" + mode
+            item = parse(read(out / "y07-ple" / (key + ".json")))
+            actual = item["rows"]
+            require(item["mode"] == mode and item["chunks"] == chunks and len(actual) == 10, "PLE plan")
+            require(
+                item["receipt"]
+                == {
+                    "model": p["expected_model_id"],
+                    "layout": m["Q"]["LAYOUT"],
+                    "input": sha(m["W"]["encode"](m["packet"](rows, mode))),
+                },
+                "PLE receipt",
+            )
+            detail = m["compare"](actual, rows)
+            if mode in ("swap", "zero"):
+                m["fault"](mode, detail["first"])
+                controls[key] = detail["first"]
+                for i, row in enumerate(actual):
+                    if mode == "swap":
+                        require(
+                            row["rows"] == rows[i]["fields"]["rows"]
+                            and np.array_equal(row["bits"], swapped[row["rows"]]),
+                            "swapped table",
+                        )
+                    else:
+                        require(row["window"] == m["zero_window"](i), "wrong zero token control")
+                continue
+            stats[key] = detail
+            heads[key] = sha(np.array(actual[2]["bits"], dtype="<u2").tobytes())
+            if mode == "chain":
+                baseline = m["W"]["encode"](actual)
+            if mode in ("cut9", "cut3"):
+                require(m["W"]["encode"](actual) == baseline, "changed PLE history")
+    require(stats == r["stats"] and controls == r["controls"] and heads == r["heads"], "PLE replay")
+    require(
+        (r["status"] == "PASS")
+        == (
+            all(x["first"] is None for x in stats.values()) and set(heads.values()) == {m["H"]["HEAD"]}
+        ),
+        "PLE verdict",
+    )
+    return {"status": r["status"], "plans": len(stats), "controls": len(controls)}
+
+
+def head_result(base, out, p):
+    r = station_report(out, p, "head")
+    m = runpy.run_path(str(HERE / "reference/check_head.py"))
+    folder = out / "y07-head"
+    source = base / "v0116-head-01/head-ref"
+    require(pin(source / "reference.json") == r["reference"], "head reference")
+    meta = parse(read(source / "reference.json"))
+    ref = {}
+    n = m["N"]
+    v = m["V"]
+    require(
+        (n, v) == (9, 248320) and len(r["artifacts"]) == 8 and set(r["results"]) == set(m["MODES"]),
+        "head coverage",
+    )
+    for key, width in [("x", 32), ("hidden", 8), ("logits", v), ("embedding", v)]:
+        name = key + ".f32"
+        raw = read(source / name)
+        require(sha(raw) == meta["artifacts"][name]["sha256"], "head reference data")
+        ref[key] = np.frombuffer(raw, "<f4").reshape(n, width)
+    for mode, item in r["results"].items():
+        receipt = {
+            "input": sha(m["W"]["encode"](m["packet"](mode, ref))),
+            "model": p["expected_model_id"],
+            "layout": m["Q"]["LAYOUT"],
+            "stops": m["STOPS"],
+            "mode": mode,
+        }
+        require(item["receipt"] == receipt, "head receipt")
+        hidden = np.frombuffer(read(folder / (mode + "-hidden.f32")), "<f4").reshape(n, 8)
+        logits = np.frombuffer(read(folder / (mode + "-logits.f32")), "<f4").reshape(n, v)
+        require(np.isfinite(hidden).all() and np.isfinite(logits).all(), "nonfinite head data")
+        stats = m["analyze"](mode, hidden, logits, ref)
+        require(all(item[key] == value for key, value in stats.items()), "head replay")
+        for i, (row, scores) in enumerate(zip(item["predictions"], logits, strict=True)):
+            best = int(scores.argmax())
+            require(
+                row
+                == {
+                    "row": i,
+                    "id": best,
+                    "score": float(scores[best]),
+                    "eos": best in m["STOPS"],
+                    "stop_scores": scores[m["STOPS"]].tolist(),
+                },
+                "head predictions",
+            )
+    require(
+        (r["status"] == "PASS")
+        == all(r["results"][mode]["first"] is None for mode in ("isolated", "chain")),
+        "head verdict",
+    )
+    return {
+        "status": r["status"],
+        "rows": n,
+        "vocab": v,
+        "controls": {k: r["results"][k]["first"] for k in ("embedding", "previous")},
+    }
+
+
+def stops_result(base, out, p):
+    r = parse(read(out / "y07-stops.json"))
+    require(
+        r["model"] == p["expected_model_id"]
+        and r["layout"] == "187b93f87f0f385e50ce3fb097314923b8d9cc6f6219a1cce80c0b8c1fa0f0f9"
+        and r["input"] == p["spec"]["stops_reference"] == sha(b"LF-STOPS-V1"),
+        "stop identity",
+    )
+    schedule = [(0, 0)] + [(step, eos) for eos in (248044, 248046) for step in (1, 4, 8)]
+    rows = r["cases"]
+    tokens = rows[0]["tokens"]
+    require(len(tokens) == 8 and not set(tokens) & {248044, 248046}, "natural stop")
+    for rec, (step, eos) in zip(rows, schedule, strict=True):
+        n = step or 8
+        expected = tokens[: step - 1] + [eos] if step else tokens
+        require(
+            (rec["step"], rec["id"], rec["stop"], rec["processed"], rec["forwards"])
+            == (step, eos, "eos" if step else "length", 31 + n, 3 + n)
+            and rec["tokens"] == expected,
+            "stop feedback",
+        )
+        for i, (pred, token) in enumerate(zip(rec["predictions"], expected, strict=True)):
+            require(
+                type(token) is int
+                and 0 <= token < 248320
+                and pred["id"] == token
+                and pred["position"] == 31 + i
+                and np.isfinite(pred["score"])
+                and (i + 1 == step or pred == rows[0]["predictions"][i]),
+                "stop prefix",
+            )
+    require(
+        r["error"] == "NONFINITE"
+        and r["reason"] == "non-finite LM head at slot 248319"
+        and r["position"] == 3,
+        "head fault",
+    )
+    require(
+        r["before"] == r["restored"] != r["retry"] == r["cold"]
+        and all(len(bytes.fromhex(r[k])) == 32 for k in ("before", "retry")),
+        "state recovery",
+    )
+    return {"status": "PASS", "cases": len(rows), "baseline": tokens, "retry": r["retry"]}
+
+
+def replay_result(out, p):
+    reference = parse(read(out / "y07-stops.json"))
+    normal = reference["cases"][0]
+    chunks = p["spec"]["replay_chunks"]
+    require(chunks == [1, 4, 8, 32], "replay schedule")
+    for c in chunks:
+        cli = parse(read(out / f"y07-replay-{c}.log"))
+        require(
+            cli["backend"] == "rust-cpu-fp32"
+            and cli["model_id"] == reference["model"]
+            and cli["quant_layout_digest"] == reference["layout"],
+            "replay model",
+        )
+        require(
+            cli["generated_ids"] == normal["tokens"]
+            and (cli["stop_reason"], cli["prompt_tokens"], cli["processed"], cli["forwards"])
+            == ("length", 32, 39, 32 // c + 7),
+            "replay schedule mismatch",
+        )
+        for x, y in zip(cli["predictions"], normal["predictions"], strict=True):
+            require(
+                type(x["id"]) is int
+                and (x["id"], x["position"]) == (y["id"], y["position"])
+                and np.float32(x["score"]).tobytes() == np.float32(y["score"]).tobytes(),
+                "replay prediction",
+            )
+    return {"chunks": chunks, "steps": 8, "status": "PASS"}
+
+
+def z05_result(out, p):
+    path = HERE / "reference/check_dispatch.py"
+    require(pin(path) == p["spec"]["tools"]["reference/check_dispatch.py"], "Z05 checker")
+    m = runpy.run_path(str(path))
+    data = [parse(x) for x in read(out / "z05.log").splitlines()]
+    require(len(data) == 62, "dispatch frames")
+    retries = [x for x in data if "retry" in x]
+    require(
+        retries == [{"retry": 8, "layout": k, "restored": 1} for k in m["LAYOUTS"]], "dispatch retry"
+    )
+    report = m["verify"]([x for x in data if "retry" not in x], m["parameters"]())
+    require(report["batches"] == 60, "Z05 coverage")
+    return {"status": "PASS", "retries": retries, "dispatch": report}
+
+
+def z06_result(out, p):
+    module = HERE / "reference/retention.py"
+    require(pin(module) == p["spec"]["tools"]["reference/retention.py"], "retention oracle")
+    m = runpy.run_path(str(module))
+    results = {}
+    for mode, line in zip(("short", "long"), read(out / "z06.log").splitlines(), strict=True):
+        r = parse(line)
+        plan = m["budget"](mode)
+        w = plan["workspace_bytes"]
+        d = plan["disk_bytes"]
+        limits = [
+            [w, d, d],
+            [w - 1, d, d],
+            [w, d - 1, d],
+            [w, d, d - 1],
+            [w, d, 0],
+            [w - 1, 0, 0],
+            [1 << 30, 2 << 30, 2**64 - 1],
+        ]
+        decisions = []
+        for args in limits:
+            try:
+                m["admit"](plan, *args)
+            except ValueError as e:
+                decisions.append(str(e).split(":")[0])
+            else:
+                decisions.append("ADMIT")
+        expected = {
+            "mode": mode,
+            "plan": plan,
+            "limits": limits,
+            "decisions": decisions,
+            "full_exceeds": plan["full_pair_bytes"] > p["spec"]["evidence_bytes"],
+        }
+        require(
+            json.dumps(r, sort_keys=True) == json.dumps(expected, sort_keys=True), "Z06 budget mismatch"
+        )
+        results[mode] = plan
+    return {"status": "PASS", "plans": results, "checks": 14}
+
+
+def z07_result(base, out, p, exe=None, env=None):
+    import io
+
+    root = base / "v019-y07-01/reference-v2"
+    require(pin(root / "reference.json") == p["spec"]["qsa_reference"], "Z07 reference")
+    artifacts = parse(read(root / "reference.json"))["artifacts"]
+    checks = 0
+    controls = 0
+
+    def close(x, y):
+        a = np.asarray(x, dtype=np.float64)
+        b = np.asarray(y, dtype=np.float64)
+        require(
+            a.shape == b.shape
+            and np.isfinite(a).all()
+            and (np.abs(a - b) <= 1e-5 + 1e-5 * np.abs(b)).all(),
+            "Z07 key or angle drift",
+        )
+
+    for kind in ("upstream", "formula"):
+        for layer in (3, 7):
+            name = f"{kind}-{layer}.npz"
+            raw = read(root / name)
+            require(sha(raw) == artifacts[name]["sha256"], "changed Z07 input")
+            with np.load(io.BytesIO(raw), allow_pickle=False) as a:
+                packet = a["inputs"].astype("<f4").tobytes()
+                keys = a["raw"]
+                groups = a["groups"]
+                path = out / f"z07-{kind}-{layer}.log"
+                if exe is not None:
+                    require(pin(exe) == p["exe_sha256"], "tail executable")
+                    with path.open("xb") as f:
+                        subprocess.run(
+                            [exe, "lab", "z07", "tails"],
+                            input=bytes([layer]) + packet,
+                            cwd=ROOT,
+                            env=env,
+                            stdout=f,
+                            check=True,
+                            timeout=150,
+                        )
+                schedule = [(4, 8), (5, 8), (6, 8), (6, 9), (7, 8), (255, 256), (2051, 2052)]
+                for line, (start, end) in zip(read(path).splitlines(), schedule, strict=True):
+                    r = parse(line)
+                    require(
+                        (r["start"], r["end"], r["layer"], r["input"])
+                        == (start, end, layer, sha(packet)),
+                        "tail schedule",
+                    )
+                    for (pos, words), idx in zip(
+                        r["packed"], range(start - start % 4, start), strict=True
+                    ):
+                        require(pos == idx, "tail absolute position")
+                        close(words[:128], keys[idx])
+                        phase = np.float32(pos) * (
+                            np.float32(1) / np.power(1e7, np.arange(8) / 8).astype("f4")
+                        )
+                        close(
+                            words[128:],
+                            np.tile(np.cos(phase), 2).tolist() + np.tile(np.sin(phase), 2).tolist(),
+                        )
+                    for (pos, words), idx in zip(r["tail"], range(end - end % 4, end), strict=True):
+                        require(pos == idx, "tail after resume")
+                        close(words, keys[idx])
+                    close(r["group"], groups[end // 4 - 1])
+                    require(r["selected"] == a[f"{end}_rows"].tolist(), "tail selection")
+                    require(
+                        r["rejected"]
+                        == (["position", "rotated", "duplicate", "trig"] if start == 7 else []),
+                        "tail controls",
+                    )
+                    checks += 1
+                    controls += len(r["rejected"])
+    if exe is not None:
+        print("z07", 0, flush=True)
+    return {"status": "PASS", "checks": checks, "controls": controls}
+
+
+def mapping_faults(out, p, create=False):
+    script = HERE / "reference/workstation_view_faults.py"
+    require(pin(script) == p["spec"]["tools"]["reference/workstation_view_faults.py"], "mapping tool")
+    result = runpy.run_path(str(script))["exercise"](parse(read(out / "y06.log")), p)
+    target = out / "view-faults.json"
+    if create:
+        save(target, result)
+    require(parse(read(target)) == result, "mapping proofs")
+    return {"status": result["status"], "count": result["rejected"], "stage": result["stage"]}
+
+
+def all_rows(out, p):
+    script = HERE / "reference/workstation_rows.py"
+    require(pin(script) == p["spec"]["tools"]["reference/workstation_rows.py"], "row oracle")
+    return runpy.run_path(str(script))["verify"](
+        read(out / "all-rows.log"), p, stops_result(None, out, p)["baseline"]
+    )
+
+
 def summarize(exe, base, out):
     p = parse(read(out / "plan.json"))
     require(p == discover(exe), "stale plan")
@@ -559,6 +1181,14 @@ def summarize(exe, base, out):
             "exit": int(bool(failed)),
         }
     files = {}
+    hc_proof = hc_result(base, out, p)
+    rope_proof = rope_result(base, out, p)
+    gdn_proof = gdn_result(base, out, p)
+    qsa_proof = qsa_result(base, out, p)
+    moe_proof = moe_result(base, out, p)
+    ple_proof = ple_result(base, out, p)
+    head_proof = head_result(base, out, p)
+    stops_proof = stops_result(base, out, p)
     norms = norm_result(exe, base, out, p)
     long_result = long_q8(base, out / "y11-long", p)
     size = 0
@@ -579,6 +1209,44 @@ def summarize(exe, base, out):
         "verify": proof,
         "p1": "PASS",
         "y11_long": long_result,
+        "y07_hc": hc_proof,
+        "y07_rope": rope_proof,
+        "y07_gdn": gdn_proof,
+        "y07_qsa": qsa_proof,
+        "y07_moe": moe_proof,
+        "y07_ple": ple_proof,
+        "y07_head": head_proof,
+        "y07_stops": stops_proof,
+        "bad_source": runpy.run_path(str(HERE / "reference/workstation_sources.py"))["check"](
+            parse(read(out / "bad-source.json")), ROOT / "models/Tiny-Qwen4", p
+        ),
+        "view_faults": mapping_faults(out, p),
+        "all_rows": all_rows(out, p),
+        "z05": z05_result(out, p),
+        "z07": z07_result(base, out, p),
+        "z06": z06_result(out, p),
+        "y07_replay": replay_result(out, p),
+        "y07_subset": {
+            "stations": {
+                k: v["status"]
+                for k, v in zip(
+                    ("norm", "hc", "rope", "gdn", "qsa", "moe", "ple", "head", "stops"),
+                    (
+                        norms,
+                        hc_proof,
+                        rope_proof,
+                        gdn_proof,
+                        qsa_proof,
+                        moe_proof,
+                        ple_proof,
+                        head_proof,
+                        stops_proof,
+                    ),
+                    strict=True,
+                )
+            },
+            "formal_t02": False,
+        },
         "y07_norm": norms,
         "y06": view_result(out, p),
         "y11_short": q8_result(out / "y11-short", p),
@@ -587,6 +1255,14 @@ def summarize(exe, base, out):
         "files": files,
         "status": "FAIL"
         if norms["status"] != "PASS"
+        or stops_proof["status"] != "PASS"
+        or head_proof["status"] != "PASS"
+        or ple_proof["status"] != "PASS"
+        or moe_proof["status"] != "PASS"
+        or qsa_proof["status"] != "PASS"
+        or gdn_proof["status"] != "PASS"
+        or rope_proof["status"] != "PASS"
+        or hc_proof["status"] != "PASS"
         or long_result["exit"]
         or any(x["exit"] for x in modes.values())
         or not all(x["candidate"] == "PASS" for x in refs.values())
@@ -653,6 +1329,13 @@ def execute(exe, base, out):
     pairs = list(tmp.glob("lf-*"))
     require(len(pairs) == 1, "pair count")
     A["audit"](pairs[0], suite, exe)
+    source = runpy.run_path(str(HERE / "reference/workstation_sources.py"))
+    require(pin(exe) == p["exe_sha256"], "source executable")
+    rows = source["capture"](exe, model, env)
+    save(out / "bad-source.json", rows)
+    source["check"](rows, model, p)
+    require(pin(exe) == p["exe_sha256"], "changed source executable")
+    print("bad-source", 0, flush=True)
     env.update(TEMP=str(out), TMP=str(out))
     py = [sys.executable, "-I", "-X", "utf8"]
     require(
@@ -660,12 +1343,167 @@ def execute(exe, base, out):
     )
     require(run("y06", [exe, "lab", "y06", "views"], 120) == 0, "Y06 capture failed")
     view_result(out, p)
+    mapping_faults(out, p, True)
+    print("view-faults", 0, flush=True)
     norm_exit = run(
         "y07-norm",
         py + [HERE / "reference/workstation_norm.py", exe, base, out / "y07-norm", "run"],
         180,
     )
     require(norm_exit == int(parse(read(out / "y07-norm/report.json"))["status"] == "FAIL"), "Y07 exit")
+    hc_exit = run(
+        "y07-hc",
+        py
+        + [
+            HERE / "reference/check_hc.py",
+            "--workstation",
+            exe,
+            "--reference",
+            base / "v0113-hc-01/hc-ref",
+            "--sha256",
+            p["spec"]["hc_reference"],
+            "--out",
+            out / "y07-hc",
+        ],
+        600,
+    )
+    require(hc_exit == int(hc_result(base, out, p)["status"] == "FAIL"), "HC exit")
+    rope_exit = run(
+        "y07-rope",
+        py + [HERE / "reference/check_workstation_rope.py", exe, base, out / "y07-rope"],
+        600,
+    )
+    require(rope_exit == int(rope_result(base, out, p)["status"] == "FAIL"), "RoPE exit")
+    gdn_exit = run(
+        "y07-gdn",
+        py
+        + [
+            HERE / "reference/check_gdn.py",
+            "--workstation",
+            exe,
+            "--reference",
+            base / "v0110-gdn-01/gdn-reference",
+            "--sha256",
+            p["spec"]["gdn_reference"],
+            "--out",
+            out / "y07-gdn",
+        ],
+        600,
+    )
+    require(gdn_exit == int(gdn_result(base, out, p)["status"] == "FAIL"), "GDN exit")
+    qsa_exit = run(
+        "y07-qsa",
+        py
+        + [
+            HERE / "reference/check_qsa.py",
+            "--workstation",
+            exe,
+            "--reference",
+            base / "v019-y07-01/reference-v2",
+            "--sha256",
+            p["spec"]["qsa_reference"],
+            "--out",
+            out / "y07-qsa",
+        ],
+        600,
+    )
+    require(qsa_exit == int(qsa_result(base, out, p)["status"] == "FAIL"), "qsa exit")
+    moe_exit = run(
+        "y07-moe",
+        py
+        + [
+            HERE / "reference/check_moe_stages.py",
+            "--workstation",
+            exe,
+            "--reference",
+            base / "v0114-moe-01/moe-ref",
+            "--sha256",
+            p["spec"]["moe_reference"],
+            "--out",
+            out / "y07-moe",
+        ],
+        600,
+    )
+    require(moe_exit == int(moe_result(base, out, p)["status"] == "FAIL"), "moe exit")
+    ple_exit = run(
+        "y07-ple",
+        py
+        + [
+            HERE / "reference/check_ple_stages.py",
+            "--workstation",
+            exe,
+            "--reference",
+            base / "v0115-ple-01/ple-ref",
+            "--sha256",
+            p["spec"]["ple_reference"],
+            "--out",
+            out / "y07-ple",
+        ],
+        600,
+    )
+    require(ple_exit == int(ple_result(base, out, p)["status"] == "FAIL"), "ple exit")
+    head_exit = run(
+        "y07-head",
+        py
+        + [
+            HERE / "reference/check_head.py",
+            "--workstation",
+            exe,
+            "--reference",
+            base / "v0116-head-01/head-ref",
+            "--sha256",
+            p["spec"]["head_reference"],
+            "--out",
+            out / "y07-head",
+        ],
+        600,
+    )
+    require(head_exit == int(head_result(base, out, p)["status"] == "FAIL"), "head exit")
+    require(pin(exe) == p["exe_sha256"], "stops executable")
+    with (out / "y07-stops.json").open("xb") as stream:
+        stops_exit = subprocess.run(
+            [exe, "lab", "y07", "stops"],
+            input=b"LF-STOPS-V1",
+            cwd=ROOT,
+            env=env,
+            stdout=stream,
+            timeout=600,
+            check=False,
+        ).returncode
+    print("y07-stops", stops_exit, flush=True)
+    require(stops_exit == 0 and pin(exe) == p["exe_sha256"], "stops exit")
+    stops_result(base, out, p)
+    prompt = ",".join(str(42 + 17 * i) for i in range(32))
+    for c in p["spec"]["replay_chunks"]:
+        require(
+            run(
+                f"y07-replay-{c}",
+                [
+                    exe,
+                    "tiny",
+                    "infer",
+                    "--model-dir",
+                    model,
+                    "--ids",
+                    prompt,
+                    "--chunk-size",
+                    str(c),
+                    "--max-new-tokens",
+                    "8",
+                ],
+                150,
+            )
+            == 0,
+            "replay child",
+        )
+    replay_result(out, p)
+    require(run("z06", [exe, "lab", "z06", "retention"], 600) == 0, "z06 exit")
+    z06_result(out, p)
+    require(run("z05", [exe, "lab", "z05", "dispatch"], 600) == 0, "z05 exit")
+    z05_result(out, p)
+    require(run("all-rows", [exe, "lab", "t02", "rows"], 600) == 0, "row diagnostics")
+    all_rows(out, p)
+    z07_result(base, out, p, exe, env)
     require(
         run("y11-short", py + [HERE / "reference/workstation_q8.py", exe, out / "y11-short"], 600) == 0,
         "Y11 short failed",

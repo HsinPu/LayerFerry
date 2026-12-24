@@ -86,6 +86,7 @@ impl Case {
     }
 }
 impl Qwen4Graph {
+    #[cfg(test)]
     pub(crate) fn corrupt_hc(&mut self) {
         // Force the first normalized lane of token 93 above one before a finite projection.
         let row = &mut self.embedding[93 * 8..94 * 8];

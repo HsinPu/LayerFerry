@@ -1,5 +1,104 @@
 # CUDA 隔離實驗
 
+## v0.2.8-dev.39
+
+Windows x64，`cuda` 工作站建置，Tiny Qwen4 固定三檔。子程序在 CPU 驗證，兩張 2080 Ti 的逐卡八步是另外的實驗。
+
+- dev.37 `bad-source`：於工作區新建非連結副本，執行同檔 `tiny infer`。測缺權重、截斷、改一位元、變更維度、互換兩份設定、變更模型設定和生成設定。檢查退出碼、錯誤種類、無部分生成；前後乾淨副本輸出相同並核原件未改。這是推論載入路徑，並非每個錯檔都走監督驗檔入口。
+- dev.38 `view-faults`：先用獨立來源核 `y06.log`，再複製視圖，八層各驗轉置、兩種步幅、來源區間、第一及最後專家 gate/up 對調。另測字典序、漏項、重複、PLE 重疊及 BF16 摘要。每項驗首次拒絕位置並重驗乾淨結果。只證明比較器會攔截，不是讓損壞權重通過載入後計算。
+- dev.39 `lab t02 rows`：先執行原請求，再按票從空狀態重放所有列。單列、PLE 整段及 2+1、32+8 強制、32+8 貪婪、4096+128 強制，PLE 另切不另計獨立案例。長例 135 票、4,223 個已處理位置，最後指定 ID 6297 未送回。檢查末列與原請求一致、強制票邊界與實際觀察一致。保存逐列 residual、hidden、最佳 ID、分數與整個 FP32 詞表摘要，逐列釋放 logits；Python 從固定權重重算 mixer，依觀察到的 hidden 逐通道重算 LM Head，驗全部位元摘要。這不是每列都以獨立上游模型從頭計算。與自由生成及效能測試分列。
+
+使用 dev.36 的外部來源、離線環境與建置流程；每版腳本配原 EXE，首次使用新目錄。保留原始回傳碼和外部摘要。`AUDIT OK` 加 exit 1 代表證據成立但有數值失敗。
+
+```powershell
+& $py -I -X utf8 tests/workstation_suite.py $exe $base "$job/v39"
+& $py -I -X utf8 tests/workstation_suite.py $exe $base "$job/v39" --audit $pin
+& $py -I -X utf8 tests/test_workstation_rows.py "$job/v39"
+```
+
+## v0.2.8-dev.36
+
+固定 Tiny 三檔、Windows x64、工作站 `cuda` 建置；只在 CPU 子程序驗以下案例，另跑兩張 RTX 2080 Ti 各自八步。建置沿用 dev.12，外部環境與參考沿用 dev.33。`--audit` 重新讀取原始附件並比較，不能拿其他版本的 CLI 或 lib-test 代替。
+
+- dev.34 `lab z05 dispatch`。FP32、專家 down Q8_0 各跑 39 列實際 MLP 輸入、八層及第 0、4 層固定探針。以 32、24、16 作本地專家分界，測雙 CPU 端輸入去重、逐 slot 回覆、共享分支、逆序分片合併；`check_dispatch.py` 用 NumPy 重算。另在第七層（從 0 計）漏一個回覆，上一列狀態不可被覆蓋，補跑須與冷算狀態封包一致。這不是 CPU/GPU 傳輸或吞吐量測試。
+- dev.35 `lab z06 retention`。依第 03 章兩種固定長度計算工作區、樣本、事件、終態及暫存，與 `retention.py` 獨立對照。每組七種條件含剛好、三種少 1 byte、剩餘為零、雙重不足及一般配額。長例兩路逐票全頁光狀態即超過 2 GiB。僅模擬容量判定，未填滿硬碟，也不等於限制實際程序 RSS、顯存或整個工作站套件的動態配置。寫入中斷另跑 Python 測試。
+- dev.36 `lab z07 tails`。沿用 `v019-y07-01/reference-v2` 上游和公式輸入、第 3、7 層。把有效尾列轉成 128 個 raw key 加各 16 個 cos、sin，帶絕對位置，再還原至私有副本。4/5/6/7→8、6→9、255→256、2051→2052，比對有效鍵、角度、新分組與實際選列。位置錯位、先旋轉、重複鍵、交換 cos/sin 需拒絕。原狀態保留；使用既有尾鍵作已知答案，不是讀取第三方原生執行環境的快取，也不替代真正取消測試。
+
+```powershell
+. ./.local/activate.ps1
+& $py -I tests/reference/test_dispatch.py
+if ($LASTEXITCODE) { throw 'dispatch controls' }
+& $py -I tests/reference/test_retention.py
+if ($LASTEXITCODE) { throw 'retention controls' }
+& $py -I -X utf8 tests/workstation_suite.py $exe $base "$job/v36"
+# 首次選未建立目錄，保留 AUDIT OK 後的 $pin；1 仍是數值失敗。
+& $py -I -X utf8 tests/workstation_suite.py $exe $base "$job/v36" --audit $pin
+& $py -I tests/test_workstation_boundaries.py $base "$job/v36"
+```
+
+## v0.2.8-dev.33
+
+Windows x64，固定 Tiny Qwen4 三檔與 `cuda` 工作站執行檔。下述是 CPU 診斷；兩張 2080 Ti 各自八步生成另外驗。一般 CPU 建置不開放 `lab`。
+
+- dev.31 `lab y07 head`：只接受由 `v0116-head-01/head-ref` 導出的四種固定封包。隔離與串接各比九列 × 248,320 分數，另驗貪婪、停止分數與零向量同分。換用 embedding 在第 0 列、ID 0 首差；錯用上一列在第 3 列 hidden 通道 0 首差。`--audit` 從保存的 FP32 陣列重算，不只查報告狀態。
+- dev.32 `lab y07 stops`：固定輸入 `LF-STOPS-V1`，32 個提示、chunk 8，無注入基線及 248044、248046 各在 1、4、8 步改選。只在 argmax 後覆寫選擇，並非模型自然停句。最後一步 EOS 優先，不回送停止 ID。另在私有權重副本讓最後一列溢位，驗兩列交易失敗時保留位置 1、重試至 3。比對狀態封包（含 logits）、PLE 歷史及從頭執行結果，未聲稱跨程序恢復。
+- dev.33 `y07-replay`：清單依賴九組檢查。以同檔 `tiny infer`、相同 32 個輸入、切段 1/4/8/32 各生成八步，逐步核 ID、位置、FP32 分數位元與轉發次數。這是自洽檢查，不是獨立全詞表對照。`y07_subset.formal_t02` 保持 false。
+
+沿用 dev.30 前置來源與隔離 Python；`$job` 內需保留兩套 Y12 環境。首次使用未建立的輸出目錄；另存 `AUDIT OK` 的摘要再重驗。exit 1 表示數值失敗，不得當作通過。
+
+```powershell
+& $py -I tests/reference/test_head.py
+if ($LASTEXITCODE) { throw 'head controls' }
+& $py -I tests/test_workstation_stations.py $exe
+if ($LASTEXITCODE) { throw 'station controls' }
+& $py -I -X utf8 tests/workstation_suite.py $exe $base "$job/v33"
+& $py -I -X utf8 tests/workstation_suite.py $exe $base "$job/v33" --audit $pin
+```
+
+## v0.2.8-dev.30
+
+`tiny-prerequisites-v12` 到 `v14` 分版接入以下 CPU 站。使用工作站版 `layerferry.exe`，從專案根執行；對照器使用 `--workstation` 時不呼叫 Cargo，沿用原始參考。只允許固定層、模式及封存輸入；未知封包在解碼及載入前即拒絕。一般 `tiny infer` 不取得注入權限。未指定工作站執行檔時仍用舊 lib-test 路徑。
+
+- dev.28 `lab y07 qsa`：`v019-y07-01/reference-v2`，原始及公式輸入各測第 3、7 層，分隔離與站內串接。各路在 23 個前綴逐項核對 23 個欄位。四條串接路徑逐列檢查排序、因果、選取長度，對照 8,212 個遮罩的分路摘要，不將每個遮罩算作全欄位快照。2051、2052、2053 的可見列數依序為 2051、2048、2049。另在參考資料上驗比較器的錯誤定位。
+- dev.29 `lab y07 moe`：`v0114-moe-01/moe-ref`，檢查八層路由、前九名、重正規化、各 slot 的 gate／up／down 與共享專家。隔離與站內串接各 64 例；比較器對各層注入漏分母、交換 gate/up、重複共享輸出。Rust 另用凍結 scale 歸零驗證隔離，不將修改後的答案作基準。
+- dev.30 `lab y07 ple`：`v0115-ple-01/ple-ref`，原始及公式輸入各 10 列。隔離、整段、9+1、3+3+4 共八組正常檢查。後兩種切法核整段輸出與歷史完全一致。調換第 0/1 分片應在第 0 列 `bits` 首差，誤將合法 0 當分隔應在第 1 列 `window` 首差。只操作記憶體副本，不改來源。
+
+Windows x64，固定 Tiny 三檔，兩張 RTX 2080 Ti 各自跑既有八步實驗。以上不代表雙卡協同、磁碟查表或 GPU 逐站通過。沿用 dev.12 建置、dev.14 雙離線環境、dev.27 及本節參考來源；每版使用對應的腳本及 EXE。
+
+```powershell
+& $py -I tests/test_workstation_stations.py $exe
+if ($LASTEXITCODE) { throw 'invalid station input accepted' }
+foreach ($t in 'test_qsa','test_moe_stages','test_ple_stages') {
+    & $py -I "tests/reference/$t.py"
+    if ($LASTEXITCODE) { throw $t }
+}
+& $py -I -X utf8 tests/workstation_suite.py $exe $base "$job/v30"
+# 另存 AUDIT OK 的 $pin；數值失敗仍回 1，證據異常回 4。請勿覆蓋原目錄。
+& $py -I -X utf8 tests/workstation_suite.py $exe $base "$job/v30" --audit $pin
+```
+
+## v0.2.8-dev.27
+
+`tiny-prerequisites-v9` 至 `v11` 依序新增工作站 CPU 固定站；使用版本相符的檢查器。`lab y07 hc`、`lab y07 rope`、`lab y07 gdn` 僅由檢查器供應已鎖定的操作數，驗長度和摘要後才解析；不是一般提示詞介面，亦不放行 CUDA 或其他架構。HC、GDN 不帶 `--workstation` 時保留原有 lib-test 流程，禁止用其結果代替工作站。
+
+- dev.25 HC：`v0113-hc-01/hc-ref`。每層兩站加輸出混合，共 17 站。每站四列上游與五個合成案例，隔離與站內串接各 153 例、22,896 個值。另逐站改 gate 或末站 coeff，核 17 個局部變化與其餘輸出不受污染。串接指站內階段，非 17 站全部端對端。
+- dev.26 RoPE：`v019-y07-01/reference-v2` 的 3、7 層上游與公式輸入。從位置 0、1、255、256 取查詢、鍵與索引查詢，352 個向量；配對 `(i,i+8)`，後綴原始位元不變。人工 `(1,2,3)` 另與 FP64 複數旋轉核對，交換軸與重設位置皆驗首差。最大絕對差 2.38419e-7。只驗旋轉算子，不代表完整 QSA 或多媒體能力。
+- dev.27 GDN：`v0110-gdn-01/gdn-reference`。6 層 × 2 類輸入 × 3 模式，每例 39 列、22 欄。整段與切成 3、1、4、1、30 的 12 對結果逐位元核對。倒置卷積、漏歷史及隔離干預各 6 例。Rust 檢查層、模式、輸入摘要的組合；故障只作用於獨立程序。重驗從 `.f32` 附件重新比對，不能以摘要總數補缺列。
+
+Windows x64、Tiny 固定三檔；兩張 2080 Ti 只作裝置列舉與另跑八步實驗。沿用 dev.12 工作站建置與 dev.24 的外部來源；`$job` 內已有 `a` 和 `b` 安裝，子目錄不可重用。
+
+```powershell
+& $py -I tests/test_workstation_stations.py $exe
+if ($LASTEXITCODE) { throw 'packet controls' }
+& $py -I tests/reference/test_hc.py
+if ($LASTEXITCODE) { throw 'HC controls' }
+& $py -I tests/reference/test_gdn.py
+if ($LASTEXITCODE) { throw 'GDN controls' }
+& $py -I -X utf8 tests/workstation_suite.py $exe $base "$job/v27"
+# 另存 AUDIT OK 的摘要為 $pin。1 表示數值未過；4 表示證據不完整。
+& $py -I -X utf8 tests/workstation_suite.py $exe $base "$job/v27" --audit $pin
+```
+
 ## v0.2.8-dev.24
 
 - dev.22：`Session<P>` 管位置與整段提交，`TinyState` 管 PLE、六組 GDN 與兩組 KV。提交前後由 payload 檢查狀態；錯誤只丟棄私有分支。GPU 整圖先核 sm_75，打包前再核實際裝置能力、固定設定檔摘要、Qwen4 MoE、詞彙、層數、隱藏維度與 BF16。現有 CUDA 固定布局不因此變成一般模型介面。

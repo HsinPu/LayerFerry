@@ -1,4 +1,4 @@
-#[cfg(test)]
+#[cfg(any(test, feature = "cuda"))]
 mod probe;
 use super::{
     Params,
@@ -66,14 +66,14 @@ impl Ple {
         x: &mut [f32; 32],
         id: u32,
         state: &mut History,
-        #[cfg(test)] mut probe: Option<&mut serde_json::Value>,
-        #[cfg(test)] frozen: Option<&probe::Frozen>,
+        #[cfg(any(test, feature = "cuda"))] mut probe: Option<&mut serde_json::Value>,
+        #[cfg(any(test, feature = "cuda"))] frozen: Option<&probe::Frozen>,
     ) -> Result<[usize; 16]> {
-        // No trace or substitution in the production build.
+        // Tracing and substitution require the dedicated probe; normal inference passes None.
         macro_rules! station {
             ($field:ident,$expr:expr) => {{
                 let value = $expr;
-                #[cfg(test)]
+                #[cfg(any(test, feature = "cuda"))]
                 let value = {
                     if let Some(dest) = probe.as_deref_mut() {
                         dest[stringify!($field)] = serde_json::json!(value);
@@ -124,7 +124,7 @@ impl Ple {
             return Err(Error::nonfinite("PLE output"));
         }
         *x = out;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "cuda"))]
         if let Some(dest) = probe {
             dest["history"] = serde_json::json!(state.conv);
             dest["output"] = serde_json::json!(out);

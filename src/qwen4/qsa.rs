@@ -23,7 +23,7 @@ pub(super) struct Indexed {
     index_q: Rms,
     index_k: Rms,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "cuda"))]
 mod probe;
 /// Consume exactly one raw index key. Incomplete groups remain unrotated.
 fn append_raw(state: &mut Kv, pos: usize, key: [f32; 128]) -> Option<[f32; 128]> {
@@ -72,17 +72,17 @@ impl Indexed {
         pos: usize,
         rope: &Rope,
         state: &mut Kv,
-        #[cfg(test)] mut record: Option<&mut probe::Probe>,
+        #[cfg(any(test, feature = "cuda"))] mut record: Option<&mut probe::Probe>,
     ) -> Result<Vec<usize>> {
         let mut qk = project::<640>(&self.index, x);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "cuda"))]
         if let Some(r) = record.as_deref_mut() {
             r.raw_index.extend(qk);
         }
         let (q, k) = qk.split_at_mut(512);
         for head in q.as_chunks_mut::<128>().0 {
             self.index_q.apply(head)?;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "cuda"))]
             if let Some(r) = record.as_deref_mut() {
                 r.index_norm.extend_from_slice(head);
             }
@@ -94,12 +94,12 @@ impl Indexed {
         }
         let key: [f32; 128] = k.try_into().expect("128 index channels");
         if let Some(mut mean) = append_raw(state, pos, key) {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "cuda"))]
             if let Some(r) = record.as_deref_mut() {
                 r.mean.extend(mean);
             }
             self.index_k.apply(&mut mean)?;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "cuda"))]
             if let Some(r) = record.as_deref_mut() {
                 r.block_norm.extend(mean);
             }
@@ -109,7 +109,7 @@ impl Indexed {
             }
             state.groups.push(mean);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "cuda"))]
         if let Some(r) = record {
             r.index(q, state, pos)?;
         }
@@ -125,7 +125,7 @@ impl Indexed {
             x,
             pos,
             state,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "cuda"))]
             None,
         )
     }
@@ -135,19 +135,19 @@ impl Indexed {
         x: &[f32; 8],
         pos: usize,
         state: &mut Kv,
-        #[cfg(test)] mut record: Option<&mut probe::Probe>,
+        #[cfg(any(test, feature = "cuda"))] mut record: Option<&mut probe::Probe>,
     ) -> Result<([f32; 8], Vec<usize>)> {
         // The last token can drain a malformed tail before the outer commit sees it.
         state.validate_at(pos)?;
         let rope = Rope::at(pos);
         let mut k = project::<128>(&self.k, x);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "cuda"))]
         if let Some(r) = record.as_deref_mut() {
             r.raw_k.extend(k);
         }
         for head in k.as_chunks_mut::<64>().0 {
             self.k_norm.apply(head)?;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "cuda"))]
             if let Some(r) = record.as_deref_mut() {
                 r.norm_k.extend_from_slice(head);
             }
@@ -160,12 +160,12 @@ impl Indexed {
             pos,
             &rope,
             state,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "cuda"))]
             record.as_deref_mut(),
         )?;
         // Each projected head has its own adjacent Q and gate, not two global halves.
         let mut qg = project::<2048>(&self.q, x);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "cuda"))]
         if let Some(r) = record.as_deref_mut() {
             r.raw_qg.extend_from_slice(&qg);
         }
@@ -173,7 +173,7 @@ impl Indexed {
         for (h, pair) in qg.as_chunks_mut::<128>().0.iter_mut().enumerate() {
             let (q, gate) = pair.split_at_mut(64);
             self.q_norm.apply(q)?;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "cuda"))]
             if let Some(r) = record.as_deref_mut() {
                 r.q_norm.extend_from_slice(q);
             }
@@ -184,10 +184,10 @@ impl Indexed {
                 &rows,
                 &state.keys,
                 &state.values,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "cuda"))]
                 record.as_deref_mut().map(|r| &mut r.prob),
             );
-            #[cfg(test)]
+            #[cfg(any(test, feature = "cuda"))]
             if let Some(r) = record.as_deref_mut() {
                 r.q.extend_from_slice(q);
                 r.gate.extend_from_slice(gate);
@@ -195,7 +195,7 @@ impl Indexed {
             }
             gate_head(&mut result[h * 64..h * 64 + 64], &y, gate);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "cuda"))]
         if let Some(r) = record {
             r.gated.extend_from_slice(&result);
         }

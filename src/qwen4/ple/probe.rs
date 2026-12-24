@@ -1,6 +1,7 @@
 use super::*;
 use crate::qwen4::Qwen4Graph;
 impl Qwen4Graph {
+    #[cfg(test)]
     pub(crate) fn truncate_ple(&mut self) {
         self.ple.table.pop();
     }
@@ -91,6 +92,7 @@ impl Qwen4Graph {
         }
         Ok(json!({"mode":mode,"chunks":chunks,"rows":rows}))
     }
+    #[cfg(test)]
     pub(crate) fn poison_ple(&mut self) {
         self.ple.kernel[3] = f32::NAN;
     }

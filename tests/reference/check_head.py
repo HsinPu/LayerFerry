@@ -128,11 +128,13 @@ def packet(mode, ref):
     }
 
 
-def capture(exe, mode, ref):
+def capture(exe, mode, ref, workstation=False):
     target = "runtime::executor::diagnostics::head::y07_head_stream"
     blob = W["encode"](packet(mode, ref))
     p = subprocess.run(
-        [str(exe), "--ignored", "--exact", target, "--nocapture"],
+        [str(exe), "lab", "y07", "head"]
+        if workstation
+        else [str(exe), "--ignored", "--exact", target, "--nocapture"],
         cwd=H["N"]["ROOT"],
         env={**os.environ, "LF_HEAD_STREAM": "1"},
         input=blob,
@@ -140,7 +142,9 @@ def capture(exe, mode, ref):
         timeout=90,
         check=True,
     )
-    if target.encode() not in p.stdout or b"1 passed; 0 failed" not in p.stdout:
+    if workstation and (len(p.stdout.splitlines()) != N + 1 or not p.stdout.startswith(b"LFHEAD1:")):
+        raise ValueError("invalid head stream")
+    if not workstation and (target.encode() not in p.stdout or b"1 passed; 0 failed" not in p.stdout):
         raise ValueError("missing head test")
     receipt = {
         "model": Q["MODEL_ID"],
@@ -186,15 +190,15 @@ def analyze(mode, hidden, scores, ref):
     }
 
 
-def run(root, digest, out):
+def run(root, digest, out, workstation=None):
     ref = prepare(root, digest)
     if out.resolve().is_relative_to(root.resolve()):
         raise ValueError("separate candidate required")
     writer = W["Writer"](out, "long")
-    exe, identity = Q["build"]()
+    exe, identity = Q["build"]() if workstation is None else (workstation, sha(workstation))
     results = {}
     for mode in MODES:
-        h, v, rows, receipt = capture(exe, mode, ref)
+        h, v, rows, receipt = capture(exe, mode, ref, workstation is not None)
         for key, x in [("hidden", h), ("logits", v)]:
             writer.publish(mode + "-" + key + ".f32", x.astype("<f4").tobytes(), N * V * 4)
         results[mode] = {"receipt": receipt, "predictions": rows, **analyze(mode, h, v, ref)}
@@ -208,7 +212,7 @@ def run(root, digest, out):
         "status": "PASS" if ok else "FAIL",
         "schema": "head-cpu-v1",
         "reference": digest,
-        "test_exe": identity,
+        ("workstation_exe" if workstation else "test_exe"): identity,
         "scripts": {k: sha(HERE / k) for k in ("check_head.py", "check_qsa.py", "qsa_ref.py")},
         "results": results,
         "artifacts": dict(writer.files),
@@ -224,5 +228,6 @@ if __name__ == "__main__":
     p.add_argument("--reference", type=Path, required=True)
     p.add_argument("--sha256", required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--workstation", type=Path)
     args = p.parse_args()
-    run(args.reference, args.sha256, args.out)
+    run(args.reference, args.sha256, args.out, args.workstation)

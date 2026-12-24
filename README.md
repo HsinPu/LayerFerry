@@ -1,5 +1,15 @@
 # LayerFerry
 
+**v0.2.8-dev.39** [工作站錯檔、映射與全列診斷](docs/cuda-lab.md#v028-dev39)。四個短案例與強制長例逐列重算輸出投影；不是完整上游模型逐列一致，也不放行正式 T03。
+
+**v0.2.8-dev.36** [Z05–Z07 工作站檢查](docs/cuda-lab.md#v028-dev36)：雙端 CPU 專家派送、留存預算、QSA 有效尾鍵轉換。不是雙 GPU 執行，也不是通用原生快取匯入器。
+
+**v0.2.8-dev.33** [工作站 Y07 整合檢查](docs/cuda-lab.md#v028-dev33)：LM Head 全詞表、受控停止、錯誤回滾與四種切段重放。僅限 Tiny；[T02 缺口](docs/start-plan.md#v028-dev33) 未結案。
+
+**v0.2.8-dev.30** [工作站 Y07 CPU 逐站驗收](docs/cuda-lab.md#v028-dev30)：新增 QSA、路由與共享專家、RAM PLE。同一工作站執行檔，不是 CUDA 逐站或正式 T03 資格。
+
+**v0.2.8-dev.27** [工作站 Y07 CPU 逐站驗收](docs/cuda-lab.md#v028-dev27)：HC、RoPE、GDN 共用同一支工作站執行檔，僅供固定 Tiny 實驗，非 GPU 逐站驗收。
+
 **v0.2.8-dev.24** [工作站 Y06 與 Y07 首批](docs/cuda-lab.md#v028-dev24)：分離提交與 Tiny 狀態，核對 CPU 權重載入、Embedding 和 34 個 RMSNorm 站。未新增模型或核發 T03。
 
 **v0.2.8-dev.21** [多模型擴充準備](docs/multi-model-plan.md#dev19dev21-實作與驗證)：內部模型描述、靜態註冊與分段計算介面。仍只接受固定 Tiny Qwen4，未增加模型、CLI 參數或 CUDA 一般推論。

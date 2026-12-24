@@ -144,6 +144,7 @@ impl Qwen4Graph {
             })
             .collect()
     }
+    #[cfg(test)]
     pub(crate) fn break_shared_gate(&mut self) {
         self.layers[7].experts.shared_weight.fill(f32::MAX);
     }

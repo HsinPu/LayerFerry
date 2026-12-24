@@ -132,7 +132,7 @@ def decode(buf, receipt):
     return np.frombuffer(body[:n], FRAME)
 
 
-def capture(exe, digest, layer, mode, rows):
+def capture(exe, digest, layer, mode, rows, workstation=False):
     packet = payload(rows, mode)
     chunks = [3, 1, 4, 1, N - 9] if mode in ("split", "drop") else [N]
     expected = {
@@ -146,14 +146,20 @@ def capture(exe, digest, layer, mode, rows):
     }
     name = "runtime::executor::diagnostics::gdn::y07_gdn_station_stream"
     proc = subprocess.run(
-        [str(exe), "--ignored", "--exact", name, "--nocapture"],
+        [str(exe), "lab", "y07", "gdn"]
+        if workstation
+        else [str(exe), "--ignored", "--exact", name, "--nocapture"],
         cwd=ROOT,
         env={**os.environ, "LF_GDN_LAYER": str(layer), "LF_GDN_MODE": mode},
-        input=packet,
+        input=bytes([layer, (*MODES, "reverse", "drop").index(mode)]) + packet
+        if workstation
+        else packet,
         stdout=subprocess.PIPE,
         check=True,
         timeout=120,
     )
+    if workstation and (not proc.stdout.startswith(b"LFGDN1:") or not proc.stdout.endswith(b"}\n")):
+        raise ValueError("GDN frame boundaries")
     if len(proc.stdout) > (4 << 20) or sha(exe) != digest:
         raise ValueError("bad GDN executable or capture size")
     return decode(proc.stdout, expected), expected
@@ -176,14 +182,14 @@ def fault(mode, first):
         raise ValueError(f"wrong first difference: {mode} {first}")
 
 
-def run(root, expected, out):
+def run(root, expected, out, workstation=None):
     script = sha(Path(__file__))
     helper = sha(HERE / "check_qsa.py")
     info, cases = prepare(root, expected)
     if out.resolve().is_relative_to(root.resolve()):
         raise ValueError("candidate inside reference")
     writer = W["Writer"](out, "long")
-    exe, digest = Q["build"]()
+    exe, digest = Q["build"]() if workstation is None else (workstation, sha(workstation))
     entries = []
     controls = []
     first = None
@@ -193,7 +199,7 @@ def run(root, expected, out):
         ref = cases[name]
         outputs = {}
         for mode in MODES:
-            rows, receipt = capture(exe, digest, layer, mode, ref)
+            rows, receipt = capture(exe, digest, layer, mode, ref, workstation is not None)
             writer.publish(f"{name}-{mode}.f32", rows.tobytes(), limit)
             diff, stats = compare(rows, ref)
             if first is None and diff:
@@ -223,7 +229,7 @@ def run(root, expected, out):
             break
         if kind == "formula":
             for mode in ("reverse", "drop"):
-                bad, receipt = capture(exe, digest, layer, mode, ref)
+                bad, receipt = capture(exe, digest, layer, mode, ref, workstation is not None)
                 diff, _ = compare(bad, ref)
                 fault(mode, diff)
                 writer.publish(f"{name}-{mode}.f32", bad.tobytes(), limit)
@@ -231,7 +237,9 @@ def run(root, expected, out):
             operands = ref.copy()
             for key in ("qkv", "norm", "gated"):
                 operands[key][3] += 1
-            changed, receipt = capture(exe, digest, layer, "isolated", operands)
+            changed, receipt = capture(
+                exe, digest, layer, "isolated", operands, workstation is not None
+            )
             check_isolation(outputs["isolated"], changed)
             writer.publish(f"{name}-intervention.f32", changed.tobytes(), limit)
             controls.append({"case": name, "receipt": receipt, "intervene_at": 3})
@@ -257,7 +265,7 @@ def run(root, expected, out):
         "reference": expected,
         "checker": script,
         "helper": helper,
-        "test_exe": digest,
+        ("workstation_exe" if workstation else "test_exe"): digest,
         "cases": entries,
         "controls": controls,
         "artifacts": dict(writer.files),
@@ -274,5 +282,6 @@ if __name__ == "__main__":
     ap.add_argument("--reference", type=Path, required=True)
     ap.add_argument("--sha256", required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--workstation", type=Path)
     args = ap.parse_args()
-    run(args.reference, args.sha256, args.out)
+    run(args.reference, args.sha256, args.out, args.workstation)

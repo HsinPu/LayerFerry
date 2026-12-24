@@ -1,4 +1,4 @@
-#[cfg(test)]
+#[cfg(any(test, feature = "cuda"))]
 mod probe;
 use super::{
     Params,

@@ -20,7 +20,7 @@ mod cli;
 mod context;
 mod contract;
 mod cpu;
-#[cfg(test)]
+#[cfg(any(test, feature = "cuda"))]
 mod experts;
 mod model;
 mod planner;
@@ -48,11 +48,47 @@ pub use qwen4::{LayerTrace, RowTrace};
 pub use runtime::executor::q8_long::workstation_q8_long;
 #[cfg(feature = "cuda")]
 #[doc(hidden)]
+pub use runtime::executor::rows::workstation_rows;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
 pub use runtime::q8_lab::workstation_q8;
 #[cfg(feature = "cuda")]
 #[doc(hidden)]
 pub use runtime::state_stream::workstation_state;
 #[cfg(feature = "cuda")]
 #[doc(hidden)]
+pub use runtime::stations::workstation_gdn;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
+pub use runtime::stations::workstation_hc;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
+pub use runtime::stations::workstation_head;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
+pub use runtime::stations::workstation_moe;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
+pub use runtime::stations::workstation_ple;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
+pub use runtime::stations::workstation_qsa;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
+pub use runtime::stations::workstation_rope;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
+pub use runtime::stations::workstation_stops;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
 pub use runtime::workstation_norm;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
+pub use runtime::z05::workstation_z05;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
+pub use runtime::z06::workstation_z06;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
+pub use runtime::z07::workstation_z07;
 pub use runtime::{Generation, Prediction, Request, TinyEngine};

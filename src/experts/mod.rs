@@ -2,6 +2,7 @@
 mod dispatch;
 mod merge;
 mod routes;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use dispatch::{Batch, Job, Plan, Stamp};

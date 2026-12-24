@@ -82,7 +82,7 @@ pub(crate) fn attention(
     rows: &[usize],
     keys: &[[f32; 128]],
     values: &[[f32; 128]],
-    #[cfg(test)] probabilities: Option<&mut Vec<f32>>,
+    #[cfg(any(test, feature = "cuda"))] probabilities: Option<&mut Vec<f32>>,
 ) -> [f32; 64] {
     let segment = 64 * (head / 8);
     let mut scores = rows
@@ -90,7 +90,7 @@ pub(crate) fn attention(
         .map(|&i| dot(q, &keys[i][segment..segment + 64]) * 0.125)
         .collect::<Vec<_>>();
     softmax(&mut scores);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "cuda"))]
     if let Some(p) = probabilities {
         p.extend_from_slice(&scores);
     }

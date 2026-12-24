@@ -44,7 +44,7 @@ class Identity(unittest.TestCase):
             self.skipTest("opt in with the workstation EXE path")
         exe = Path(sys.argv[1])
         plan = json.loads(subprocess.check_output([exe, "lab", "cuda", "plan"]))
-        self.assertEqual(plan["spec"]["protocol"], "tiny-prerequisites-v8")
+        self.assertEqual(plan["spec"]["protocol"], "tiny-prerequisites-v23")
         cases = {c["id"]: c for c in plan["spec"]["cases"]}
         for mode in ["native", "stable"]:
             self.assertIn("y12-" + mode, cases[mode]["depends"])
@@ -59,6 +59,34 @@ class Identity(unittest.TestCase):
         self.assertEqual(cases["y06"]["depends"], ["verify"])
         self.assertIn("y06", cases["y11-short"]["depends"])
         self.assertEqual(cases["y07-norm"]["depends"], ["y06"])
+        self.assertEqual(cases["y07-hc"]["depends"], ["y07-norm"])
+        self.assertEqual(cases["y07-rope"]["depends"], ["y06"])
+        self.assertEqual(cases["y07-gdn"]["depends"], ["y06"])
+        self.assertEqual(cases["y07-qsa"]["depends"], ["y07-rope"])
+        self.assertEqual(cases["y07-moe"]["depends"], ["y06"])
+        self.assertEqual(cases["y07-ple"]["depends"], ["y06"])
+        self.assertEqual(cases["y07-head"]["depends"], ["y07-hc"])
+        self.assertEqual(cases["z05"]["depends"], ["y07-moe"])
+        self.assertEqual(cases["z06"]["depends"], ["y07-replay"])
+        self.assertEqual(cases["z07"]["depends"], ["y07-qsa"])
+        self.assertEqual(cases["bad-source"]["depends"], ["verify"])
+        self.assertEqual(cases["view-faults"]["depends"], ["y06"])
+        self.assertEqual(cases["all-rows"]["depends"], ["y07-replay"])
+        self.assertEqual(cases["y07-stops"]["depends"], ["y07-head"])
+        self.assertEqual(
+            cases["y07-replay"]["depends"],
+            [
+                "y07-norm",
+                "y07-hc",
+                "y07-rope",
+                "y07-gdn",
+                "y07-qsa",
+                "y07-moe",
+                "y07-ple",
+                "y07-head",
+                "y07-stops",
+            ],
+        )
         m["validate"](plan, exe)
         for path, value in [
             ("exe_sha256", "0" * 64),

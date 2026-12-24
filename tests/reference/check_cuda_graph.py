@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = "0.2.8-dev.24"
+VERSION = "0.2.8-dev.39"
 PARENT = "18dbc52c20b9c933bdd71c076f6445d90d56daf8f85fbd7c9a7b3d94c0ef2db5"
 REF = "72c6dc040ce0eac66e89877aca2b133da627c0e4643045582933dc8c85222938"
 ROOT = Path(__file__).resolve().parents[2]
