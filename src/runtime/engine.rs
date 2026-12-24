@@ -1,16 +1,21 @@
+use super::architecture::{ActiveGraph, Architecture};
 use crate::{
     Error, Result,
     contract::{Clock, identity::hex},
-    model::{ModelReader, Weights},
+    model::config::ModelConfig,
+    model::{
+        ModelReader, Weights,
+        profiles::PROFILE,
+        registry::{Backend, REGISTRY, SOURCE},
+    },
     planner::WeightBudget,
-    qwen4::Qwen4Graph,
     storage::Tracker,
 };
 use std::path::Path;
 
 /// A fixed CPU graph. Each call to generate gets an independent sequence.
 pub struct TinyEngine {
-    pub(super) graph: Qwen4Graph,
+    pub(super) graph: ActiveGraph,
     pub(super) model_id: String,
     #[cfg(any(test, feature = "cuda"))]
     pub(super) raw_id: crate::contract::identity::Hash,
@@ -20,6 +25,11 @@ pub struct TinyEngine {
 impl TinyEngine {
     /// Open a directory containing the three pinned files. No network or Python.
     pub fn load(model_dir: &Path) -> Result<Self> {
+        REGISTRY.open(PROFILE, &SOURCE, Backend::Cpu, |config| {
+            Self::load_verified(model_dir, config)
+        })
+    }
+    fn load_verified(model_dir: &Path, config: ModelConfig<'_>) -> Result<Self> {
         let clock = Clock::verify();
         let tracker = Tracker::default();
         let engine = {
@@ -27,7 +37,7 @@ impl TinyEngine {
                 ModelReader::inspect(model_dir, &tracker, &clock)?.verify(None, &clock)?;
             let budget = WeightBudget::tiny(&verified)?;
             let weights = Weights::new(&verified, &clock, budget.resident_bytes)?;
-            let graph = Qwen4Graph::load(weights)?;
+            let graph = ActiveGraph::construct(config, weights)?;
             Self {
                 graph,
                 budget,

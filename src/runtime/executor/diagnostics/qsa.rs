@@ -18,7 +18,7 @@ fn y07_bad_tail_rejected_before_group_consumption() {
     for layer in 0..2 {
         let result = s.commit_span(3, 1, |st| {
             // Fault AFTER admission. The fourth row would drain the malformed tail.
-            st.indexed[layer].partial[2].0 = 1;
+            st.state.indexed[layer].partial[2].0 = 1;
             e.graph.row(ids[3], st, None)
         });
         let err = result.expect_err("out-of-order raw keys became a complete group");
@@ -56,7 +56,7 @@ fn y07_six_plus_three_cannot_publish_nonfinite_group() {
         // Scores are skipped while all groups fit. A corrupt group must not survive that shortcut.
         let error = seq
             .commit_span(6, 3, |s| {
-                s.indexed[layer].partial[1].1[31] = f32::NAN;
+                s.state.indexed[layer].partial[1].1[31] = f32::NAN;
                 replay(s, &ids[6..])
             })
             .expect_err("published invalid compressed key before scoring");
@@ -82,7 +82,7 @@ fn y07_six_plus_three_cannot_publish_nonfinite_group() {
     let mut clean = Sequence::default();
     clean.commit_span(0, 9, |s| replay(s, &ids)).unwrap();
     super::state::compare(&clean, &seq);
-    for kv in &seq.indexed {
+    for kv in &seq.state.indexed {
         assert_eq!(kv.groups.len(), 2);
         assert_eq!(kv.partial.len(), 1);
         assert_eq!(kv.partial[0].0, 8);

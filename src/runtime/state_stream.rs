@@ -37,8 +37,9 @@ pub(crate) fn send(
 ) -> Result<()> {
     let bytes = payload(s, scores)?;
     let mut out = io::stdout().lock();
-    let [_, last, older] = s.ple.clone().advance(42);
+    let [_, last, older] = s.state.ple.clone().advance(42);
     let positions = s
+        .state
         .indexed
         .each_ref()
         .map(|layer| layer.partial.iter().map(|(p, _)| *p).collect::<Vec<_>>());
@@ -68,14 +69,14 @@ pub(crate) fn payload(s: &Sequence, scores: &[f32]) -> Result<Vec<u8>> {
         }
     };
     add(scores);
-    for layer in &s.linear {
+    for layer in &s.state.linear {
         add(&layer.memory);
     }
-    for layer in &s.linear {
+    for layer in &s.state.linear {
         add(layer.conv.as_flattened());
     }
-    add(s.ple.conv.as_flattened());
-    for layer in &s.indexed {
+    add(s.state.ple.conv.as_flattened());
+    for layer in &s.state.indexed {
         if layer.keys.len() != n
             || layer.values.len() != n
             || layer.groups.len() != n / 4
@@ -86,13 +87,13 @@ pub(crate) fn payload(s: &Sequence, scores: &[f32]) -> Result<Vec<u8>> {
         }
         add(layer.keys.as_flattened());
     }
-    for layer in &s.indexed {
+    for layer in &s.state.indexed {
         add(layer.values.as_flattened());
     }
-    for layer in &s.indexed {
+    for layer in &s.state.indexed {
         add(layer.groups.as_flattened());
     }
-    for layer in &s.indexed {
+    for layer in &s.state.indexed {
         for (_, key) in &layer.partial {
             add(key);
         }

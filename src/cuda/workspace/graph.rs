@@ -357,7 +357,7 @@ fn cycle(
 ) -> Result<Value> {
     let free = admission.ceiling;
     let multiple = matches!(action, "graph-resident" | "graph-reload");
-    let packed = crate::graph_pack::load()?;
+    let packed = crate::graph_pack::load(ctx.1)?;
     let plan = Plan::new()?;
     plan.admit(free.saturating_sub(EXTRA))?;
     let a = Arena::new(ctx, free, plan.state.bytes)?;

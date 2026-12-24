@@ -24,7 +24,7 @@ fn y07_gdn_rejects_torn_history_and_retries() {
         {
             let err = seq
                 .commit_span(3, 1, |s| {
-                    let state = &mut s.linear[slot];
+                    let state = &mut s.state.linear[slot];
                     match fault {
                         0 => {
                             state.memory.pop();

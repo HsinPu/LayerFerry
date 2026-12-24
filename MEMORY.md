@@ -1,5 +1,15 @@
 # LayerFerry 開發紀錄
 
+- dev.22–24 [狀態、Y06、Y07 首批](docs/cuda-lab.md#v028-dev24)：Windows x64、固定 Tiny、兩張 RTX 2080 Ti 分卡八步。原始碼 `%LOCALAPPDATA%/LayerFerry/series-f10d036/{22,23,24}.zip`，對應解壓目錄 target 留原 EXE。逐版 11 份數值報告另核 EXE 後與 dev.18 一致；FP32 穩定 50/50、原生 48/50；Q8 穩定 261/261、原生 256/261，原生 Y03 長例受阻。重驗 exit 1，非正式 T03。dev.24 新增 34 站、450 呼叫、35 控制通過。
+  - dev.22 `%LOCALAPPDATA%/LayerFerry/d14-044222/v22/summary.json` SHA-256 `e6a1fae2ca2c42d516a528679f89febc4f971bdf1636078f6078d11106f909b6`，EXE `8f3997897290a46848fba862f730e13e85841ab429b62eb1e053b9f841a0e4d1`。
+  - dev.23 `%LOCALAPPDATA%/LayerFerry/d14-044222/v23/summary.json` SHA-256 `045614f0c03147aeef67a341009d27e7df6d1c41a736f5c597c93a8497e684e3`，EXE `60caf1d985f652d19b0a7b4ba482aec7a9d0c80ab052e1012ae640db083dd47f`。
+  - dev.24 `%LOCALAPPDATA%/LayerFerry/d14-044222/v24/summary.json` SHA-256 `fa827af6e31cd1093554b9cbd8f765103c05d19c773a18f4c9c9cef4c6a23223`，EXE `07bb6f20c893461853e871e9fca7771d45952f29e66983ab0421b3ca0983aad7`。
+
+- dev.19–21 [擴充準備](docs/multi-model-plan.md#dev19dev21-實作與驗證)：Windows x64、Tiny 固定三檔、雙 RTX 2080 Ti 分卡八步。原始碼快照 `%LOCALAPPDATA%/LayerFerry/series-f422441/{19,20,21}.zip`（不含權重），執行檔位於對應解壓目錄的 target。各自重跑工作站清單並核 1072 檔。與 d2e8737 逐欄比較 11 份數值報告，另驗執行檔身分，未見新差異。FP32 穩定 50/50、原生 48/50；Q8 穩定 261/261、原生 256/261；原生長例資格仍失敗。三批重驗 exit 1，非 T03。
+  - dev.19 `%LOCALAPPDATA%/LayerFerry/d14-044222/v19/summary.json` SHA-256 `caf729f7d9cc02d1980a8ee7cf8dff63e9ec31010be9637652307bc0f2baeb20`，EXE `33f6065a232f3d89884bd2976b5cd0c7e02119c3c5809ed4f79df5db90d90323`。
+  - dev.20 `%LOCALAPPDATA%/LayerFerry/d14-044222/v20/summary.json` SHA-256 `b9534f43c826c91001934d811d709326013668c8d70773cd8de9dd8cc1e7b051`，EXE `1bf5d4d7232a867c1cee131f9e7bedfece7ea434aa0a5cc8667737a3135b4ab8`。
+  - dev.21 `%LOCALAPPDATA%/LayerFerry/d14-044222/v21/summary.json` SHA-256 `912ad0735a969fc8b2c85601bf2bc14d7a8068d366d7edbf353d6112abd1e7cc`，EXE `be7214ec6d704692f6bf2c39ff15dff9e432188838ec924b10bfbd5e9015c0d8`。
+
 - v0.2.8-dev.18 [Y11 長例](docs/cuda-lab.md#v028-dev18)：`%LOCALAPPDATA%/LayerFerry/d14-044222/v18/summary.json` SHA-256 `3fc098d45882f7532c1edfd522cdc0677b283f2c37aea8349c9070324ef04abd`，suite `c08f433491d59ac167aac7a2e38d1961888c321bdf6ad66849002bb3467aaade`。工作站重跑兩次 Y11 報告相同；原生 256/261，穩定 261/261，整體 exit 1。另存 `stream18.json` 比測試版共同欄。
 
 - v0.2.8-dev.17 [Y11 短例](docs/cuda-lab.md#v028-dev17)：`%LOCALAPPDATA%/LayerFerry/d14-044222/v17/summary.json` SHA-256 `a45da990da947afede7993b2e9143779c04b6a5501dc2c1972033dfd135d5097`，suite `4c7532333630c4cc6b01da4aeae8491683a75aa63218655b5d34b9f634fe3d72`。Q8 短例與完整數值 replay 通過；FP32 native 48/50，穩定 50/50，整體 exit 1。

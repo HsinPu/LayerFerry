@@ -95,13 +95,13 @@ impl Residual {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "cuda"))]
 impl Mix {
     pub(super) fn norm(&mut self) -> &mut Rms {
         &mut self.gamma
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "cuda"))]
 impl Residual {
     pub(super) fn norm(&mut self) -> &mut Rms {
         self.mix.norm()

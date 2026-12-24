@@ -1,5 +1,25 @@
 # CUDA 隔離實驗
 
+## v0.2.8-dev.24
+
+- dev.22：`Session<P>` 管位置與整段提交，`TinyState` 管 PLE、六組 GDN 與兩組 KV。提交前後由 payload 檢查狀態；錯誤只丟棄私有分支。GPU 整圖先核 sm_75，打包前再核實際裝置能力、固定設定檔摘要、Qwen4 MoE、詞彙、層數、隱藏維度與 BF16。現有 CUDA 固定布局不因此變成一般模型介面。
+- dev.23：`tiny-prerequisites-v7` 以 `lab y06 views` 觀察 CPU 真實 `Weights` 讀取路徑，記錄來源範圍、形狀、兩端 byte 步幅、邏輯配置名稱、偏移、轉換類別及目的摘要。對照固定 CSV 和獨立 NumPy 展開，398 筆來源、334 筆啟用、64 筆未啟用；核 128 個 PLE 分片數字序與 768 個 gate、up、down 子區間。七種錯置由 `test_workstation_views.py` 在副本驗證，並非算子故障注入。19,701,912 bytes 是權重預算，非實測峰值。範圍止於角色數學轉換前；未涵蓋全部執行時別名、存活區間或 CUDA 打包。
+- dev.24：`tiny-prerequisites-v8` 加入依賴 Y06 的 `lab y07 norm`，僅收固定 592832 bytes 與指定 SHA-256 的凍結輸入及合成權重，不收答案。使用獨立載入的 Tiny CPU 圖，查列 0、42、248319 並拒絕 248320，分開驗原始與合成嵌入、逐站隔離與 42/59/76/93 四列冷啟動串接。34 個 RMSNorm 站、450 次實際呼叫，另有錯列及漏 epsilon 共 35 個控制；額外拒絕截短、加長、單 byte 變更。重驗從封存的原始輸出重新計算，不重新執行候選。此為 CPU 首批而非全部 Y07。
+
+沿用 dev.12 建置、dev.14 兩個離線安裝與 dev.18 工作站參考包；dev.24 另需 `$base/v0111-norm-01/norm-reference`（reference.json SHA-256 `85e07ec9b243cb47d10378a4c5a35bd8cea27363f21f6fcfcc1a7741294b53c5`）。Windows x64、固定 Tiny 三檔、雙 RTX 2080 Ti 僅列舉和另跑逐卡八步。預設 CPU 執行檔不接受實驗命令。
+
+```powershell
+& $py -I tests/test_workstation_views.py $exe
+if ($LASTEXITCODE) { throw 'Y06 controls' }
+& $py -I tests/reference/test_norm.py
+if ($LASTEXITCODE) { throw 'Y07 controls' }
+& $py -I -X utf8 tests/workstation_suite.py $exe $base "$job/v24"
+# 保存 AUDIT OK 後的外部摘要 $pin；數值失敗仍回 1，證據不完整回 4。
+& $py -I -X utf8 tests/workstation_suite.py $exe $base "$job/v24" --audit $pin
+```
+
+重跑須用新目錄。要重驗舊版須使用相同版本的原始碼、EXE、原路徑及原始封存摘要，不改版號補票。
+
 ## v0.2.8-dev.18
 
 `tiny-prerequisites-v6` 新增 `y11-long`，依賴 `y11-short`。沿用 dev.12 工作站建置及 dev.14 雙安裝，另需 `v015-y11-long-01/q8-native` 與 `q8-stable` 兩份固定參考。比較器啟動 `lab y11 long`；只讀 Tiny、同一工作站 EXE 的 CPU 路徑，不接受外部提示詞或換權重。`--workstation` 省略則沿用 CPU 測試版；兩者不可合併計次。每個選列組獨立報告；原生失敗時保留穩定組並將整體標失敗。

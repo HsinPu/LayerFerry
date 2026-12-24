@@ -151,10 +151,28 @@ fn spec() -> Value {
             "156-rows-73-commits",
         ),
         (
+            "y06",
+            "T02",
+            "cpu-load",
+            vec!["verify"],
+            1,
+            120000,
+            "398-sources-334-views-768-expert-parts",
+        ),
+        (
+            "y07-norm",
+            "T02",
+            "embedding-rms",
+            vec!["y06"],
+            1,
+            180000,
+            "34-stations-35-controls-450-calls",
+        ),
+        (
             "y11-short",
             "T02",
             "tiny-q8-down",
-            vec!["verify", "p1"],
+            vec!["verify", "p1", "y06"],
             1,
             600000,
             "8192-blocks-256-experts-4-prompts-8-ids",
@@ -170,6 +188,11 @@ fn spec() -> Value {
         ),
     ] {
         cases.push(json!({"id":id,"target":target,"variant":variant,"depends":depends,"repeat":repeat,"timeout_ms":timeout,"expected":expected,"required":1,"injection":"none"}));
+    }
+    for c in &mut cases {
+        if c["id"] == "y07-norm" {
+            c["injection"] = json!("wrong-row-no-epsilon-bad-packet");
+        }
     }
     cases[1]["injection"] = json!("p1-six-fixed-negative-controls");
     for c in cases.iter_mut().filter(|c| {
@@ -190,7 +213,8 @@ fn spec() -> Value {
         4096,
         4223
     ],
-    "protocol": "tiny-prerequisites-v6",
+    "protocol": "tiny-prerequisites-v8",
+    "norm_reference":"85e07ec9b243cb47d10378a4c5a35bd8cea27363f21f6fcfcc1a7741294b53c5",
     "stable": "6e536ccc53afdf686653bf0b39f11b388c0518d20a5c1b9aab47a21082d3e7cd",
     "tools": {
         "audit_verify.py": "6b51327821ca670867d7de96684148edb45133b9041bf2982029012a6f09154f",
@@ -207,6 +231,12 @@ fn spec() -> Value {
         "reference/p1_ref.py": "004c34fa47bb1ae44da04a7a1558e64edcaf11f790312068453ff004513adff9",
         "reference/qualify_y03.py": "a15eea4f1e10c1b587c1b661aea1714376faf86baa6ba1c1bd6154672fb54ee9",
         "reference/workstation_q8.py":"c2a8c4585477076edde736ae5ac516d6fc5f60c166c0bd574972a391c1e6ae21",
+        "reference/workstation_norm.py":"f4d3d46128ab2d788c3cc720afc7bef0c8d71fa454f763a024b4654bff7f1781",
+        "reference/check_norm.py":"a9b725ffcaf6ed1095f3c5f39fb2ace5a4f91705a6b513fb504e89110c79b668",
+        "reference/norm_ref.py":"ca466a942d839ec42d3bfea654104759248ac701bd18968cdd0c8d17b9c062e1",
+        "reference/check_qsa.py":"3a8b7d8f6a961b2f849681e2cfed7d1040fb76c3b21b1da37cae73963248d0a3",
+        "reference/qsa_ref.py":"45166000d020a5b513bf2b9f8ca7b133c614d5b0556ca4dd6aa8ddd585fe1f6d",
+        "reference/workstation_views.py":"b6baacadaf68213ebb6b1669b3ddea49e3dcb4de95f41edcbd7fc6befbca73d8",
         "reference/quant.py": "3ef2de8423a249cb1c8781b55c3dfb6106905595592b55872eb804ffd1f6befb",
         "reference/quant_long.py": "19ba15c9e1d676ae85e532dee4319743d1949b813fd69929d9e5e41a11190a43",
         "reference/retention.py": "c88a2dd704f2fc6cfcf3eb6b77dcba27d5b83572105a71bfc064c51d3c98748b",

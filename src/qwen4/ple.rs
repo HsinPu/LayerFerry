@@ -145,7 +145,7 @@ impl Ple {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "cuda"))]
 impl Ple {
     pub(super) fn norms(&mut self) -> [&mut Rms; 3] {
         [

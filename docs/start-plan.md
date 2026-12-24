@@ -1,6 +1,8 @@
 # LayerFerry 開工計畫
 
-**dev.18 後的順序調整（規劃）**：見[多模型調整計畫](multi-model-plan.md)。先保留基準，再分批整理規格、註冊、執行與狀態邊界。Y06/Y07 可先準備測例，正式工作站驗收順序不變。首輪仍只實作 Qwen4。
+**dev.22–24** [工作站 v8 子集](cuda-lab.md#v028-dev24)：完成狀態與固定整圖檢查、Y06 CPU 轉換前視圖及 Y07 Embedding／RMSNorm。待補同檔 HC、RoPE、GDN、QSA、MoE、PLE、LM Head；Y06 的實際配置存活區間、算子後轉換與 GPU 布局仍另驗。
+
+**dev.19–dev.21**：已完成[規格、註冊與分段執行邊界](multi-model-plan.md#dev19dev21-實作與驗證)。下一批從 dev.22 狀態與 CUDA 布局檢查開始；之後回到同檔 Y06/Y07。正式工作站驗收順序不變。首輪仍只實作 Qwen4。
 
 **v0.2.8-dev.18** [工作站 v6 子集](cuda-lab.md#v028-dev18) 已串接 Y11 長例，原生五個失敗保留。後續補同檔 Y06/Y07 逐站與故障驗收，不能以 lib-test 或另支 GPU 實驗補票。
 

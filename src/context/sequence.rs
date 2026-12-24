@@ -1,13 +1,36 @@
 use super::{History, Kv, Recurrent};
 use crate::contract::Result;
 #[derive(Default, Clone)]
-pub(crate) struct Sequence {
+pub(crate) struct Session<T> {
     pub position: usize,
+    pub state: T,
+}
+pub(crate) trait Payload: Clone {
+    fn validate(&self, n: usize) -> Result<()>;
+}
+pub(crate) type Sequence = Session<TinyState>;
+#[derive(Default, Clone)]
+pub(crate) struct TinyState {
     pub ple: History,
     pub linear: [Recurrent; 6],
     pub indexed: [Kv; 2],
 }
-impl Sequence {
+impl Payload for TinyState {
+    fn validate(&self, n: usize) -> Result<()> {
+        if self
+            .linear
+            .iter()
+            .any(|s| s.conv.len() != 3 || s.memory.len() != 8 * 32 * 32)
+        {
+            return Err(crate::Error::compute("invalid GDN history length"));
+        }
+        for kv in &self.indexed {
+            kv.validate_at(n)?;
+        }
+        Ok(())
+    }
+}
+impl<P: Payload> Session<P> {
     // Check the scheduler's absolute range, not just agreement between two cache layers.
     pub fn commit_span<T>(
         &mut self,
@@ -32,17 +55,7 @@ impl Sequence {
         if self.position != n {
             return Err(crate::Error::compute("Tiny ticket cursor mismatch"));
         }
-        if self
-            .linear
-            .iter()
-            .any(|s| s.conv.len() != 3 || s.memory.len() != 8 * 32 * 32)
-        {
-            return Err(crate::Error::compute("invalid GDN history length"));
-        }
-        for kv in &self.indexed {
-            kv.validate_at(n)?;
-        }
-        Ok(())
+        self.state.validate(n)
     }
 
     /// Small CPU baseline: perform the entire chunk on private state, publish once.
@@ -56,6 +69,37 @@ impl Sequence {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn state_is_private_until_valid() {
+        #[derive(Clone, Default)]
+        struct Counter(usize);
+        impl Payload for Counter {
+            fn validate(&self, n: usize) -> Result<()> {
+                if self.0 == n {
+                    Ok(())
+                } else {
+                    Err(crate::Error::compute("stale state"))
+                }
+            }
+        }
+        let mut seq = Session::<Counter>::default();
+        assert!(
+            seq.commit_span(0, 1, |s| {
+                s.position = 1;
+                s.state.0 = 2;
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!((seq.position, seq.state.0), (0, 0));
+        seq.commit_span(0, 1, |s| {
+            s.position = 1;
+            s.state.0 = 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seq.state.0, 1);
+    }
     fn span(start: usize, rows: usize) -> Result<()> {
         Sequence::default().commit_span(start, rows, |_| Ok(()))
     }
@@ -73,7 +117,7 @@ mod tests {
     fn append(s: &mut Sequence) {
         let pos = s.position;
         s.position += 1;
-        for layer in &mut s.indexed {
+        for layer in &mut s.state.indexed {
             layer.keys.push([0.; 128]);
             layer.values.push([0.; 128]);
             layer.partial.push((pos, [0.; 128]));
@@ -98,13 +142,13 @@ mod tests {
                 append(s);
                 match fault {
                     0 => s.position = 0,
-                    1 => s.linear[4].memory.clear(),
-                    2 => s.linear[5].conv.clear(),
-                    3 => s.indexed[1].values.clear(),
-                    4 => s.indexed[0].keys.clear(),
-                    5 => s.indexed[1].groups.clear(),
-                    6 => s.indexed[0].partial[0].0 = 0,
-                    _ => s.indexed[1].partial.clear(),
+                    1 => s.state.linear[4].memory.clear(),
+                    2 => s.state.linear[5].conv.clear(),
+                    3 => s.state.indexed[1].values.clear(),
+                    4 => s.state.indexed[0].keys.clear(),
+                    5 => s.state.indexed[1].groups.clear(),
+                    6 => s.state.indexed[0].partial[0].0 = 0,
+                    _ => s.state.indexed[1].partial.clear(),
                 }
                 Ok(())
             });
@@ -116,7 +160,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        seq.linear[1].conv.clear();
+        seq.state.linear[1].conv.clear();
         let r = seq.commit_span(5, 1, |_| -> Result<()> { panic!("corrupt input used") });
         assert!(r.is_err());
     }
@@ -125,15 +169,15 @@ mod tests {
         let mut s = Sequence::default();
         let failed = s.commit::<()>(|next| {
             next.position += 1;
-            next.ple.advance(7);
-            next.linear[0].memory[0] = 2.;
-            next.indexed[0].keys.push([1.; 128]);
+            next.state.ple.advance(7);
+            next.state.linear[0].memory[0] = 2.;
+            next.state.indexed[0].keys.push([1.; 128]);
             Err(crate::Error::compute("injected"))
         });
         assert!(failed.is_err());
         assert_eq!(s.position, 0);
-        assert!(s.indexed[0].keys.is_empty());
-        assert_eq!(s.linear[0].memory[0], 0.);
-        assert_eq!(s.ple.advance(42), [42, 248044, 248044]);
+        assert!(s.state.indexed[0].keys.is_empty());
+        assert_eq!(s.state.linear[0].memory[0], 0.);
+        assert_eq!(s.state.ple.advance(42), [42, 248044, 248044]);
     }
 }

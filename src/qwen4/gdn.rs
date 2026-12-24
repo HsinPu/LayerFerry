@@ -140,7 +140,7 @@ impl Linear {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "cuda"))]
 impl Linear {
     pub(super) fn norm(&mut self) -> &mut Rms {
         &mut self.gamma

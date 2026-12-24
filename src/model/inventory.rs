@@ -19,7 +19,7 @@ pub(super) fn role(key: &str) -> Result<&'static str> {
         _ => Err(Error::mismatch("unknown tensor family")),
     }
 }
-fn transform(t: &Tensor, role: &str) -> &'static str {
+pub(super) fn transform(t: &Tensor, role: &str) -> &'static str {
     let k = t.name.as_str();
     if role != "text" {
         "inactive"

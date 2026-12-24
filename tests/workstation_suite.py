@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 A = runpy.run_path(str(HERE / "audit_verify.py"))
 require, encode, read, parse = A["require"], A["encode"], A["read"], A["parse"]
-SPEC = "0e051e8af43b637de38708b43eeb7f2da0937c253fdc26bf4e254ea7c858aebd"
+SPEC = "a93ef2913987046ba5e16d84cda8df5b2150aededc26703e542856282b0d6d45"
 
 
 def sha(raw):
@@ -47,7 +47,7 @@ def validate(p, exe):
         sha(encode(spec)) == p["spec_sha256"] == SPEC and binary == p["exe_sha256"], "build or spec"
     )
     require(
-        env["version"] == "0.2.8-dev.18"
+        env["version"] == "0.2.8-dev.24"
         and env["target"] == "x86_64-pc-windows-msvc"
         and env["features"] == ["cuda"],
         "target",
@@ -461,6 +461,54 @@ def long_q8(base, folder, p):
     }
 
 
+def view_result(out, p):
+    verifier = runpy.run_path(str(HERE / "reference/workstation_views.py"))
+    return verifier["check"](parse(read(out / "y06.log")), p)
+
+
+def norm_result(exe, base, out, p):
+    folder = out / "y07-norm"
+    report = parse(read(folder / "report.json"))
+    require(
+        report["exe"] == p["exe_sha256"]
+        and report["reference"] == p["spec"]["norm_reference"]
+        and report["checker"] == p["spec"]["tools"]["reference/workstation_norm.py"]
+        and report["frame"] == pin(folder / "frame.bin"),
+        "Y07 identity",
+    )
+    rc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-X",
+            "utf8",
+            HERE / "reference/workstation_norm.py",
+            exe,
+            base,
+            folder,
+            "audit",
+        ],
+        cwd=ROOT,
+        env=dict(os.environ, CUDA_VISIBLE_DEVICES="-1", HF_HUB_OFFLINE="1"),
+        timeout=180,
+        capture_output=True,
+        check=False,
+    )
+    require(
+        report["status"] in ("PASS", "FAIL")
+        and rc.returncode == int(report["status"] == "FAIL")
+        and rc.stdout.strip() == f"{report['status']} 34 35 450".encode(),
+        "Y07 replay",
+    )
+    return {
+        "status": report["status"],
+        "stations": len(report["stations"]),
+        "controls": len(report["controls"]),
+        "calls": sum(x["calls"] for x in report["stations"].values()),
+        "first": report["first"],
+    }
+
+
 def summarize(exe, base, out):
     p = parse(read(out / "plan.json"))
     require(p == discover(exe), "stale plan")
@@ -511,6 +559,7 @@ def summarize(exe, base, out):
             "exit": int(bool(failed)),
         }
     files = {}
+    norms = norm_result(exe, base, out, p)
     long_result = long_q8(base, out / "y11-long", p)
     size = 0
     for path in sorted(out.rglob("*")):
@@ -530,12 +579,15 @@ def summarize(exe, base, out):
         "verify": proof,
         "p1": "PASS",
         "y11_long": long_result,
+        "y07_norm": norms,
+        "y06": view_result(out, p),
         "y11_short": q8_result(out / "y11-short", p),
         "references": refs,
         "selectors": modes,
         "files": files,
         "status": "FAIL"
-        if long_result["exit"]
+        if norms["status"] != "PASS"
+        or long_result["exit"]
         or any(x["exit"] for x in modes.values())
         or not all(x["candidate"] == "PASS" for x in refs.values())
         else "SUBSET_PASS",
@@ -606,6 +658,14 @@ def execute(exe, base, out):
     require(
         run("p1", py + [HERE / "reference/check_p1.py", "--out", out / "p1"], 300) == 0, "P1 failed"
     )
+    require(run("y06", [exe, "lab", "y06", "views"], 120) == 0, "Y06 capture failed")
+    view_result(out, p)
+    norm_exit = run(
+        "y07-norm",
+        py + [HERE / "reference/workstation_norm.py", exe, base, out / "y07-norm", "run"],
+        180,
+    )
+    require(norm_exit == int(parse(read(out / "y07-norm/report.json"))["status"] == "FAIL"), "Y07 exit")
     require(
         run("y11-short", py + [HERE / "reference/workstation_q8.py", exe, out / "y11-short"], 600) == 0,
         "Y11 short failed",

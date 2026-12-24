@@ -1,7 +1,8 @@
-use super::{TinyEngine, sampler::argmax};
+use super::{TinyEngine, architecture::Architecture, sampler::argmax};
+#[cfg(test)]
+use crate::context::Sequence;
 use crate::{
     Error, Result,
-    context::Sequence,
     contract::event::CANCELLED,
     model::profiles::{STOPS, VOCAB},
     qwen4::RowTrace,
@@ -97,7 +98,7 @@ impl TinyEngine {
         if let Some(case) = diagnostic.as_ref() {
             case.validate(request)?;
         }
-        let mut seq = Sequence::default();
+        let mut seq = self.graph.new_state();
         let mut forwards = 0;
         let mut cursor = 0;
         let mut generated = Vec::new();
@@ -112,17 +113,19 @@ impl TinyEngine {
             #[cfg(test)]
             let mut verified = 0;
             let logits = seq.commit_span(cursor, chunk.len(), |s| {
-                let mut x = [0.; 32];
-                for (i, &token) in chunk.iter().enumerate() {
-                    running()?;
-                    #[cfg(test)]
-                    if let Some(refs) = diagnostic.as_ref().and_then(|case| case.prefixes) {
+                #[cfg(test)]
+                if let Some(refs) = diagnostic.as_ref().and_then(|case| case.prefixes) {
+                    for (i, token) in chunk.iter().enumerate() {
                         let reference = refs
                             .get(s.position)
                             .ok_or_else(|| Error::compute("unexpected row"))?;
                         let mut row = RowTrace::default();
-                        x = self.graph.row(token, s, Some(&mut row))?;
-                        let scores = self.graph.project(&x, Some(&mut row))?;
+                        let scores = self.graph.forward_span(
+                            s,
+                            std::slice::from_ref(token),
+                            Some(&mut row),
+                            running,
+                        )?;
                         diagnostics::compare_row(reference, &row, &scores)?;
                         verified += 1;
                         if i + 1 == chunk.len() {
@@ -132,18 +135,9 @@ impl TinyEngine {
                             running()?;
                             return Ok(scores);
                         }
-                        continue;
                     }
-                    let capture = if i + 1 == chunk.len() {
-                        trace.as_mut()
-                    } else {
-                        None
-                    };
-                    x = self.graph.row(token, s, capture)?;
                 }
-                let logits = self.graph.project(&x, trace.as_mut())?;
-                running()?;
-                Ok(logits)
+                self.graph.forward_span(s, chunk, trace.as_mut(), running)
             })?;
             cursor += chunk.len();
             forwards += 1;

@@ -1,6 +1,6 @@
 # LayerFerry 多模型調整計畫
 
-**決策：先讓 Qwen4 的規格與執行核心分開，等第二個架構有實際案例再擴充介面。** 版本號為建議切分，尚未實作。首輪仍依 [架構提案](architecture.md) 限定單程序單一活動模型，不增加模型來源、不做動態外掛或多模型同時常駐。
+**決策：先讓 Qwen4 的規格與執行核心分開，等第二個架構有實際案例再擴充介面。** dev.19 已加入內部規格核對；dev.20 已加入靜態註冊，能力檢查在開檔前，實檔仍須驗證。dev.21 已將圖建立、狀態初始化與一段計算（含末列投影）接入靜態 `Architecture` 介面。dev.22 將 `Session<P>` 的位置與提交控制獨立於 `TinyState`，並以 sm_75、架構、形狀與 BF16 規格限制固定整圖入口。實際權重與打包區塊仍核摘要。首輪仍依 [架構提案](architecture.md) 限定單程序單一活動模型，不增加模型來源、不做動態外掛或多模型同時常駐。
 
 ## 哪些變更需要新架構？
 
@@ -20,6 +20,24 @@
 | 5．回歸 Qwen4 主線 | 可從第 1 批平行準備 Y06/Y07 測例；每批完成後再以當版工作站 EXE 重跑。依 [開工順序](start-plan.md) 補前置、T03、T04、T05–T09，再做正式雙片 35B 的來源、分詞、配置與推論驗收。 | 沒有前置資格不得進正式 T03；分卡實驗不是雙卡協同。35B 需自己的尺寸、權重布局、容量及數值證據。 |
 
 **後續模型未定，不排入開發順序。** 目前只預留多模型擴充能力，不指定候選模型、架構或優先順序。等使用者選定後，再按實際需求另案規劃與驗收。
+
+## dev.19–dev.21 實作與驗證
+
+- dev.19：`src/model/config.rs` 內部 `ModelConfig` 與 `ArchitectureId`。驗檔核對文字維度、專家、頭數與分層角色。保留固定詞彙和停止 ID，檢查 embedding 容量與位置加法溢位。4096、128、512 是實驗上限，不是模型的理論上下文。
+- dev.20：`src/model/registry.rs` 只登錄 `tiny-qwen4-v1`。依序查詢唯一條目、檢查來源檔名順序與規劃資格、確認後端，再進入載入回呼。測試以回呼計數證明拒絕不觸發載入。名稱相同不證明檔案相同；實體檔案、內容與布局仍由原驗證器把關。`cuda` 建置的受限實驗不授予一般 CUDA 執行能力。
+- dev.21：`src/runtime/architecture.rs` 將 `ActiveGraph` 靜態綁定到 `Qwen4Graph`，封裝圖建構、每請求的新狀態、分段執行與末列投影。`TinyEngine` 保留 API；執行器管理提交、取消與採樣。真實三檔測試在第二個 token 前及投影後取消，檢查狀態未提交；重試比對逐列完整 logits 與追蹤。`Sequence` 和 `RowTrace` 仍是 Tiny 專用，沒有動態插件或第二架構。
+
+從專案根啟動 PowerShell，依序執行並檢查每一步結束碼；篩選結果須包含具名測試。
+
+```powershell
+. ./.local/activate.ps1
+cargo test --release --frozen --no-default-features --lib model::config
+cargo test --release --frozen --no-default-features --lib model::registry
+cargo test --release --frozen --no-default-features --lib boundary_rollback_and_retry -- --ignored
+cargo test --release --frozen --test tiny -- --ignored
+```
+
+完整重跑沿用 [dev.18 工作站方法](cuda-lab.md#v028-dev18)，替換為各自的新目錄與對應版本 EXE，分開保存摘要。相容性比對以 `d2e8737` 的 CPU 與工作站建置各自作基準：單 ID 42 生成八步、含分隔符的多 ID、詞彙邊界與兩種無效請求。比較完整 CLI 輸出與退出碼，不以文字語意判斷。
 
 ## 每批驗收與回退
 

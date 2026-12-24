@@ -92,7 +92,7 @@ fn devices() -> Result<(i32, Vec<Device>)> {
     Ok((version, list))
 }
 
-struct Context(cu::CUcontext);
+struct Context(cu::CUcontext, #[cfg(feature = "cuda-graph-lab")] (i32, i32));
 impl Context {
     fn open(device: &Device) -> Result<Self> {
         if device.cc != (7, 5) {
@@ -103,7 +103,11 @@ impl Context {
         unsafe {
             check(cu::cuCtxCreate_v2(&mut ctx, 0, device.raw))?;
         }
-        Ok(Self(ctx))
+        Ok(Self(
+            ctx,
+            #[cfg(feature = "cuda-graph-lab")]
+            device.cc,
+        ))
     }
     fn close(mut self) -> Result<()> {
         let raw = std::mem::replace(&mut self.0, ptr::null_mut());

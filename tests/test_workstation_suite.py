@@ -44,7 +44,7 @@ class Identity(unittest.TestCase):
             self.skipTest("opt in with the workstation EXE path")
         exe = Path(sys.argv[1])
         plan = json.loads(subprocess.check_output([exe, "lab", "cuda", "plan"]))
-        self.assertEqual(plan["spec"]["protocol"], "tiny-prerequisites-v6")
+        self.assertEqual(plan["spec"]["protocol"], "tiny-prerequisites-v8")
         cases = {c["id"]: c for c in plan["spec"]["cases"]}
         for mode in ["native", "stable"]:
             self.assertIn("y12-" + mode, cases[mode]["depends"])
@@ -52,10 +52,13 @@ class Identity(unittest.TestCase):
             self.assertEqual(cases["rust-y03-" + mode]["depends"], ["y03-" + mode])
             self.assertEqual(cases["rust-y03-short-" + mode]["depends"], ["y03-short-" + mode])
         self.assertEqual(plan["spec"]["short_chunks"], [1, 4, 8, 32])
-        self.assertEqual(cases["y11-short"]["depends"], ["verify", "p1"])
+        self.assertEqual(cases["y11-short"]["depends"], ["verify", "p1", "y06"])
         self.assertIn("reference/workstation_q8.py", plan["spec"]["tools"])
         self.assertEqual(cases["y11-long"]["depends"], ["y11-short"])
         self.assertEqual(set(plan["spec"]["q8_long"]), {"native", "stable"})
+        self.assertEqual(cases["y06"]["depends"], ["verify"])
+        self.assertIn("y06", cases["y11-short"]["depends"])
+        self.assertEqual(cases["y07-norm"]["depends"], ["y06"])
         m["validate"](plan, exe)
         for path, value in [
             ("exe_sha256", "0" * 64),

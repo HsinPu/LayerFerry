@@ -40,8 +40,9 @@ impl Output {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "cuda"))]
 impl Output {
+    #[cfg(test)]
     pub(super) fn test_mix(&self) -> &Mix {
         &self.mix
     }

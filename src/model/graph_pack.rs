@@ -152,11 +152,30 @@ impl Table<'_> {
         Ok(out)
     }
 }
-pub(crate) fn load() -> Result<Vec<Vec<u8>>> {
-    source(
+// This cubin is not a generic inference backend. Reject incompatible ABI inputs
+// before opening the weights or allocating any model buffers.
+fn admit(config: &Value, cc: (i32, i32)) -> Result<()> {
+    let text = &config["text_config"];
+    if cc != (7, 5)
+        || config["model_type"] != "qwen4_moe"
+        || text["hidden_size"] != 8
+        || text["num_hidden_layers"] != 8
+        || text["vocab_size"] != 248320
+        || text["dtype"] != "bfloat16"
+    {
+        return Err("unsupported Tiny graph architecture, shape, precision or device".into());
+    }
+    Ok(())
+}
+pub(crate) fn load(cc: (i32, i32)) -> Result<Vec<Vec<u8>>> {
+    let config = source(
         "config.json",
         3254,
         "d864ee062748b00ce306055bacb6abb1f9eee2d4d2d47e44cd2493c27b621c81",
+    )?;
+    admit(
+        &serde_json::from_slice(&config).map_err(|e| e.to_string())?,
+        cc,
     )?;
     source(
         "generation_config.json",
@@ -203,6 +222,25 @@ pub(crate) fn load() -> Result<Vec<Vec<u8>>> {
 mod tests {
     use super::*;
     #[test]
+    fn reject_incompatible_layout() {
+        let cfg = serde_json::json!({"model_type":"qwen4_moe","text_config":{"hidden_size":8,"num_hidden_layers":8,"vocab_size":248320,"dtype":"bfloat16"}});
+        assert!(admit(&cfg, (7, 5)).is_ok());
+        assert!(admit(&cfg, (7, 0)).is_err());
+        for (key, v) in [
+            ("hidden_size", serde_json::json!(16)),
+            ("num_hidden_layers", serde_json::json!(9)),
+            ("vocab_size", serde_json::json!(0)),
+            ("dtype", serde_json::json!("q8")),
+        ] {
+            let mut bad = cfg.clone();
+            bad["text_config"][key] = v;
+            assert!(admit(&bad, (7, 5)).is_err());
+        }
+        let mut bad = cfg;
+        bad["model_type"] = serde_json::json!("other");
+        assert!(admit(&bad, (7, 5)).is_err());
+    }
+    #[test]
     fn wrong_length_and_digest() {
         assert!(verify(&[], 1, "invalid").is_err());
         assert!(verify(&[0], 1, "invalid").is_err());
@@ -210,6 +248,6 @@ mod tests {
     #[test]
     #[ignore = "fixed Tiny sources"]
     fn all_graph_weights() {
-        assert_eq!(load().unwrap().len(), 17);
+        assert_eq!(load((7, 5)).unwrap().len(), 17);
     }
 }

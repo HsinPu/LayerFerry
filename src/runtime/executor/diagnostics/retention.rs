@@ -213,14 +213,14 @@ fn z06_logical_history() {
         let prefix = scores.len() + 6 * (8192 + 1536) + 9 * 32;
         assert_eq!(packet.len(), 4 * (prefix + 2 * (2 * 7 + 1 + 3) * 128));
         let mut dirty = s.clone();
-        dirty.indexed[0].keys[0][19] += 0.01;
+        dirty.state.indexed[0].keys[0][19] += 0.01;
         let actual = payload(&dirty, scores)?;
         let offset = (prefix + 19) * 4;
         assert_ne!(&actual[offset..offset + 4], &packet[offset..offset + 4]);
-        dirty.indexed[1].partial[0].0 += 1;
+        dirty.state.indexed[1].partial[0].0 += 1;
         assert!(payload(&dirty, scores).is_err());
         let mut bad = s.clone();
-        bad.indexed[1].groups.clear();
+        bad.state.indexed[1].groups.clear();
         assert!(payload(&bad, scores).is_err());
         Ok(())
     })

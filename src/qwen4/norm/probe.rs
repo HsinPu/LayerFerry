@@ -1,4 +1,4 @@
-//! Test-only replay. Use the actual loaded norm at each site, not a second graph.
+//! Fixed test and workstation replay. Use the actual loaded norm at each site, not a second graph.
 use super::*;
 use crate::{
     context::Sequence,

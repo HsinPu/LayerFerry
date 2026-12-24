@@ -1,5 +1,9 @@
 # LayerFerry
 
+**v0.2.8-dev.24** [工作站 Y06 與 Y07 首批](docs/cuda-lab.md#v028-dev24)：分離提交與 Tiny 狀態，核對 CPU 權重載入、Embedding 和 34 個 RMSNorm 站。未新增模型或核發 T03。
+
+**v0.2.8-dev.21** [多模型擴充準備](docs/multi-model-plan.md#dev19dev21-實作與驗證)：內部模型描述、靜態註冊與分段計算介面。仍只接受固定 Tiny Qwen4，未增加模型、CLI 參數或 CUDA 一般推論。
+
 **v0.2.8-dev.18** [工作站 Y11 長例](docs/cuda-lab.md#v028-dev18)：同檔 CPU 混合精度固定續段與自由生成，穩定 261/261、原生 256/261。未放行正式 T03。
 
 **v0.2.8-dev.17** [工作站 Y11 短例](docs/cuda-lab.md#v028-dev17)：僅八層路由專家 down 量化為 Q8_0；固定 CPU 實驗，不改一般推論或 GPU 整圖。

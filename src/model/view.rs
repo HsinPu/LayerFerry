@@ -40,6 +40,8 @@ impl VerifiedModel {
 /// Every active key is removed exactly once. The header digest and inventory
 /// bind axis order as well as length, before any data can become executable.
 pub(crate) struct Weights<'a> {
+    #[cfg(feature = "cuda")]
+    pub(super) audit: Option<&'a mut Vec<serde_json::Value>>,
     file: &'a Lease,
     remaining: BTreeMap<&'a str, &'a Tensor>,
     clock: &'a Clock,
@@ -57,6 +59,8 @@ impl<'a> Weights<'a> {
             return Err(Error::mismatch("text tensor count"));
         }
         Ok(Self {
+            #[cfg(feature = "cuda")]
+            audit: None,
             file: &model.files[2],
             remaining,
             clock,
@@ -102,6 +106,10 @@ impl<'a> Weights<'a> {
         if !out.iter().all(|v| v.is_finite()) {
             return Err(Error::nonfinite(format!("invalid weight {name}")));
         }
+        #[cfg(feature = "cuda")]
+        if let Some(log) = self.audit.as_mut() {
+            super::y06::expanded(log, t, &out)?;
+        }
         Ok(out)
     }
     pub fn integers<const N: usize>(&mut self, name: &str) -> Result<[i64; N]> {
@@ -109,6 +117,10 @@ impl<'a> Weights<'a> {
         self.reserve(t.span.bytes())?;
         let mut bytes = vec![0; N * 8];
         self.file.read_at(t.span.start, &mut bytes, self.clock)?;
+        #[cfg(feature = "cuda")]
+        if let Some(log) = self.audit.as_mut() {
+            super::y06::record(log, t, &bytes, 8, 0)?;
+        }
         Ok(std::array::from_fn(|i| {
             i64::from_le_bytes(bytes[8 * i..8 * i + 8].try_into().unwrap())
         }))
@@ -119,6 +131,10 @@ impl<'a> Weights<'a> {
         for (i, part) in rows.as_chunks_mut::<144>().0.iter_mut().enumerate() {
             let t = self.take(&format!("{SHARD}{i}.weight"), Kind::BF16, &[72, 1])?;
             self.file.read_at(t.span.start, part, self.clock)?;
+            #[cfg(feature = "cuda")]
+            if let Some(log) = self.audit.as_mut() {
+                super::y06::record(log, t, part, 2, i * 144)?;
+            }
         }
         if hex(&hash(&rows)) != "bb517bb5ec8c5f07cb098fc6915df0a071901fa69bd9753781692676f6fa9a15" {
             return Err(Error::mismatch("numeric PLE shard order"));

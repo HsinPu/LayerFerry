@@ -40,7 +40,7 @@ def main(exe, out):
                 row["device"] == gpu
                 and row["context_released"] is True
                 and row["action"] == "ops"
-                and row["version"] == "0.2.8-dev.18",
+                and row["version"] == "0.2.8-dev.24",
                 "identity",
             )
             cases = row["result"]["cases"]

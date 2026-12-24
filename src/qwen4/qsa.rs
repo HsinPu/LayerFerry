@@ -203,7 +203,7 @@ impl Indexed {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "cuda"))]
 impl Indexed {
     pub(super) fn norms(&mut self) -> [&mut Rms; 4] {
         [

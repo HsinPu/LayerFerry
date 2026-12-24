@@ -1,6 +1,6 @@
 //! Tiny Z01: the tensor role, not its values or length, determines the transform.
 use super::Params;
-#[cfg(test)]
+#[cfg(any(test, feature = "cuda"))]
 mod probe;
 use crate::{Error, Result, cpu};
 
@@ -36,16 +36,16 @@ impl Role {
 pub(super) struct Rms {
     role: Role,
     gamma: Vec<f32>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "cuda"))]
     key: String,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "cuda"))]
     samples: Option<Box<std::sync::Mutex<probe::Samples>>>,
 }
 impl Rms {
     pub(super) fn load(p: &mut Params, role: Role) -> Result<Self> {
         let (name, width, _) = role.spec();
         let op = Self::from_raw(role, p.weight(name, &[width as u64])?)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "cuda"))]
         let op = Self {
             key: format!(
                 "{}.{name}",
@@ -67,15 +67,15 @@ impl Rms {
         Ok(Self {
             role,
             gamma: raw,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "cuda"))]
             key: String::new(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "cuda"))]
             samples: None,
         })
     }
     pub(super) fn apply(&self, x: &mut [f32]) -> Result<()> {
         let (name, _, group) = self.role.spec();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "cuda"))]
         let before = self.samples.as_ref().map(|s| (s, x.to_vec()));
         cpu::norm(x, &self.gamma, group).map_err(|mut e| {
             e.reason = match (self.role, e.code) {
@@ -85,7 +85,7 @@ impl Rms {
             };
             e
         })?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "cuda"))]
         if let Some((samples, input)) = before {
             let mut samples = samples.lock().unwrap();
             samples.x.push(input);

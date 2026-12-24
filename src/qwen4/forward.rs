@@ -74,7 +74,7 @@ impl Qwen4Graph {
                     .apply(
                         &mut x,
                         id,
-                        &mut s.ple,
+                        &mut s.state.ple,
                         #[cfg(test)]
                         trace.as_deref_mut().map(|t| &mut t.ple),
                         #[cfg(test)]
@@ -88,12 +88,13 @@ impl Qwen4Graph {
             }
             let (a, ga) = layer.attn_mix.input(&x).map_err(at_layer)?;
             let (y, rows) = match &layer.attention {
-                Attention::Linear(j, op) => {
-                    (op.forward(&a, &mut s.linear[*j]).map_err(at_layer)?, None)
-                }
+                Attention::Linear(j, op) => (
+                    op.forward(&a, &mut s.state.linear[*j]).map_err(at_layer)?,
+                    None,
+                ),
                 Attention::Indexed(j, op) => {
                     let (out, rows) = op
-                        .forward(&a, s.position, &mut s.indexed[*j])
+                        .forward(&a, s.position, &mut s.state.indexed[*j])
                         .map_err(at_layer)?;
                     (out, Some(rows))
                 }

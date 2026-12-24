@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SMI = Path("C:/Windows/System32/nvidia-smi.exe")
-VERSION = "0.2.8-dev.18"
+VERSION = "0.2.8-dev.24"
 
 
 def require(ok, msg):

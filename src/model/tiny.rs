@@ -13,6 +13,8 @@ pub(super) fn config(cfg: &[u8], generation: &[u8]) -> Result<()> {
     let c = parse(cfg)?;
     let g = parse(generation)?;
     let t = &c["text_config"];
+    let profile = super::config::ModelConfig::tiny();
+    profile.validate().map_err(Error::mismatch)?;
     if c["architectures"] != json!(["Qwen4MoeForConditionalGeneration"])
         || c["model_type"] != "qwen4_moe"
         || t["model_type"] != "qwen4_moe_text"
@@ -26,13 +28,13 @@ pub(super) fn config(cfg: &[u8], generation: &[u8]) -> Result<()> {
         return Err(Error::mismatch("Tiny text or generation profile"));
     }
     for (name, want) in [
-        ("hidden_size", 8),
+        ("hidden_size", profile.hidden),
         ("hc_count", 4),
         ("hc_lowrank", 4),
-        ("vocab_size", VOCAB),
-        ("num_hidden_layers", 8),
-        ("num_experts", 32),
-        ("num_experts_per_tok", 8),
+        ("vocab_size", profile.vocab),
+        ("num_hidden_layers", profile.roles.len()),
+        ("num_experts", profile.experts),
+        ("num_experts_per_tok", profile.top_k),
         ("moe_intermediate_size", 128),
         ("shared_expert_intermediate_size", 128),
         ("linear_num_key_heads", 4),
@@ -40,8 +42,8 @@ pub(super) fn config(cfg: &[u8], generation: &[u8]) -> Result<()> {
         ("linear_key_head_dim", 32),
         ("linear_value_head_dim", 32),
         ("linear_conv_kernel_dim", 4),
-        ("num_attention_heads", 16),
-        ("num_key_value_heads", 2),
+        ("num_attention_heads", profile.heads),
+        ("num_key_value_heads", profile.kv_heads),
         ("head_dim", 64),
         ("indexer_n_heads", 4),
         ("indexer_kv_heads", 1),
@@ -58,9 +60,9 @@ pub(super) fn config(cfg: &[u8], generation: &[u8]) -> Result<()> {
         }
     }
     let valid = t["layer_types"].as_array().is_some_and(|v| {
-        v.len() == 8
-            && v.iter().enumerate().all(|(i, x)| {
-                x == &Value::from(if i % 4 == 3 {
+        v.len() == profile.roles.len()
+            && v.iter().zip(profile.roles).all(|(x, role)| {
+                x == &Value::from(if *role == super::config::Role::Indexed {
                     "indexed_attention"
                 } else {
                     "linear_attention"

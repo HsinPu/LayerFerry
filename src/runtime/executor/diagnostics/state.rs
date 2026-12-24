@@ -3,28 +3,32 @@ use serde_json::json;
 
 pub(super) fn compare(a: &Sequence, b: &Sequence) {
     assert_eq!(a.position, b.position);
-    for (i, (left, right)) in a.linear.iter().zip(&b.linear).enumerate() {
+    for (i, (left, right)) in a.state.linear.iter().zip(&b.state.linear).enumerate() {
         assert!(left.conv == right.conv, "GDN {i} convolution");
         assert!(left.memory == right.memory, "GDN {i} recurrence");
     }
-    for (i, (left, right)) in a.indexed.iter().zip(&b.indexed).enumerate() {
+    for (i, (left, right)) in a.state.indexed.iter().zip(&b.state.indexed).enumerate() {
         assert!(left.keys == right.keys, "QSA {i} keys");
         assert!(left.values == right.values, "QSA {i} values");
         assert!(left.groups == right.groups, "QSA {i} groups");
         assert!(left.partial == right.partial, "QSA {i} tail");
     }
-    assert!(a.ple.conv == b.ple.conv);
-    assert_eq!(a.ple.clone().advance(42), b.ple.clone().advance(42));
+    assert!(a.state.ple.conv == b.state.ple.conv);
+    assert_eq!(
+        a.state.ple.clone().advance(42),
+        b.state.ple.clone().advance(42)
+    );
 }
 
 // Emit only from the opt-in test binary, after commit. No state files or CLI flags.
 fn emit(seq: &Sequence, trace: &RowTrace) {
     let gdn: Vec<_> = seq
+        .state
         .linear
         .iter()
         .map(|s| json!({"conv":s.conv.as_flattened(),"memory":s.memory}))
         .collect();
-    let qsa:Vec<_>=seq.indexed.iter().map(|s|json!({
+    let qsa:Vec<_>=seq.state.indexed.iter().map(|s|json!({
         "keys":s.keys.as_flattened(),"values":s.values.as_flattened(),"groups":s.groups.as_flattened(),
         "positions":s.partial.iter().map(|x|x.0).collect::<Vec<_>>(),
         "tail":s.partial.iter().flat_map(|x|x.1).collect::<Vec<_>>()
@@ -51,7 +55,7 @@ fn state_boundaries() {
             .unwrap();
         let n = pos + 1;
         assert_eq!(seq.position, n);
-        for kv in &seq.indexed {
+        for kv in &seq.state.indexed {
             assert_eq!(
                 (
                     kv.keys.len(),

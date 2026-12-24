@@ -22,7 +22,8 @@ impl ModelReader {
     pub(crate) fn inspect(dir: &Path, t: &Tracker, clock: &Clock) -> Result<Self> {
         clock.check()?;
         let open = |name: &str| Lease::open(&dir.join(name), t, true);
-        let files = [open(CONFIG)?, open(GENERATION)?, open(WEIGHTS)?];
+        let [config, generation, weights] = super::registry::SOURCE;
+        let files = [open(config)?, open(generation)?, open(weights)?];
         for (i, file) in files.iter().enumerate() {
             if files[..i].iter().any(|p| p.id == file.id) {
                 return Err(Error::mismatch("duplicate physical source"));
