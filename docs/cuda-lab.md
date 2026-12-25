@@ -1,5 +1,38 @@
 # CUDA 隔離實驗
 
+## v0.2.8-dev.48.4
+
+工作站規格 v36。Z07 讀取選列時，完整組必須四列齊全，尚未成組的應見尾列也不能漏。結構破損不得記為數值 FAIL；合法完整組選錯則照原規則保留一次實測差異及下游受阻，不修改容差。
+
+原生 QSA 的共用輸出檢查涵蓋整個封存批次及各診斷實際讀取的釘選來源；特別核對穩定 FP32、穩定 Q8 與尾鍵目錄解析後的位置。只讀稽核不寫入。用拋棄式完整組／殘缺組控制與暫存 Windows junction 回歸，再執行新版同檔重驗；不提升 T02、T03 或發布資格。
+
+## v0.2.8-dev.48.3
+
+工作站規格 v35。Z07 子程序成功退出後，尾鍵或選列與獨立參考不符時，保留實測 FAIL 和可定位的差異。原生尾鍵可另跑診斷，但該格的有效狀態為 BLOCKED，`blocked_by` 指向 Z07。原始觀察由稽核重算；數值失敗退出 1，缺列、格式錯誤或證據不完整仍退出 4。T09 以同套件各批的實測 PASS／FAIL 判斷 FLAKY；受阻狀態保持受阻，未執行的項目不投票。
+
+原生 QSA 三個寫入入口共用新輸出路徑檢查，解析參考批根及釘選葉目錄，包含 Windows junction。工作站啟動先解析實際 EXE 並核對指紋，與後續子程序採用同一路徑；不變更推論路徑、容差或 CUDA 裝置條件。
+
+先跑 `tests/test_workstation_suite.py <同版EXE>` 與兩個 QSA 回歸測試，再用新目錄重跑下節同版工作站命令。以完整回執目錄跑矩陣及 T09 測試；再用已留的外部摘要重跑 `--t09`。Z07 的數值差異控制使用拋棄式證據，不修改參考或已封存批次。正式 T02、T03、release 均不由這個子集放行。
+
+## v0.2.8-dev.45
+
+Windows x64、固定 Tiny Qwen4 三檔、`cuda` 工作站 EXE。沿用 dev.42 的外部參考、兩套 Y12 安裝、CPU 子程序及兩張 RTX 2080 Ti 的可見集合。逐卡八步是另跑的實驗。各版本使用相符的 EXE 與腳本。
+
+- dev.43：`workstation_matrix.py` 逐一核對 36 個必要案例、重複數、證據索引與有向依賴。Z07 先於原生尾鍵。相依項不通過時，`observed` 保留真實診斷，`status` 只能是 BLOCKED，`blocked_by` 指向直接上游。缺檔、重複、循環及未知案例均拒絕。
+- dev.44：`--rerun PRIOR_JOB PIN` 在不同的新目錄完整執行，保留原套件、目錄路徑、磁碟及檔案 ID、外部摘要、狀態和嘗試順序。每條顯式鏈最多 16 個前身；不重用任何成功子項，不自動搜尋其他獨立輸出。稽核逐批重算，再檢查撤銷與摘要。`--revoke PIN REASON` 僅供明確授權撤銷該批，原因限 `damaged`、`invalid`、`withdrawn`；待發布標記亦拒絕使用。原證據不覆寫，依賴舊批的鏈重驗時一併失效。不保證管理員刪除所有撤銷記錄後仍可檢出。
+- dev.45：`--t09 PIN` 只讀稽核，輸出 JSON，將目前各格狀態、整條鏈各次失敗、第一個失敗（按批次及明列順序）、受阻及同一格成敗交錯 FLAKY 分開。退出 1 是有數值失敗，3 是僅受阻，4 是證據或執行異常。即使子集退出 0，仍不開啟正式 T03 或 release。不得把穩定模式當作原生相容。
+
+```powershell
+& $py -I -X utf8 tests/workstation_suite.py $exe $base "$job/v45"
+# 取該版首次執行的 AUDIT OK 外部摘要為 $pin。報告不可寫入被稽核目錄。
+& $py -I -X utf8 tests/workstation_suite.py $exe $base "$job/v45" --t09 $pin
+& $py -I tests/test_workstation_matrix.py "$job/v45"
+& $py -I tests/test_workstation_batches.py
+& $py -I tests/test_workstation_t09.py "$job/v45"
+# 另跑完整診斷時，選擇未建立的同層新目錄：
+& $py -I -X utf8 tests/workstation_suite.py $exe $base "$job/v45-retry" --rerun "$job/v45" $pin
+```
+
 ## v0.2.8-dev.42
 
 Windows x64、固定 Tiny Qwen4 三檔、工作站 `cuda` 建置。以下皆為 CPU 前置診斷；兩張 RTX 2080 Ti 的逐卡八步為另一組實驗。使用與 dev.39 相同的外部參考、兩套離線環境、建置及子程序限制。每版用對應 EXE 和檢查器；全新目錄、另存摘要、失敗不得覆寫。

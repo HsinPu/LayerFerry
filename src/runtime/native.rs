@@ -54,8 +54,7 @@ fn unpack(data: &[u8], seq: &mut Sequence) -> Result<()> {
 fn id(i: usize) -> u32 {
     ((42 + 17 * i) % 8192) as u32
 }
-#[doc(hidden)]
-pub fn workstation_native() -> Result<()> {
+fn run(window: bool) -> Result<()> {
     let mut data = Vec::new();
     std::io::stdin()
         .lock()
@@ -75,6 +74,13 @@ pub fn workstation_native() -> Result<()> {
         return Err(bad());
     }
     let engine = super::stations::load()?;
+    let row = |id, state: &mut Sequence, trace: Option<&mut RowTrace>, end| {
+        if window {
+            engine.graph.row_window(id, state, trace, end)
+        } else {
+            engine.graph.row(id, state, trace)
+        }
+    };
     let mut live = Sequence::default();
     let mut events = Vec::new();
     for ((start, end), block) in [(4, 8), (5, 8), (6, 9), (7, 8), (255, 256), (2051, 2052)]
@@ -83,7 +89,7 @@ pub fn workstation_native() -> Result<()> {
     {
         while live.position < start {
             let p = live.position;
-            engine.graph.row(id(p), &mut live, None)?;
+            row(id(p), &mut live, None, start)?;
         }
         let before = live.clone();
         let resume = |pending: &mut Sequence, cancel: bool| -> Result<RowTrace> {
@@ -91,7 +97,7 @@ pub fn workstation_native() -> Result<()> {
             let mut trace = RowTrace::default();
             for i in start..end {
                 trace = RowTrace::default();
-                engine.graph.row(id(i), pending, Some(&mut trace))?;
+                row(id(i), pending, Some(&mut trace), end)?;
             }
             if cancel {
                 return Err(Error::cancelled("forward"));
@@ -119,7 +125,7 @@ pub fn workstation_native() -> Result<()> {
         let mut control = RowTrace::default();
         for i in start..end {
             control = RowTrace::default();
-            engine.graph.row(id(i), &mut clean, Some(&mut control))?;
+            row(id(i), &mut clean, Some(&mut control), end)?;
         }
         let mut layers = Vec::new();
         for (j, k) in [3, 7].into_iter().enumerate() {
@@ -144,4 +150,14 @@ pub fn workstation_native() -> Result<()> {
         json!({"model":engine.model_id(),"pin":PIN,"events":events})
     )
     .map_err(Error::write)
+}
+
+#[doc(hidden)]
+pub fn workstation_native() -> Result<()> {
+    run(false)
+}
+
+#[doc(hidden)]
+pub fn workstation_window_tail() -> Result<()> {
+    run(true)
 }

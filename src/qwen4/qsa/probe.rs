@@ -48,7 +48,15 @@ fn y07_nonfinite_projection_does_not_become_a_tail() {
         op.index[c * 8] = 2.;
         let mut kv = Kv::default();
         let err = op
-            .rows(&[f32::MAX; 8], 0, &Rope::at(0), &mut kv, None)
+            .rows(
+                &[f32::MAX; 8],
+                0,
+                &Rope::at(0),
+                &mut kv,
+                None,
+                #[cfg(feature = "cuda")]
+                None,
+            )
             .unwrap_err();
         assert_eq!(err.code, "NONFINITE");
         assert!(kv.partial.is_empty());
@@ -67,7 +75,16 @@ fn y07_paired_projection_and_zero_gate() {
     let mut cache = Kv::default();
     for i in 0..5 {
         let mut z = Probe::default();
-        let (_, rows) = op.run(&[1.; 8], i, &mut cache, Some(&mut z)).unwrap();
+        let (_, rows) = op
+            .run(
+                &[1.; 8],
+                i,
+                &mut cache,
+                Some(&mut z),
+                #[cfg(feature = "cuda")]
+                None,
+            )
+            .unwrap();
         assert_eq!(rows.len(), i + 1);
         assert_eq!(z.gate, vec![0.; 1024]);
         assert_eq!(z.raw_qg.len(), 2048);
@@ -123,7 +140,14 @@ impl crate::qwen4::Qwen4Graph {
         };
         let pos = state.keys.len();
         let mut trace = watch.then(Probe::default);
-        let (output, rows) = op.run(x, pos, state, trace.as_mut())?;
+        let (output, rows) = op.run(
+            x,
+            pos,
+            state,
+            trace.as_mut(),
+            #[cfg(feature = "cuda")]
+            None,
+        )?;
         let detail = trace.map(|r| r.fields(x, &output));
         Ok((rows, detail))
     }

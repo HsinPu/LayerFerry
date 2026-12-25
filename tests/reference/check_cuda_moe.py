@@ -113,7 +113,7 @@ def main(exe, ref, out):
                 info = receipt["result"]
                 require(
                     receipt["device"] == gpu
-                    and receipt["version"] == "0.2.8-dev.42"
+                    and receipt["version"] == "0.2.8-dev.48.4"
                     and receipt["action"] == "moe"
                     and receipt["context_released"] is True,
                     "identity",

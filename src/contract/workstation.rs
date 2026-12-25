@@ -425,6 +425,30 @@ fn spec() -> Value {
     }
     let tools = std::collections::BTreeMap::from([
         (
+            "reference/qsa_native_joint.py",
+            "015e9d4e5cdc51a206f43cbd905135c0844e63b90a1da29d46825b23401a5b8b",
+        ),
+        (
+            "reference/qsa_selector_replay.py",
+            "5e1543ab6fcdca911a8c21a002e4b97ea141691d5cc998d8d5ecd887510bf908",
+        ),
+        (
+            "reference/qsa_native_trace.py",
+            "579d12045e228fc3ce3a2e34a4aa6b590a912c511c5b2032710e47131dfa73a0",
+        ),
+        (
+            "workstation_t09.py",
+            "20013d9fe88f51d4994662ce036bf84e8466ca1d8dc1882657a08adad07a5b98",
+        ),
+        (
+            "workstation_batches.py",
+            "8c359b04327866133f23d5a9acd46091865a2594eb10e71067d02132e8d7a2a2",
+        ),
+        (
+            "workstation_matrix.py",
+            "f985a1568ea5f92c23fe54bc201cfe353d8e9888dca92fc49107eb0a19ac6452",
+        ),
+        (
             "reference/workstation_native_tail.py",
             "d07483a22c44010a6c70947ba81af895cba706a111898add12e8c773c7721665",
         ),
@@ -634,7 +658,7 @@ fn spec() -> Value {
         4096,
         4223
     ],
-    "protocol": "tiny-prerequisites-v26",
+    "protocol": "tiny-prerequisites-v36",
     "hc_reference":"4802c7dd1845018940ee6e54d28e0fd6e106182b4491e9d1b0ed082bf70a40ea",
     "rope_reference":"06bcbca813b32f5f5ddaf93196719f6a65d7959f470d76db83cc82a7a434cd61",
     "gdn_reference":"1722a945febd3733adc4d9b67fbcfa3250247794133ec780dfa25e2439fb9086",

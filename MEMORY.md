@@ -1,5 +1,25 @@
 # LayerFerry 開發紀錄
 
+- dev.48.4 [完整選列與封存隔離](docs/cuda-lab.md#v028-dev484) 的外部驗證根為 `%LOCALAPPDATA%/LayerFerry/series-review484/`，工作站規格 v36。早版證據僅供比較，不同 EXE 拒絕沿用。
+
+- dev.48.3 [Z07 實測差異與 T09 跨批判定](docs/cuda-lab.md#v028-dev483) 的外部驗證根為 `%LOCALAPPDATA%/LayerFerry/series-review483/`。同建置完整工作站回執與針對 Z07 的控制須分開，不得把引入的差異當成真實模型回歸或提升正式資格。
+
+- dev.48.2 [證據聯驗與拒絕對照](docs/tiny-cpu.md#v028-dev482) 使用工作站規格 v34，外部驗證根為 `%LOCALAPPDATA%/LayerFerry/series-review482/`；以該建置完成的回執為準，舊批僅作對照。未修改預設推論、獨立參考或正式放行條件。
+
+- dev.48.1 [驗證工具防護](docs/tiny-cpu.md#v028-dev481) 的新建置、測試、來源快照及報告索引保存在 `%LOCALAPPDATA%/LayerFerry/series-qsa-precommit48/`；dev.48 舊批保留原摘要，不承接為新建置成績。
+
+- dev.46–48 [原生 QSA 聯驗](docs/tiny-cpu.md#v028-dev48)：Windows x64、固定 Tiny 三檔、FP32 及路由專家 down Q8。工作根 `%LOCALAPPDATA%/LayerFerry/series-qsa-b91d1a`，有效來源快照 `46.zip`、`47.zip`、`48-final.zip`（初稿 `48.zip` 沒有最終聯驗清單修正）。各版十組一般 CLI 與 dev.45 相同，兩張 RTX 2080 Ti 逐卡八步與基線相同，非雙卡協同或正式 T03。實驗使用 opt-in `cpu-window-msvc-v1`，未修改原生或穩定參考，未放寬容差。
+  - dev.46 `trace46-03/qsa-trace.json` `4fdf140f5b2cb10ee93f84f95151b7f61b94e361c2c07585255abf14219b00df`。原生各精度 4,358 列，兩者各 239 列只改遮罩寬度即換組。工作站 `d14-044222/v46/summary.json` `4f2728a321b022fbfd5ca77c9a9e43730511b9302845c095e9b950ce76fc1805`。
+  - dev.47 `replay47.json` `146674f022774294334ade9bb677abcebf69e72c6984d1b349da13b9c2475b38`。17,432 封存重放、1,632 合成列、七個拒絕對照。工作站 `d14-044222/v47/summary.json` `11a43d8429c9b300a92aef61e0784a212ad631f2bc284a3b68751d89a8a0c431`。兩版各重驗 1,207 檔、12 共同報告一致、31 PASS／4 FAIL／1 BLOCKED。
+  - dev.48 `48-final` EXE `ed807ce9db660770ac4ec4ec2be47243a17ccf8e7df6ca21f569d9f7c8d6f419`，`window48-final/experimental.json` `783fd05448cf2793517728bf9478af4d91cac7a9c80828fcb96cca8a72c2c113`。原生實驗 FP32 50/50、Q8 261/261、尾鍵 12/12、取消 6/6；第 2,052 列兩條 Y03 路線各自吻合但所選組不同，並未修復上游跨分段資格。
+  - dev.48 最終工作站 `d14-044222/v48-final/summary.json` `089001e359ea38ef9ee09fba98877bebb29d88284e916ba34ac1fa18f455aac8`，1,207 證據檔及 12 共同報告重驗，31 PASS／4 FAIL／1 BLOCKED。`series-qsa-b91d1a/v48-final-joint.json` `af4f7dcc2cc35e1a357e86d5aa1abfb49037d468d1a35118e5d3faccd8eb77e0`，同建置兩份證據讀回，已知原生問題退出 1，錯摘要退出 4；正式 T03／發布仍為 false。
+
+- dev.43–45 [工作站](docs/cuda-lab.md#v028-dev45)：基準 `674e5a4`。Windows x64、Tiny 三檔、兩張 RTX 2080 Ti 各自八步。快照 `%LOCALAPPDATA%/LayerFerry/series-674e5a4/{43,44,45}.zip`，同名目錄另留 EXE。三版各十組 CLI、十二份共同數值報告（排除已核對的 EXE 身分）與 dev.42 相同。各批 1,207 檔重驗；31 PASS、4 FAIL（y03-native、native、y11-long、native-tail）、1 BLOCKED（rust-y03-native）。dev.45 完整重跑同結果，無 FLAKY，首個失敗仍指向第一批。exit 1，非正式 T03。下列外部摘要位於 `%LOCALAPPDATA%/LayerFerry/d14-044222/<批次>/summary.json`。
+  - v43 `5e965f8e24a0ac76b9bd5585e1817a49df59c4d7a96ca87dda186803e57faa3c`，EXE `7a96829b7911817c9948e4106e9881556f5e917f0df53de930d2bbcbf5974ca8`。
+  - v44 `f03c3ca9403fcd7851ceb08667f049af4e180b2b78945d9f769caabd7eb92763`，EXE `a8032b3a7cc9ed22bb5f3a2cb597ff01571df7e483a2bf7036efcb5ee7bfb3a2`。
+  - v45 `43d8cbcf6ef91e96ecbe9d1db93a4d712740621c27259ba079cac724bac011c6`，EXE `50d90bfd2f18d377d1e8e462b01a881321cc1ed0ed18702c98ac94c5764b291b`。
+  - v45-retry `ef34822b50dcd3ad0a2284ed659aca257cd9de0103b9d3c84b136ad51daed0db`，同一 EXE。`series-674e5a4/v45-retry-t09.json` SHA-256 `cf6f3c0381471ecf992fafe075a2d228f1a03ba9f32bfd9992b0180cd7e0d0dd`。
+
 - dev.40–42 [工作站](docs/cuda-lab.md#v028-dev42)：Windows x64、Tiny 固定三檔，雙 RTX 2080 Ti 另跑逐卡八步。快照 `%LOCALAPPDATA%/LayerFerry/series-21639b6/{40,41,42}.zip`，各版目錄另留 EXE。48 個專家運算故障與 PLE、半寫中斷及新目錄復原通過。尾鍵六次取消、七個拒絕、穩定 12/12；原生 2052 層 3、7 選列不符，層 7 壓縮鍵最大差 0.0005501508712768555。三版各十組 CLI 與十二份共同數值報告（另核 EXE）與 dev.39 相同。FP32 穩定 50/50、原生 48/50；Q8 穩定 261/261、原生 256/261。重驗均 exit 1，不核發 T02/T03。
   - dev.40 `%LOCALAPPDATA%/LayerFerry/d14-044222/v40/summary.json` SHA-256 `6fb6b8d2727b28f33d90503a986f7ab287ec6a373b09bba16175dd6ca61772bc`，EXE `464bcff03681ed9ea2302f7dd2abe43dcadff15849c9a5530ee24a918597f385`。
   - dev.41 `%LOCALAPPDATA%/LayerFerry/d14-044222/v41/summary.json` SHA-256 `5db7ec61e813e047a9aaa7aacf197cf4cce9c41fa373db5cb3d66b3959757143`，EXE `850863b1ae6435f149a196a2030c13b222e9096b829c8bff5e698a0e0b0bebd3`。

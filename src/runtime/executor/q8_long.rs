@@ -16,7 +16,7 @@ fn emit(mode: &str, row: &RowTrace, logits: &[f32]) -> Result<()> {
     .map_err(Error::write)
 }
 
-fn sequence(engine: &TinyEngine, mode: &str, ids: &[u32]) -> Result<()> {
+fn sequence(engine: &TinyEngine, mode: &str, ids: &[u32], window: bool) -> Result<()> {
     let greedy = mode == "greedy";
     let req = Request {
         chunk_size: 512,
@@ -41,7 +41,7 @@ fn sequence(engine: &TinyEngine, mode: &str, ids: &[u32]) -> Result<()> {
         forced: if greedy { &[] } else { &ids[4096..] },
         ..Case::default()
     };
-    let result = engine.execute(req, Some(&mut case))?;
+    let result = engine.execute_window(req, Some(&mut case), window)?;
     if (
         result.processed,
         result.forwards,
@@ -71,8 +71,7 @@ fn sequence(engine: &TinyEngine, mode: &str, ids: &[u32]) -> Result<()> {
     writeln!(std::io::stdout().lock(), "LFEND:{end}").map_err(Error::write)
 }
 
-#[doc(hidden)]
-pub fn workstation_q8_long() -> Result<()> {
+fn run(window: bool) -> Result<()> {
     let root = std::env::current_dir()
         .map_err(Error::write)?
         .join("models/Tiny-Qwen4");
@@ -80,11 +79,15 @@ pub fn workstation_q8_long() -> Result<()> {
     mixed.enable_q8()?;
     let ids: Vec<_> = (0..4224).map(|i| (17 * i + 42) % 8192).collect();
     for n in [256, 257, 2051, 2052, 2053] {
-        let out = mixed.generate(Request {
-            chunk_size: 512,
-            trace: true,
-            ..Request::new(&ids[..n], 0)
-        })?;
+        let out = mixed.execute_window(
+            Request {
+                chunk_size: 512,
+                trace: true,
+                ..Request::new(&ids[..n], 0)
+            },
+            None,
+            window,
+        )?;
         let trace = out
             .trace
             .ok_or_else(|| Error::compute("missing Y11 prefix"))?;
@@ -93,8 +96,18 @@ pub fn workstation_q8_long() -> Result<()> {
         }
         emit("prefix", &trace, &out.logits)?;
     }
-    sequence(&mixed, "force", &ids)?;
-    sequence(&mixed, "greedy", &ids)?;
+    sequence(&mixed, "force", &ids, window)?;
+    sequence(&mixed, "greedy", &ids, window)?;
     drop(mixed);
-    sequence(&TinyEngine::load(&root)?, "control", &ids)
+    sequence(&TinyEngine::load(&root)?, "control", &ids, window)
+}
+
+#[doc(hidden)]
+pub fn workstation_q8_long() -> Result<()> {
+    run(false)
+}
+
+#[doc(hidden)]
+pub fn workstation_window_q8() -> Result<()> {
+    run(true)
 }

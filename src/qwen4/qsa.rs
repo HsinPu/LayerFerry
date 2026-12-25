@@ -73,6 +73,7 @@ impl Indexed {
         rope: &Rope,
         state: &mut Kv,
         #[cfg(any(test, feature = "cuda"))] mut record: Option<&mut probe::Probe>,
+        #[cfg(feature = "cuda")] window: Option<usize>,
     ) -> Result<Vec<usize>> {
         let mut qk = project::<640>(&self.index, x);
         #[cfg(any(test, feature = "cuda"))]
@@ -113,6 +114,10 @@ impl Indexed {
         if let Some(r) = record {
             r.index(q, state, pos)?;
         }
+        #[cfg(feature = "cuda")]
+        if let Some(end) = window {
+            return crate::cpu::qsa::compat::select_window(q, &state.groups, pos + 1, end);
+        }
         select(q, &state.groups, pos + 1)
     }
     pub fn forward(
@@ -127,7 +132,20 @@ impl Indexed {
             state,
             #[cfg(any(test, feature = "cuda"))]
             None,
+            #[cfg(feature = "cuda")]
+            None,
         )
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(super) fn forward_window(
+        &self,
+        x: &[f32; 8],
+        pos: usize,
+        state: &mut Kv,
+        end: usize,
+    ) -> Result<([f32; 8], Vec<usize>)> {
+        self.run(x, pos, state, None, Some(end))
     }
 
     fn run(
@@ -136,6 +154,7 @@ impl Indexed {
         pos: usize,
         state: &mut Kv,
         #[cfg(any(test, feature = "cuda"))] mut record: Option<&mut probe::Probe>,
+        #[cfg(feature = "cuda")] window: Option<usize>,
     ) -> Result<([f32; 8], Vec<usize>)> {
         // The last token can drain a malformed tail before the outer commit sees it.
         state.validate_at(pos)?;
@@ -162,6 +181,8 @@ impl Indexed {
             state,
             #[cfg(any(test, feature = "cuda"))]
             record.as_deref_mut(),
+            #[cfg(feature = "cuda")]
+            window,
         )?;
         // Each projected head has its own adjacent Q and gate, not two global halves.
         let mut qg = project::<2048>(&self.q, x);
@@ -238,8 +259,16 @@ mod tests {
         let prefix = |a: f32, b: f32| {
             let mut kv = Kv::default();
             for (pos, x) in [a, b].into_iter().enumerate() {
-                op.rows(&[x; 8], pos, &Rope::at(pos), &mut kv, None)
-                    .unwrap();
+                op.rows(
+                    &[x; 8],
+                    pos,
+                    &Rope::at(pos),
+                    &mut kv,
+                    None,
+                    #[cfg(feature = "cuda")]
+                    None,
+                )
+                .unwrap();
             }
             kv
         };

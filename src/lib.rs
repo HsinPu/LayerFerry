@@ -40,12 +40,18 @@ pub use cli::entry;
 pub use contract::{Error, Result};
 #[cfg(feature = "cuda")]
 #[doc(hidden)]
+pub use cpu::qsa::compat::workstation_qsa_replay;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
 pub use model::y06::workstation_views;
 pub use planner::{TinyEvidenceBudget, WeightBudget};
 pub use qwen4::{LayerTrace, RowTrace};
 #[cfg(feature = "cuda")]
 #[doc(hidden)]
-pub use runtime::executor::q8_long::workstation_q8_long;
+pub use runtime::executor::native_window::workstation_window;
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
+pub use runtime::executor::q8_long::{workstation_q8_long, workstation_window_q8};
 #[cfg(feature = "cuda")]
 #[doc(hidden)]
 pub use runtime::executor::rows::workstation_rows;
@@ -54,7 +60,7 @@ pub use runtime::executor::rows::workstation_rows;
 pub use runtime::mapped::workstation_mapped;
 #[cfg(feature = "cuda")]
 #[doc(hidden)]
-pub use runtime::native::workstation_native;
+pub use runtime::native::{workstation_native, workstation_window_tail};
 #[cfg(feature = "cuda")]
 #[doc(hidden)]
 pub use runtime::q8_lab::workstation_q8;

@@ -59,13 +59,49 @@ impl Qwen4Graph {
         &self,
         id: u32,
         s: &mut Sequence,
+        trace: Option<&mut RowTrace>,
+        mlp: impl FnMut(usize, &[f32; 8]) -> Result<MlpOutput>,
+    ) -> Result<[f32; 32]> {
+        self.row_impl(
+            id,
+            s,
+            trace,
+            mlp,
+            #[cfg(feature = "cuda")]
+            None,
+        )
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(crate) fn row_window(
+        &self,
+        id: u32,
+        s: &mut Sequence,
+        trace: Option<&mut RowTrace>,
+        end: usize,
+    ) -> Result<[f32; 32]> {
+        self.row_impl(
+            id,
+            s,
+            trace,
+            |i, x| self.layers[i].experts.forward(x),
+            Some(end),
+        )
+    }
+
+    fn row_impl(
+        &self,
+        id: u32,
+        s: &mut Sequence,
         mut trace: Option<&mut RowTrace>,
         mut mlp: impl FnMut(usize, &[f32; 8]) -> Result<MlpOutput>,
+        #[cfg(feature = "cuda")] window: Option<usize>,
     ) -> Result<[f32; 32]> {
         let mut x = self.embed(id)?;
+        let position = s.position;
         for (i, layer) in self.layers.iter().enumerate() {
             let at_layer = |mut err: Error| {
-                err.reason = format!("row {} layer {i}: {}", s.position, err.reason);
+                err.reason = format!("row {position} layer {i}: {}", err.reason);
                 err
             };
             if i == 1 {
@@ -95,9 +131,15 @@ impl Qwen4Graph {
                     None,
                 ),
                 Attention::Indexed(j, op) => {
-                    let (out, rows) = op
-                        .forward(&a, s.position, &mut s.state.indexed[*j])
-                        .map_err(at_layer)?;
+                    let kv = &mut s.state.indexed[*j];
+                    #[cfg(feature = "cuda")]
+                    let result = match window {
+                        Some(end) => op.forward_window(&a, position, kv, end),
+                        None => op.forward(&a, position, kv),
+                    };
+                    #[cfg(not(feature = "cuda"))]
+                    let result = op.forward(&a, position, kv);
+                    let (out, rows) = result.map_err(at_layer)?;
                     (out, Some(rows))
                 }
             };

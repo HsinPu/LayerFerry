@@ -22,7 +22,7 @@ PINS = {
     "moe/report.json": "153327061c359656e956554ee5c72719ffd33bff1f0057c58c8486146b55e51a",
     "final/report.json": "42ccd63d9ccc19aaad092f2e3aaa521ca5359685beabe20d916ad40d9a3ab626",
 }
-VERSION = "0.2.8-dev.42"
+VERSION = "0.2.8-dev.48.4"
 
 
 def require(ok, why):

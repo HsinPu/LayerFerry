@@ -1,4 +1,6 @@
 use super::{dot, softmax};
+#[cfg(feature = "cuda")]
+pub(crate) mod compat;
 
 /// Text has identical temporal, height and width indices. Rotate only 16 coordinates.
 pub(crate) struct Rope([(f32, f32); 8]);

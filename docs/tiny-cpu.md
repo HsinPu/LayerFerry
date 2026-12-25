@@ -1180,3 +1180,43 @@ cargo test --release --frozen --lib all_rows -- --ignored --nocapture
 逐位置核對 PLE 列、八層注意力輸入輸出、QSA 選列、MLP 輸入輸出、專家及權重、殘差、末端隱向量及 248,320 個 logits。數值要求同建置直接相等。刻意改壞參考副本，驗證先報 `row 9 layer 3 experts[2]`；修回後再報 `row 15 logits[17]`。索引從 0 開始，差異在該票提交前回報。
 
 這個測試只比較可觀察的計算結果，沒有逐項比對內部 KV 或循環矩陣。共用 Rust 算子的錯誤可能兩邊相同；不能取代獨立 Python 參考、單算子數值驗證或工作站報告。
+
+## v0.2.8-dev.46
+
+`tests/reference/qsa_native_trace.py BASE OUT` 擷取原生 PyTorch CPU 在第 3／7 層的分數、實際選列及同一分數截掉遮罩後的選列。保留原生 forward 不變，獨立驗證 282 筆既有 FP32、Q8 及 Y03 位置。涵蓋 2051–2053 冷跑／分段、512 列分段一路到 4096、及單列續段到 4223；尾列仍不參加完整組 top-k。`--audit` 重算附件摘要、因果遮罩、嚴格高分組與同分交換。
+
+Windows x64、固定 Tiny 三檔、PyTorch 2.14.0+cu126 CPU 單執行緒：FP32 和 Q8 各 4,358 筆，兩者各 249 筆分界同分、239 筆僅移除遮罩便換組。第 2,052 列、第 7 層實際落在寬度 640，中間 127 組僅佔位。以該列相同分數縮成 513，移出第 113 組、換入第 346 組。冷跑與分段另有 FP32 分數差，兩個原因需分開；這不是 Rust cache 已修好，也不是更換原生資格標準。
+
+## v0.2.8-dev.47
+
+`layerferry.exe lab qsa replay` 在 `cuda` 工作站建置內執行 CPU-only 選列實驗，不建立 GPU context，不讀模型，不改 `tiny infer`。Rust 在數值分數上重現 pinned Windows CPU `nth_element` 分割的選中組集合，不嘗試重現回傳槽順序。寬度含未完成及未來組（僅許 `-inf` 佔位），真正可見分數必須有限；一 ULP 不當同分。附 [MSVC STL 授權](third-party/msvc-stl-LICENSE.txt) 及 [公告](third-party/msvc-stl-NOTICE.txt)。MSVC C++ 探針僅供對照，不是執行依賴。
+
+先用 dev.46 的封存資料及外部摘要執行 `tests/reference/qsa_selector_replay.py EXE BASE TRACE OUT_JSON TRACE_SHA256`。可選 `--stl EXE` 加入獨立 MSVC 探針（`tests/support/qsa_msvc_probe.cpp`）。Rust 同時 replay 原視窗、因果前綴及合成負載，與 PyTorch 及獨立 MSVC 探針逐組相同：17,432 筆封存重放、1,632 筆合成測例，另拒絕 7 種不合法封包。這只能證明同一個分數向量上的選列規則，不能據此認定全模型浮點運算或原生 Y03 已相容。
+
+## v0.2.8-dev.48
+
+`cpu-window-msvc-v1` 只在 `lab qsa window-*` 啟用。每列只對已完成的組打分，按排程的承諾視窗加遮罩，再使用實驗選列。序列仍在私有票內更新；尾列、停詞、一般 `tiny infer` 和 CUDA kernel 不改。冷跑診斷將同一完整寬度用於所有內部票，與原生整段分數寬度相同；不聲稱逐算子採用 PyTorch 切法或逐位元相等。
+
+```powershell
+& $py -I -X utf8 tests/reference/qsa_native_joint.py $exe $base $out
+# 先同版跑完整工作站的 36 格；取其 AUDIT OK 摘要及上面 WINDOW 摘要。
+& $py -I -X utf8 tests/reference/qsa_native_joint.py $exe $base $out --joint $workstation $summaryPin $windowPin
+```
+
+聯驗分別保留預設、實驗、封存原生與封存穩定的結果。FP32 50 檔分別核對冷跑、分段和整段輸出；Q8 261 個比較使用固定重放與實際貪婪觀察，既有冷／暖比較不因實驗而放寬。原生 Y03 先辨認上游資格，另讀既有首差測試第 2,052 列在 513 與 640 組寬度下的候選結果；這不替代完整長例資格。尾鍵沿用原封包及六次取消回滾。`--joint` 重驗同 EXE 的工作站證據並核對實驗附件，不會在證據目錄寫入或放行正式 T03。
+
+實測 `48-final` 的 CPU 視窗對照原生為 FP32 **50/50**、Q8 **261/261**、尾鍵 **12/12**，六次取消皆回滾。Y03 原生在 2052 列的冷跑與分段內部觀察都各自通過數值對照，但第 7 層選中不同組，仍不符合跨分段一致性；上游原生資格沒有改判。穩定選列留在預設路徑，實驗模式不可取代它。僅有已知失敗時聯驗退出 1，證據缺件或摘要錯誤退出 4。
+
+## v0.2.8-dev.48.1
+
+原生 QSA 重放在同一次讀取取得的回執上核外部摘要，再解析與驗證。診斷封包的三個 NPY 1.0 成員先全部核對名稱、形狀、型別、列優先排列及精確長度，才讀取分數與選列陣列；軌跡驗證和回放共用同一讀取器，既有獨立參考不重簽。
+
+先跑 `tests/reference/test_qsa_native_trace.py`，再用新目錄重抓 trace 和封存其摘要、重跑相容選列及 [同檔聯驗](#v028-dev48)。工作站規格為 v33，舊批結果不能借給新 EXE。`stable-index-v1` 保持預設，原生 Y03 分段差異仍獨立列為失敗；不放行正式 T03。
+
+## v0.2.8-dev.48.2
+
+工作站規格 v34。聯驗先核各選列方式的實測結果，再核合併觀察和上游相依的有效狀態。實測數值不符仍退出 1，只有受阻而無實測失敗才退出 3，證據矛盾、缺件或摘要不符退出 4。既有原生失敗照實保留：不以 `cpu-window-msvc-v1` 的實驗命中取代原生資格。
+
+原生軌跡稽核使用同一次讀到的回執發布摘要；診斷不寫入參考批或工作站歷史批次。工作站批次回執限 16 MiB，撤銷授權採核對外部摘要的同一份內容；封存的原始回執不改寫。候選與 C++ 探針先解析為絕對檔案路徑，之後以同一路徑取摘要及執行。
+
+先跑 `tests/test_workstation_batches.py`、`tests/reference/test_qsa_native_trace.py` 和 `tests/reference/test_qsa_native_joint.py`，核對穩定方式單獨失敗、受阻尾鍵、錯誤摘要、限定讀取及輸出範圍。再依 [dev.48 同檔方法](#v028-dev48) 用新目錄完整重驗；僅使用固定 Tiny 三檔及釘選參考，不沿用舊 EXE 的觀察或放寬容差。

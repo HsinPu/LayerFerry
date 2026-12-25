@@ -1,5 +1,6 @@
 """Bounded, fresh-only workstation subset. Never publishes a formal T03 pass."""
 
+import _winapi as win
 import argparse
 import hashlib
 import json
@@ -7,6 +8,7 @@ import os
 import platform
 import runpy
 import socket
+import stat as fs_stat
 import subprocess
 import sys
 from pathlib import Path
@@ -17,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 A = runpy.run_path(str(HERE / "audit_verify.py"))
 require, encode, read, parse = A["require"], A["encode"], A["read"], A["parse"]
-SPEC = "1e8798a06bbcc093849d13cd23a029d9f31646b79843bf42d76dd1b4d3d76fb6"
+SPEC = "517e2f1b563530f1f573a65b970077fee665368be9bbaec193b7d9dbdcf80365"
 
 
 def sha(raw):
@@ -26,6 +28,66 @@ def sha(raw):
 
 def pin(path):
     return sha(read(path))
+
+
+class WorkstationExe:
+    """One canonical path and one fingerprint for the whole invocation."""
+
+    def __init__(self, path):
+        self.path = Path(path).resolve()
+        self.digest = None
+
+    @classmethod
+    def bind(cls, exe):
+        return exe if isinstance(exe, cls) else cls(exe)
+
+    def expect(self, digest):
+        require(
+            type(digest) is str and len(digest) == 64 and self.digest in (None, digest),
+            "workstation executable fingerprint",
+        )
+        self.digest = digest
+
+    def regular(self):
+        why = "expected regular workstation executable: " + str(self.path)
+        try:
+            info = self.path.lstat()
+        except (FileNotFoundError, NotADirectoryError) as err:
+            raise ValueError(why) from err
+        require(
+            self.path.is_absolute()
+            and self.path.suffix.lower() == ".exe"
+            and fs_stat.S_ISREG(info.st_mode)
+            and not (info.st_file_attributes & fs_stat.FILE_ATTRIBUTE_REPARSE_POINT),
+            why,
+        )
+
+    def check(self):
+        self.regular()
+        self.expect(pin(self.path))
+        return self.digest
+
+    def invoke(self, call, *args, **kwargs):
+        self.regular()
+        # Deny writes/deletes to the EXE for the duration of the call, including
+        # descendants spawned by PowerShell, Python station scripts or source capture.
+        share_read, open_reparse_point = 1, 0x00200000
+        handle = win.CreateFile(
+            str(self.path), win.GENERIC_READ, share_read, 0, win.OPEN_EXISTING, open_reparse_point, 0
+        )
+        try:
+            self.check()
+            try:
+                return call(*args, **kwargs)
+            finally:
+                self.check()
+        finally:
+            win.CloseHandle(handle)
+
+    def run(self, args, **kwargs):
+        if args[0] == self.path:
+            kwargs["executable"] = self.path
+        return self.invoke(subprocess.run, args, **kwargs)
 
 
 def validate(p, exe):
@@ -42,12 +104,12 @@ def validate(p, exe):
     )
     spec = p["spec"]
     env = p["environment"]
-    binary = pin(exe)
+    binary = WorkstationExe.bind(exe).check()
     require(
         sha(encode(spec)) == p["spec_sha256"] == SPEC and binary == p["exe_sha256"], "build or spec"
     )
     require(
-        env["version"] == "0.2.8-dev.42"
+        env["version"] == "0.2.8-dev.48.4"
         and env["target"] == "x86_64-pc-windows-msvc"
         and env["features"] == ["cuda"],
         "target",
@@ -68,6 +130,7 @@ def validate(p, exe):
     )
     for file, h in spec["tools"].items():
         require(pin(HERE / file) == h, "tool changed: " + file)
+    runpy.run_path(str(HERE / "workstation_matrix.py"))["order"](spec["cases"])
     require(
         pin(ROOT / "docs/tiny-qwen4-tensors.csv") == spec["inventory"]
         and sha(read(ROOT / "docs/p1-reference.csv").replace(b"\r\n", b"\n")) == spec["p1"],
@@ -80,7 +143,16 @@ def validate(p, exe):
 
 
 def discover(exe):
-    p = parse(subprocess.check_output([exe, "lab", "cuda", "plan"], cwd=ROOT, timeout=60))
+    exe = WorkstationExe.bind(exe)
+    raw = exe.invoke(
+        subprocess.check_output,
+        [exe.path, "lab", "cuda", "plan"],
+        executable=exe.path,
+        cwd=ROOT,
+        timeout=60,
+    )
+    p = parse(raw)
+    exe.expect(p["exe_sha256"])
     validate(p, exe)
     return p
 
@@ -467,6 +539,8 @@ def view_result(out, p):
 
 
 def norm_result(exe, base, out, p):
+    exe = WorkstationExe.bind(exe)
+    exe.expect(p["exe_sha256"])
     folder = out / "y07-norm"
     report = parse(read(folder / "report.json"))
     require(
@@ -476,14 +550,14 @@ def norm_result(exe, base, out, p):
         and report["frame"] == pin(folder / "frame.bin"),
         "Y07 identity",
     )
-    rc = subprocess.run(
+    rc = exe.run(
         [
             sys.executable,
             "-I",
             "-X",
             "utf8",
             HERE / "reference/workstation_norm.py",
-            exe,
+            exe.path,
             base,
             folder,
             "audit",
@@ -1034,82 +1108,170 @@ def z06_result(out, p):
     return {"status": "PASS", "plans": results, "checks": 14}
 
 
-def z07_result(base, out, p, exe=None, env=None):
+def z07_result(base, out, p, exe=None, env=None, *, files=None):
     import io
 
+    if exe is not None:
+        exe = WorkstationExe.bind(exe)
+        exe.expect(p["exe_sha256"])
     root = base / "v019-y07-01/reference-v2"
-    require(pin(root / "reference.json") == p["spec"]["qsa_reference"], "Z07 reference")
-    artifacts = parse(read(root / "reference.json"))["artifacts"]
+    manifest = read(root / "reference.json")
+    require(sha(manifest) == p["spec"]["qsa_reference"], "Z07 reference")
+    artifacts = parse(manifest)["artifacts"]
+    cases = [(f"{kind}-{layer}", layer) for kind in ("upstream", "formula") for layer in (3, 7)]
+    require(
+        type(artifacts) is dict and artifacts.keys() == {f"{case}.npz" for case, _ in cases},
+        "Z07 reference attachments",
+    )
+    schedule = [(4, 8), (5, 8), (6, 8), (6, 9), (7, 8), (255, 256), (2051, 2052)]
+    fields = {"start", "end", "layer", "input", "packed", "tail", "group", "selected", "rejected"}
     checks = 0
     controls = 0
+    first = None
 
-    def close(x, y):
-        a = np.asarray(x, dtype=np.float64)
-        b = np.asarray(y, dtype=np.float64)
+    def vector(words, length, label):
         require(
-            a.shape == b.shape
-            and np.isfinite(a).all()
-            and (np.abs(a - b) <= 1e-5 + 1e-5 * np.abs(b)).all(),
-            "Z07 key or angle drift",
+            type(words) is list
+            and len(words) == length
+            and all(type(x) in (int, float) for x in words),
+            label + " shape or type",
         )
+        try:
+            a = np.asarray(words, dtype=np.float64)
+        except OverflowError as err:
+            raise ValueError(label + " nonfinite") from err
+        require(np.isfinite(a).all(), label + " nonfinite")
+        return a
 
-    for kind in ("upstream", "formula"):
-        for layer in (3, 7):
-            name = f"{kind}-{layer}.npz"
-            raw = read(root / name)
-            require(sha(raw) == artifacts[name]["sha256"], "changed Z07 input")
-            with np.load(io.BytesIO(raw), allow_pickle=False) as a:
-                packet = a["inputs"].astype("<f4").tobytes()
-                keys = a["raw"]
-                groups = a["groups"]
-                path = out / f"z07-{kind}-{layer}.log"
-                if exe is not None:
-                    require(pin(exe) == p["exe_sha256"], "tail executable")
-                    with path.open("xb") as f:
-                        subprocess.run(
-                            [exe, "lab", "z07", "tails"],
-                            input=bytes([layer]) + packet,
-                            cwd=ROOT,
-                            env=env,
-                            stdout=f,
-                            check=True,
-                            timeout=150,
-                        )
-                schedule = [(4, 8), (5, 8), (6, 8), (6, 9), (7, 8), (255, 256), (2051, 2052)]
-                for line, (start, end) in zip(read(path).splitlines(), schedule, strict=True):
-                    r = parse(line)
-                    require(
-                        (r["start"], r["end"], r["layer"], r["input"])
-                        == (start, end, layer, sha(packet)),
-                        "tail schedule",
-                    )
-                    for (pos, words), idx in zip(
-                        r["packed"], range(start - start % 4, start), strict=True
-                    ):
-                        require(pos == idx, "tail absolute position")
-                        close(words[:128], keys[idx])
-                        phase = np.float32(pos) * (
-                            np.float32(1) / np.power(1e7, np.arange(8) / 8).astype("f4")
-                        )
-                        close(
-                            words[128:],
-                            np.tile(np.cos(phase), 2).tolist() + np.tile(np.sin(phase), 2).tolist(),
-                        )
-                    for (pos, words), idx in zip(r["tail"], range(end - end % 4, end), strict=True):
-                        require(pos == idx, "tail after resume")
-                        close(words, keys[idx])
-                    close(r["group"], groups[end // 4 - 1])
-                    require(r["selected"] == a[f"{end}_rows"].tolist(), "tail selection")
-                    require(
-                        r["rejected"]
-                        == (["position", "rotated", "duplicate", "trig"] if start == 7 else []),
-                        "tail controls",
-                    )
-                    checks += 1
-                    controls += len(r["rejected"])
+    def rows(raw, stop, width, label):
+        require(type(raw) is list and len(raw) == stop % 4, label + " row count")
+        for row, index in zip(raw, range(stop - stop % 4, stop), strict=True):
+            require(
+                type(row) is list and len(row) == 2 and type(row[0]) is int and row[0] == index,
+                label + " position",
+            )
+            yield index, row[1], vector(row[1], width, label)
+
+    def selected_ids(ids, end):
+        completed, tail = divmod(end, 4)
+        if len(ids) != min(completed, 512) * 4 + tail or not all(
+            type(x) is int and 0 <= x < end for x in ids
+        ):
+            return False
+        chosen = set(ids)
+        tail_start = end - tail
+        if len(chosen) != len(ids) or not chosen.issuperset(range(tail_start, end)):
+            return False
+        # A valid selection is a union of whole groups and the tail, regardless of order.
+        starts = {x - x % 4 for x in chosen if x < tail_start}
+        return all(chosen.issuperset(range(start, start + 4)) for start in starts)
+
+    def note(where, field, words, expected, bad, **row):
+        nonlocal first
+        if first is None and bad.any():
+            index = int(bad.argmax())
+            first = dict(
+                where, field=field, index=index, observed=words[index],
+                expected=expected[index].item(), **row,
+            )
+
+    def close(where, field, words, actual, expected, **row):
+        expected = np.asarray(expected, dtype=np.float64)
+        note(where, field, words, expected, np.abs(actual - expected) > 1e-5 + 1e-5 * np.abs(expected), **row)
+
+    for case, layer in cases:
+        name = case + ".npz"
+        raw = read(root / name)
+        attachment = artifacts[name]
+        require(
+            type(attachment) is dict
+            and attachment.keys() == {"bytes", "sha256"}
+            and type(attachment["bytes"]) is int
+            and attachment["bytes"] == len(raw)
+            and attachment["sha256"] == sha(raw),
+            "changed Z07 input " + name,
+        )
+        with np.load(io.BytesIO(raw), allow_pickle=False) as a:
+            inputs, keys, groups = (a[k] for k in ("inputs", "raw", "groups"))
+            selected = {end: a[f"{end}_rows"] for end in dict.fromkeys(end for _, end in schedule)}
+        require(
+            all(
+                v.dtype == np.dtype("<f4") and v.shape == shape and np.isfinite(v).all()
+                for v, shape in ((inputs, (2053, 8)), (keys, (2053, 128)), (groups, (513, 128)))
+            ),
+            "Z07 reference shapes or types " + name,
+        )
+        require(
+            all(
+                v.dtype == np.dtype("<i8") and v.ndim == 1 and selected_ids(v.tolist(), end)
+                for end, v in selected.items()
+            ),
+            "Z07 reference selected IDs " + name,
+        )
+        packet = inputs.tobytes()
+        input_pin = sha(packet)
+        path = out / f"z07-{case}.log"
+        if exe is not None:
+            with path.open("xb") as f:
+                proc = exe.run(
+                    [exe.path, "lab", "z07", "tails"],
+                    input=bytes([layer]) + packet,
+                    cwd=ROOT,
+                    env=env,
+                    stdout=f,
+                    check=False,
+                    timeout=150,
+                )
+            require(type(proc.returncode) is int and proc.returncode == 0, path.name + " child exit")
+        capture = read(path)
+        if files is not None:
+            require(sha(capture) == files.get(path.name), path.name + " capture digest")
+        lines = capture.splitlines()
+        require(len(lines) == len(schedule), path.name + " frame count")
+        # A mismatch never stops later structural checks or another capture.
+        for frame, (line, (start, end)) in enumerate(zip(lines, schedule, strict=True), 1):
+            label = f"{path.name}:{frame} "
+            try:
+                r = parse(line)
+            except ValueError as err:
+                raise ValueError(label + "invalid JSON: " + str(err)) from err
+            require(type(r) is dict and r.keys() == fields, label + "frame fields")
+            require(
+                all(type(r[k]) is int for k in ("start", "end", "layer"))
+                and (r["start"], r["end"], r["layer"], r["input"]) == (start, end, layer, input_pin),
+                label + "tail schedule or input pin",
+            )
+            require(
+                r["rejected"] == (["position", "rotated", "duplicate", "trig"] if start == 7 else []),
+                label + "tail controls",
+            )
+            ids = r["selected"]
+            require(type(ids) is list and selected_ids(ids, end), label + "selected IDs")
+            where = {"evidence": path.name, "frame": frame, "layer": layer, "start": start, "end": end}
+            for pos, words, actual in rows(r["packed"], start, 160, label + "packed"):
+                close(where, "packed.key", words, actual[:128], keys[pos], position=pos)
+                phase = np.float32(pos) * (
+                    np.float32(1) / np.power(1e7, np.arange(8) / 8).astype("f4")
+                )
+                angles = np.tile(np.cos(phase), 2).tolist() + np.tile(np.sin(phase), 2).tolist()
+                close(where, "packed.angle", words[128:], actual[128:], angles, position=pos)
+            for pos, words, actual in rows(r["tail"], end, 128, label + "tail"):
+                close(where, "tail", words, actual, keys[pos], position=pos)
+            group = r["group"]
+            close(where, "group", group, vector(group, 128, label + "group"), groups[end // 4 - 1])
+            note(where, "selected", ids, selected[end], np.asarray(ids) != selected[end])
+            checks += 1
+            controls += len(r["rejected"])
+    require(
+        {path.name for path in out.glob("z07-*.log")} == {f"z07-{case}.log" for case, _ in cases},
+        "Z07 capture attachments",
+    )
     if exe is not None:
-        print("z07", 0, flush=True)
-    return {"status": "PASS", "checks": checks, "controls": controls}
+        print("z07", int(first is not None), flush=True)
+    result = {"status": "FAIL" if first is not None else "PASS", "checks": checks, "controls": controls}
+    if first is not None:
+        result["first"] = first
+    return result
 
 
 def mapping_faults(out, p, create=False):
@@ -1131,13 +1293,15 @@ def all_rows(out, p):
     )
 
 
-def summarize(exe, base, out):
+def summarize(exe, base, out, history):
+    exe = WorkstationExe.bind(exe)
     p = parse(read(out / "plan.json"))
+    exe.expect(p["exe_sha256"])
     require(p == discover(exe), "stale plan")
     root = out / "verify"
     pairs = list(root.glob("lf-*"))
     require(len(pairs) == 1, "not exactly one T00 pair")
-    proof = A["audit"](pairs[0], out / "directory.json", exe)
+    proof = A["audit"](pairs[0], out / "directory.json", exe.path)
     require(
         proof["exe"] == p["exe_sha256"] and proof["suite_id"] != p["suite_id"], "wrong child identity"
     )
@@ -1204,8 +1368,11 @@ def summarize(exe, base, out):
         files[path.relative_to(out).as_posix()] = (
             sha(q8_frame(path)) if path == out / "y11-short/capture.bin" else pin(path)
         )
-    return {
+    summary = {
         "suite_id": p["suite_id"],
+        "directory": batches()["identity"](out),
+        "history": history,
+        "attempt": len(history) + 1,
         "location": str(out.resolve()),
         "exe": p["exe_sha256"],
         "runner": pin(Path(__file__)),
@@ -1233,7 +1400,7 @@ def summarize(exe, base, out):
         ),
         "native_tail": tail_proof,
         "z05": z05_result(out, p),
-        "z07": z07_result(base, out, p),
+        "z07": z07_result(base, out, p, files=files),
         "z06": z06_result(out, p),
         "y07_replay": replay_result(out, p),
         "y07_subset": {
@@ -1281,15 +1448,31 @@ def summarize(exe, base, out):
         "t03": False,
         "release": False,
     }
+    cells = runpy.run_path(str(HERE / "workstation_matrix.py"))["matrix"](p["spec"]["cases"], summary)
+    summary["matrix"] = cells
+    if any(row["status"] != "PASS" for row in cells.values()):
+        summary["status"] = "FAIL"
+    exe.check()
+    return summary
 
 
-def execute(exe, base, out):
+def batches():
+    return runpy.run_path(str(HERE / "workstation_batches.py"))
+
+
+def execute(exe, base, out, history):
+    binary = WorkstationExe.bind(exe)
+    exe = binary.path
     require(
         out.is_absolute() and not out.resolve().is_relative_to(ROOT) and not out.exists(),
         "fresh external directory required",
     )
+    p = discover(binary)
     out.mkdir()
-    p = discover(exe)
+    batch = batches()
+    initial = batch["identity"](out)
+    require(all(item["suite_id"] == p["suite_id"] for item in history), "changed rerun environment")
+    batch["recheck"](history)
     save(out / "plan.json", p)
     print("PLAN", p["suite_id"], flush=True)
     model = ROOT / "models/Tiny-Qwen4"
@@ -1309,9 +1492,8 @@ def execute(exe, base, out):
     env = dict(os.environ, CUDA_VISIBLE_DEVICES="-1", HF_HUB_OFFLINE="1", TEMP=str(tmp), TMP=str(tmp))
 
     def run(name, args, timeout):
-        require(pin(exe) == p["exe_sha256"], "changed executable")
         with (out / (name + ".log")).open("xb") as f:
-            rc = subprocess.run(
+            rc = binary.run(
                 args, cwd=ROOT, env=env, stdout=f, stderr=subprocess.STDOUT, timeout=timeout
             ).returncode
         print(name, rc, flush=True)
@@ -1341,11 +1523,9 @@ def execute(exe, base, out):
     require(len(pairs) == 1, "pair count")
     A["audit"](pairs[0], suite, exe)
     source = runpy.run_path(str(HERE / "reference/workstation_sources.py"))
-    require(pin(exe) == p["exe_sha256"], "source executable")
-    rows = source["capture"](exe, model, env)
+    rows = binary.invoke(source["capture"], exe, model, env)
     save(out / "bad-source.json", rows)
     source["check"](rows, model, p)
-    require(pin(exe) == p["exe_sha256"], "changed source executable")
     print("bad-source", 0, flush=True)
     env.update(TEMP=str(out), TMP=str(out))
     py = [sys.executable, "-I", "-X", "utf8"]
@@ -1470,9 +1650,8 @@ def execute(exe, base, out):
         600,
     )
     require(head_exit == int(head_result(base, out, p)["status"] == "FAIL"), "head exit")
-    require(pin(exe) == p["exe_sha256"], "stops executable")
     with (out / "y07-stops.json").open("xb") as stream:
-        stops_exit = subprocess.run(
+        stops_exit = binary.run(
             [exe, "lab", "y07", "stops"],
             input=b"LF-STOPS-V1",
             cwd=ROOT,
@@ -1482,7 +1661,7 @@ def execute(exe, base, out):
             check=False,
         ).returncode
     print("y07-stops", stops_exit, flush=True)
-    require(stops_exit == 0 and pin(exe) == p["exe_sha256"], "stops exit")
+    require(stops_exit == 0, "stops exit")
     stops_result(base, out, p)
     prompt = ",".join(str(42 + 17 * i) for i in range(32))
     for c in p["spec"]["replay_chunks"]:
@@ -1512,6 +1691,8 @@ def execute(exe, base, out):
     z06_result(out, p)
     require(run("z05", [exe, "lab", "z05", "dispatch"], 600) == 0, "z05 exit")
     z05_result(out, p)
+    z07_result(base, out, p, binary, env)
+    # Run the bounded diagnostic even when Z07 observed FAIL; the matrix qualifies it.
     require(
         run(
             "native-tail",
@@ -1533,7 +1714,6 @@ def execute(exe, base, out):
     )
     require(run("all-rows", [exe, "lab", "t02", "rows"], 600) == 0, "row diagnostics")
     all_rows(out, p)
-    z07_result(base, out, p, exe, env)
     require(
         run("y11-short", py + [HERE / "reference/workstation_q8.py", exe, out / "y11-short"], 600) == 0,
         "Y11 short failed",
@@ -1663,34 +1843,101 @@ def execute(exe, base, out):
             ],
             900,
         )
-    result = summarize(exe, base, out)
+    result = summarize(binary, base, out, history)
+    require(initial == result["directory"], "replaced output")
+    batch["guard"](out, result)
+    batch["recheck"](history)
     require(all(codes[k] == r["exit"] for k, r in result["selectors"].items()), "unconfirmed exit")
     save(out / "summary.json", result)
-    return pin(out / "summary.json")
+    return batch["digest"](out / "summary.json")
 
 
-def audit(exe, base, out, seal):
+def audit_one(exe, base, out, seal):
+    exe = WorkstationExe.bind(exe)
     path = out / "summary.json"
-    raw = read(path)
-    require(sha(raw) == seal, "summary pin")
-    r = parse(raw)
+    batch = batches()
+    r = batch["sealed_summary"](path, seal)
+    exe.expect(r["exe"])
     require(r["location"] == str(out.resolve()), "relocated evidence")
-    require(r == summarize(exe, base, out) and pin(path) == seal, "changed evidence")
+    batch["guard"](out, r)
+    require(type(r["history"]) is list and len(r["history"]) <= 16, "history size")
+    rebuilt = summarize(exe, base, out, r["history"])
+    require(
+        json.dumps(r, sort_keys=True, allow_nan=False)
+        == json.dumps(rebuilt, sort_keys=True, allow_nan=False)
+        and batch["digest"](path) == seal,
+        "changed evidence",
+    )
+    batch["guard"](out, r)
     return r
 
 
-if __name__ == "__main__":
+def audit(exe, base, out, seal, *, report=False):
+    exe = WorkstationExe.bind(exe)
+    batch = batches()
+    result = audit_one(exe, base, out, seal)
+    prior = []
+
+    def check_parent(path, h):
+        parent = audit_one(exe, base, path, h)
+        prior.append((h, parent))
+        return parent
+
+    chain = batch["history"](result["history"], result["suite_id"], check_parent)
+    decision = runpy.run_path(str(HERE / "workstation_t09.py"))["decision"]([*prior, (seal, result)])
+    batch["recheck"](chain)
+    batch["entry"](out, seal, result)
+    return (result, decision) if report else result
+
+
+def run_or_repeat(exe, base, out, parent):
+    exe = WorkstationExe.bind(exe)
+    chain = []
+    if parent:
+        old, seal = Path(parent[0]), parent[1]
+        prior = audit(exe, base, old, seal)
+        chain = prior["history"] + [batches()["entry"](old, seal, prior)]
+        require(len(chain) <= 16, "rerun chain full")
+        require(
+            all(not out.resolve().is_relative_to(Path(x["directory"]["path"])) for x in chain),
+            "nested rerun",
+        )
+    return execute(exe, base, out, chain)
+
+
+def main(argv=None):
     ap = argparse.ArgumentParser()
     for key in ["exe", "base", "out"]:
         ap.add_argument(key, type=Path)
-    ap.add_argument("--audit")
-    args = ap.parse_args()
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--audit")
+    group.add_argument("--t09", metavar="PIN")
+    group.add_argument("--rerun", nargs=2, metavar=("PRIOR_JOB", "PIN"))
+    group.add_argument("--revoke", nargs=2, metavar=("PIN", "REASON"))
+    args = ap.parse_args(argv)
     try:
-        paths = (args.exe, args.base, args.out)
-        seal = args.audit if args.audit is not None else execute(*paths)
-        r = audit(*paths, seal)
+        exe = WorkstationExe.bind(args.exe)
+        paths = (exe, args.base, args.out)
+        if args.t09 is not None:
+            _, decision = audit(*paths, args.t09, report=True)
+            print(json.dumps(decision, sort_keys=True, allow_nan=False))
+            sys.exit(decision["exit"])
+        if args.revoke:
+            seal, reason = args.revoke
+            plan = discover(exe)
+            require(not args.out.resolve().is_relative_to(ROOT), "foreign revocation")
+            batches()["revoke"](args.out, seal, plan, reason)
+            print("REVOKED", seal)
+            sys.exit(0)
+        seal = args.audit if args.audit is not None else run_or_repeat(*paths, args.rerun)
+        r, decision = audit(*paths, seal, report=True)
+        print("T09", decision["counts"], "FLAKY", decision["flaky"])
         print("AUDIT OK", seal, r["selectors"])
-        sys.exit(int(r["status"] == "FAIL"))
+        sys.exit(decision["exit"])
     except Exception as e:
         print("INCOMPLETE", str(e), file=sys.stderr)
         sys.exit(4)
+
+
+if __name__ == "__main__":
+    main()

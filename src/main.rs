@@ -10,6 +10,11 @@ fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     #[cfg(feature = "cuda")]
     if args == ["lab", "y07", "qsa"]
+        || args == ["lab", "qsa", "replay"]
+        || args == ["lab", "qsa", "window-infer"]
+        || args == ["lab", "qsa", "window-cold"]
+        || args == ["lab", "qsa", "window-q8"]
+        || args == ["lab", "qsa", "window-tail"]
         || args == ["lab", "y07", "moe"]
         || args == ["lab", "y07", "ple"]
         || args == ["lab", "y07", "head"]
@@ -30,7 +35,17 @@ fn main() -> std::process::ExitCode {
         || args == ["lab", "y03", "long"]
         || args == ["lab", "y03", "short"]
     {
-        let result = if args[1] == "y07" && args[2] == "qsa" {
+        let result = if args[1] == "qsa" {
+            if args[2] == "replay" {
+                layerferry::workstation_qsa_replay()
+            } else if args[2] == "window-q8" {
+                layerferry::workstation_window_q8()
+            } else if args[2] == "window-tail" {
+                layerferry::workstation_window_tail()
+            } else {
+                layerferry::workstation_window(args[2] == "window-cold")
+            }
+        } else if args[1] == "y07" && args[2] == "qsa" {
             layerferry::workstation_qsa()
         } else if args[1] == "z05" {
             layerferry::workstation_z05()

@@ -100,7 +100,22 @@ impl TinyEngine {
     fn execute(
         &self,
         request: Request<'_>,
+        #[cfg(any(test, feature = "cuda"))] diagnostic: Option<&mut observation::Case<'_>>,
+    ) -> Result<Generation> {
+        self.execute_window(
+            request,
+            #[cfg(any(test, feature = "cuda"))]
+            diagnostic,
+            #[cfg(feature = "cuda")]
+            false,
+        )
+    }
+
+    fn execute_window(
+        &self,
+        request: Request<'_>,
         #[cfg(any(test, feature = "cuda"))] mut diagnostic: Option<&mut observation::Case<'_>>,
+        #[cfg(feature = "cuda")] window: bool,
     ) -> Result<Generation> {
         request.validate()?;
         #[cfg(any(test, feature = "cuda"))]
@@ -145,6 +160,16 @@ impl TinyEngine {
                             return Ok(scores);
                         }
                     }
+                }
+                #[cfg(feature = "cuda")]
+                if window {
+                    return native_window::forward(
+                        self,
+                        s,
+                        chunk,
+                        cursor + chunk.len(),
+                        trace.as_mut(),
+                    );
                 }
                 self.graph.forward_span(s, chunk, trace.as_mut(), running)
             })?;
@@ -222,6 +247,8 @@ impl TinyEngine {
 
 #[cfg(test)]
 mod diagnostics;
+#[cfg(feature = "cuda")]
+pub(crate) mod native_window;
 #[cfg(any(test, feature = "cuda"))]
 mod observation;
 #[cfg(feature = "cuda")]

@@ -99,7 +99,7 @@ def main(exe, out):
                 info = receipt["result"]
                 require(
                     receipt["device"] == gpu
-                    and receipt["version"] == "0.2.8-dev.42"
+                    and receipt["version"] == "0.2.8-dev.48.4"
                     and receipt["context_released"] is True
                     and receipt["action"] == "gdn",
                     "identity",
